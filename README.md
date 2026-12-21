@@ -1,0 +1,55 @@
+# 大模型“做东西”提示词统一评测工作区
+
+单仓库分层结构：源码、题库、批跑预设、工作区产出、单文件结果、配置与工具各归其位。
+
+## 目录结构
+
+```text
+test-md/
+├── 00-启动展示台.bat         # 启动本地展示台（调用 python src\server.py）
+├── .gitignore
+├── README.md                 # 本说明文档
+├── src/                      # 评测与展示台源码（纯 Python 3 标准库）
+│   ├── paths.py              # 统一路径定义
+│   ├── server.py             # 展示台 Web 服务
+│   ├── run_benchmark.py      # 批量运行脚本（本机 CLI / 云端 API）
+│   └── auto_judge.py         # 多裁判 AI 自动打分模块
+├── prompts/                  # 题库目录
+│   ├── 01-*.md .. 70-*.md    # 70 道独立提示词文件
+│   └── READMEtxt             # 分类索引与评分看点（勿改为 .md，避免被 *.bat 当作题目）
+├── presets/                  # 本机 CLI 批跑预设脚本（136 个 .bat）及 dsh-patches/
+│   └── dsh-patches/
+├── workspaces/               # 各模型 CLI 批跑产出的独立项目目录（<preset>-<题号>-<题目>）
+├── results/                  # 单文件结果（HTML/SVG、meta.json）与 scores.json
+├── web/                      # 展示台前端静态页面（index.html）
+├── config/                   # 模型配置文件
+│   ├── models.json           # 本地配置（已在 .gitignore 中忽略）
+│   └── models.example.json   # 配置示例
+└── tools/                    # 目录迁移脚本、清单与备份
+    ├── migrate_layout.py
+    ├── migration_manifest.json
+    └── migration_backup/
+```
+
+## 常用命令
+
+```powershell
+# 启动统一评测展示台（或直接双击 00-启动展示台.bat）
+python src/server.py
+
+# 查看本机 CLI 预设列表及完成进度
+python src/run_benchmark.py --cli --list
+
+# 批量运行本机 CLI 预设
+python src/run_benchmark.py --cli --models <preset1>,<preset2> --prompts 01,05,10
+
+# 查看可用 AI 裁判 / 执行自动打分
+python src/auto_judge.py --list-judges
+python src/auto_judge.py --cli <judge1>,<judge2> --prompts 01,05 --skip-self
+
+# 补移迁移时被占用而失败的目录
+python tools/migrate_layout.py --retry-failed
+
+# 如需回滚至迁移前的根目录平铺结构
+python tools/migrate_layout.py --rollback
+```
