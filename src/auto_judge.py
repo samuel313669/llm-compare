@@ -36,6 +36,19 @@ from paths import PRESETS_DIR, PROMPTS_DIR, RESULTS_DIR, SCORES_PATH
 
 ALLOWED_TAGS = ["惊艳", "流畅运行", "审美高级", "物理精准", "轻微穿模", "逻辑Bug", "报错/白屏"]
 MAX_CODE_CHARS = 44000
+MAX_PROMPT_CHARS_FOR_JUDGE = 12000
+IGNORE_BUNDLE_DIRS = {
+    "scratch",
+    "node_modules",
+    ".git",
+    "__pycache__",
+    ".pytest_cache",
+    ".playwright-mcp",
+    ".venv",
+    "venv",
+}
+BUNDLE_CODE_EXTS = (".js", ".mjs", ".ts", ".css", ".glsl", ".wgsl", ".vert", ".frag")
+SKIP_BUNDLE_FILES = {"three.js", "three.module.js", "three.min.js"}
 
 JUDGE_SYSTEM_PROMPT = (
     "你是一位极其严谨、客观公正的资深前端架构师、计算机图形学与物理仿真评测专家。"
@@ -107,23 +120,54 @@ def load_artifact_bundle_for_judge(artifact_path: str, project_dir: str | None =
 
     bundle_parts = [f"### 主文件: {os.path.basename(artifact_path)}\n```{ext}\n{_smart_truncate(code, 34000)}\n```"]
 
-    # 如果主 HTML 较短且项目内有同目录或相邻 js/css 文件，补充给裁判避免误判空壳
+    # 多文件项目递归采集前端/着色器源码（跳过 scratch、vendor、测试与压缩包），避免误判空壳
     if ext == "html" and project_dir and os.path.isdir(project_dir):
-        parent = os.path.dirname(artifact_path)
+        parent = os.path.dirname(os.path.abspath(artifact_path))
+        main_abs = os.path.abspath(artifact_path)
         extra_budget = MAX_CODE_CHARS - len(bundle_parts[0])
         if extra_budget > 3000:
-            for fn in sorted(os.listdir(parent)):
-                if fn.lower().endswith((".js", ".css")) and os.path.isfile(os.path.join(parent, fn)):
-                    extra_code = open(os.path.join(parent, fn), encoding="utf-8", errors="replace").read()
-                    if not extra_code.strip():
+            candidates = []
+            for cur, dirs, files in os.walk(parent):
+                dirs[:] = sorted(
+                    d for d in dirs if d not in IGNORE_BUNDLE_DIRS and not d.startswith(".")
+                )
+                rel_dir = os.path.relpath(cur, parent)
+                depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
+                for fn in sorted(files):
+                    low = fn.lower()
+                    if not low.endswith(BUNDLE_CODE_EXTS):
                         continue
-                    take = min(extra_budget - 300, 10000)
-                    if take < 500:
-                        break
-                    lang = "js" if fn.lower().endswith(".js") else "css"
-                    snippet = f"### 伴随文件: {fn}\n```{lang}\n{_smart_truncate(extra_code, take)}\n```"
-                    bundle_parts.append(snippet)
-                    extra_budget -= len(snippet)
+                    if low.endswith((".min.js", ".min.css")) or low in SKIP_BUNDLE_FILES:
+                        continue
+                    if "test" in low:
+                        continue
+                    full_path = os.path.abspath(os.path.join(cur, fn))
+                    if full_path == main_abs or not os.path.isfile(full_path):
+                        continue
+                    rel_path = os.path.relpath(full_path, parent).replace("\\", "/")
+                    stem = os.path.splitext(low)[0]
+                    entry_priority = 0 if stem in ("main", "app", "index", "style", "styles") else 1
+                    try:
+                        size = os.path.getsize(full_path)
+                    except OSError:
+                        continue
+                    if size == 0:
+                        continue
+                    candidates.append((depth, entry_priority, -size, rel_path, full_path))
+
+            candidates.sort()
+            for _, _, _, rel_path, full_path in candidates:
+                take = min(extra_budget - 300, 10000)
+                if take < 500:
+                    break
+                extra_code = open(full_path, encoding="utf-8", errors="replace").read()
+                if not extra_code.strip():
+                    continue
+                fext = os.path.splitext(rel_path)[1].lstrip(".").lower() or "js"
+                lang = {"mjs": "js", "ts": "ts", "css": "css", "glsl": "glsl", "wgsl": "wgsl", "vert": "glsl", "frag": "glsl"}.get(fext, "js")
+                snippet = f"### 伴随文件: {rel_path}\n```{lang}\n{_smart_truncate(extra_code, take)}\n```"
+                bundle_parts.append(snippet)
+                extra_budget -= len(snippet)
 
     return "\n\n".join(bundle_parts), static_info
 
@@ -159,7 +203,7 @@ def build_judge_prompt(prompt_info: dict, model_name: str, code_bundle: str, sta
 - 待评测模型：{model_name}
 
 ### 原始完整提示词
-{prompt_info['prompt']}
+{_smart_truncate(prompt_info['prompt'], MAX_PROMPT_CHARS_FOR_JUDGE)}
 
 ## 2. 本题专属评测标准
 ### 高分表现看点
@@ -349,6 +393,10 @@ def judge_with_cli(
     env.setdefault("FORCE_COLOR", "0")
 
     with tempfile.TemporaryDirectory(prefix="llm_judge_", ignore_cleanup_errors=True) as tmpdir:
+        env["TMP"] = tmpdir
+        env["TEMP"] = tmpdir
+        env["TMPDIR"] = tmpdir
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         with open(os.path.join(tmpdir, "judge_input.md"), "w", encoding="utf-8", newline="\n") as fp:
             fp.write(JUDGE_SYSTEM_PROMPT + "\n\n" + judge_prompt)
 

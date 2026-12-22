@@ -56,59 +56,96 @@ def find_readme_path() -> str | None:
     return None
 
 
-def _execute_dynamic_lanes(
-    manager,
-    lane_names: list[str],
-    worker_fn,
-    on_done,
-    parallel_models: bool = True,
-    max_parallel_models: int = 0,
-    per_model_concurrency: int = 1,
-):
-    """按模型/裁判泳道动态消费可变待执行队列，支持运行中置顶、移除与清空待执行项。"""
-    if not lane_names:
-        return
-    per_conc = max(1, int(per_model_concurrency or 1))
-    if not parallel_models:
-        outer_workers = 1
-    elif max_parallel_models and max_parallel_models > 0:
-        outer_workers = min(len(lane_names), int(max_parallel_models))
-    else:
-        outer_workers = len(lane_names)
+def _run_dynamic_dispatcher(manager, worker_fn, on_done, finish_summary_fn):
+    """共享动态泳道调度器：支持运行中随时追加新任务/新泳道、单泳道停止与全局取消。"""
+    def _run_one(lane_name: str, entry: dict):
+        res = None
+        exc = None
+        try:
+            res = worker_fn(lane_name, entry)
+        except Exception as e:
+            exc = e
+        finally:
+            try:
+                on_done(lane_name, entry, res, exc)
+            finally:
+                with manager._cond:
+                    cur = manager.lane_active_workers.get(lane_name, 0)
+                    if cur <= 1:
+                        manager.lane_active_workers.pop(lane_name, None)
+                    else:
+                        manager.lane_active_workers[lane_name] = cur - 1
+                    manager.active_keys.discard(entry["key"])
+                    manager._cond.notify_all()
 
-    def _run_lane(lane_name: str):
-        def _lane_worker():
-            while True:
-                entry = manager._pop_next_job(lane_name)
-                if entry is None:
+    while True:
+        to_launch: list[tuple[str, dict]] = []
+        with manager._cond:
+            if manager.cancel_flag:
+                for ln, q in list(manager.lane_queues.items()):
+                    if not q:
+                        continue
+                    cnt = len(q)
+                    q.clear()
+                    manager.done += cnt
+                    manager.skipped += cnt
+                    lane = manager.lanes.get(ln)
+                    if lane:
+                        lane["done"] += cnt
+                    manager._log_locked("info", f"{ln} 已取消剩余 {cnt} 项待执行任务")
+            else:
+                per_conc = max(1, min(4, int(manager.per_model_concurrency or 1)))
+                max_lanes = (
+                    1
+                    if not manager.parallel_models
+                    else (int(manager.max_parallel_models) if manager.max_parallel_models and manager.max_parallel_models > 0 else 999)
+                )
+                active_lanes = sum(1 for c in manager.lane_active_workers.values() if c > 0)
+                for ln in list(manager.lane_queues.keys()):
+                    q = manager.lane_queues.get(ln)
+                    if not q:
+                        continue
+                    while q:
+                        cur_w = manager.lane_active_workers.get(ln, 0)
+                        if cur_w >= per_conc:
+                            break
+                        if cur_w == 0 and active_lanes >= max_lanes:
+                            break
+                        entry = q.pop(0)
+                        entry["_gen"] = manager.lane_gen.get(ln, 0)
+                        if cur_w == 0:
+                            active_lanes += 1
+                        manager.lane_active_workers[ln] = cur_w + 1
+                        manager.active_jobs.append(entry["tag"])
+                        manager.active_keys.add(entry["key"])
+                        lane = manager.lanes.get(ln)
+                        if lane:
+                            lane["current"].append(entry["cur_label"])
+                        to_launch.append((ln, entry))
+
+            if not to_launch:
+                total_active = sum(manager.lane_active_workers.values())
+                total_pending = sum(len(q) for q in manager.lane_queues.values())
+                if total_active == 0 and total_pending == 0:
+                    manager.running = False
+                    manager.cancel_flag = False
+                    manager.active_jobs = []
+                    manager.active_keys.clear()
+                    manager.lane_active_workers.clear()
+                    manager.lane_gen.clear()
+                    manager.lane_procs.clear()
+                    manager.active_procs.clear()
+                    manager.lane_queues.clear()
+                    for lane in manager.lanes.values():
+                        lane["current"] = []
+                    manager.finished_at = datetime.now().strftime("%H:%M:%S")
+                    manager._log_locked("info", finish_summary_fn())
                     return
-                if isinstance(entry, tuple) and entry[0] == "__cancelled__":
-                    cnt = entry[1]
-                    if cnt > 0:
-                        manager._log("info", f"{lane_name} 已取消剩余 {cnt} 项待执行任务")
-                    return
-                try:
-                    res = worker_fn(lane_name, entry)
-                    on_done(lane_name, entry, res, None)
-                except Exception as exc:
-                    on_done(lane_name, entry, None, exc)
+                manager._cond.wait(timeout=1.0)
+                continue
 
-        if per_conc == 1:
-            _lane_worker()
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=per_conc) as inner:
-                futs = [inner.submit(_lane_worker) for _ in range(per_conc)]
-                for fut in concurrent.futures.as_completed(futs):
-                    fut.result()
-
-    if outer_workers == 1:
-        for ln in lane_names:
-            _run_lane(ln)
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=outer_workers) as outer:
-            futs = [outer.submit(_run_lane, ln) for ln in lane_names]
-            for f in concurrent.futures.as_completed(futs):
-                f.result()
+        for ln, entry in to_launch:
+            threading.Thread(target=_run_one, args=(ln, entry), daemon=True).start()
 
 
 class RunManager:
@@ -116,6 +153,7 @@ class RunManager:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self._cond = threading.Condition(self.lock)
         self.running = False
         self.mode = "cli"
         self.cancel_flag = False
@@ -127,8 +165,15 @@ class RunManager:
         self.started_at = ""
         self.finished_at = ""
         self.active_jobs: list[str] = []
+        self.active_keys: set[str] = set()
         self.lanes: dict[str, dict] = {}
         self.lane_queues: dict[str, list[dict]] = {}
+        self.lane_active_workers: dict[str, int] = {}
+        self.lane_gen: dict[str, int] = {}
+        self.lane_procs: dict[str, dict] = {}
+        self.parallel_models = True
+        self.max_parallel_models = 0
+        self.per_model_concurrency = 1
         self.active_procs: set = set()
         self.logs: list[dict] = []
 
@@ -138,10 +183,14 @@ class RunManager:
             lanes_out = []
             for lane_name, v in self.lanes.items():
                 q = self.lane_queues.get(lane_name) or []
+                cur_gen = self.lane_gen.get(lane_name, 0)
+                lp = self.lane_procs.get(lane_name) or {}
                 lanes_out.append(
                     {
                         **v,
                         "current": list(v["current"]),
+                        "running_count": self.lane_active_workers.get(lane_name, 0),
+                        "stopping": any(gen < cur_gen for gen in lp.values()),
                         "pending_count": len(q),
                         "next_label": q[0]["label"] if q else "",
                     }
@@ -170,51 +219,34 @@ class RunManager:
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "active_jobs": list(self.active_jobs),
+                "active_keys": list(self.active_keys),
                 "lanes": lanes_out,
                 "pending_count": len(pending_out),
                 "pending": pending_out,
                 "logs": list(self.logs[-120:]),
             }
 
+    def _log_locked(self, level: str, message: str):
+        self.logs.append(
+            {
+                "time": datetime.now().strftime("%H:%M:%S"),
+                "level": level,
+                "message": message[:400],
+            }
+        )
+        if len(self.logs) > 300:
+            self.logs = self.logs[-200:]
+
     def _log(self, level: str, message: str):
         with self.lock:
-            self.logs.append(
-                {
-                    "time": datetime.now().strftime("%H:%M:%S"),
-                    "level": level,
-                    "message": message[:400],
-                }
-            )
-            if len(self.logs) > 300:
-                self.logs = self.logs[-200:]
-
-    def _pop_next_job(self, lane_name: str):
-        with self.lock:
-            q = self.lane_queues.get(lane_name)
-            if not q:
-                return None
-            if self.cancel_flag:
-                cnt = len(q)
-                q.clear()
-                self.done += cnt
-                self.skipped += cnt
-                lane = self.lanes.get(lane_name)
-                if lane:
-                    lane["done"] += cnt
-                return ("__cancelled__", cnt)
-            entry = q.pop(0)
-            self.active_jobs.append(entry["tag"])
-            lane = self.lanes.get(lane_name)
-            if lane:
-                lane["current"].append(entry["cur_label"])
-            return entry
+            self._log_locked(level, message)
 
     def remove_pending(self, key: str) -> tuple[bool, str]:
         key = (key or "").strip()
         if not key:
             return False, "缺少任务标识 key"
         removed_desc = ""
-        with self.lock:
+        with self._cond:
             if not self.running:
                 return False, "当前没有运行中的批跑队列"
             for lane_name, q in self.lane_queues.items():
@@ -227,12 +259,13 @@ class RunManager:
                         if lane:
                             lane["total"] = max(lane["done"], lane["total"] - 1)
                         removed_desc = f"{lane_name} {item['label']}"
+                        self._log_locked("info", f"已从待执行列表移除：{removed_desc}")
+                        self._cond.notify_all()
                         break
                 if removed_desc:
                     break
         if not removed_desc:
             return False, "该任务已开始执行或不在待执行列表中"
-        self._log("info", f"已从待执行列表移除：{removed_desc}")
         return True, f"已移除 {removed_desc}"
 
     def prioritize_pending(self, key: str) -> tuple[bool, str]:
@@ -241,7 +274,7 @@ class RunManager:
             return False, "缺少任务标识 key"
         moved_desc = ""
         already_first = False
-        with self.lock:
+        with self._cond:
             if not self.running:
                 return False, "当前没有运行中的批跑队列"
             for lane_name, q in self.lane_queues.items():
@@ -251,6 +284,8 @@ class RunManager:
                             already_first = True
                         else:
                             q.insert(0, q.pop(idx))
+                            self._log_locked("info", f"已置顶至下一项执行：{lane_name} {item['label']}")
+                            self._cond.notify_all()
                         moved_desc = f"{lane_name} {item['label']}"
                         break
                 if moved_desc:
@@ -259,13 +294,12 @@ class RunManager:
             return False, "该任务已开始执行或不在待执行列表中"
         if already_first:
             return True, f"{moved_desc} 已位于该模型下一项"
-        self._log("info", f"已置顶至下一项执行：{moved_desc}")
         return True, f"已将 {moved_desc} 调至下一项"
 
     def clear_pending(self, lane_name: str = "") -> tuple[bool, str]:
         lane_filter = (lane_name or "").strip()
         removed = 0
-        with self.lock:
+        with self._cond:
             if not self.running:
                 return False, "当前没有运行中的批跑队列"
             targets = [lane_filter] if lane_filter else list(self.lane_queues.keys())
@@ -281,26 +315,70 @@ class RunManager:
                 lane = self.lanes.get(ln)
                 if lane:
                     lane["total"] = max(lane["done"], lane["total"] - cnt)
+            if removed:
+                scope_label = f"泳道 {lane_filter} 的 " if lane_filter else ""
+                self._log_locked("info", f"已清空{scope_label}待执行列表（移除 {removed} 项，运行中的任务将继续完成）")
+                self._cond.notify_all()
         if not removed:
             return True, "待执行列表已为空"
-        scope_label = f"泳道 {lane_filter} 的 " if lane_filter else ""
-        self._log("info", f"已清空{scope_label}待执行列表（移除 {removed} 项，运行中的任务将继续完成）")
         return True, f"已清空 {removed} 项待执行任务"
+
+    def stop_lane(self, lane_name: str) -> tuple[bool, str]:
+        lane_name = (lane_name or "").strip()
+        if not lane_name:
+            return False, "缺少泳道名称 lane"
+        procs_to_kill = []
+        removed_pending = 0
+        active_cnt = 0
+        with self._cond:
+            if not self.running:
+                return False, "当前没有运行中的批跑队列"
+            if lane_name not in self.lanes:
+                return False, f"未找到泳道：{lane_name}"
+            new_gen = self.lane_gen.get(lane_name, 0) + 1
+            self.lane_gen[lane_name] = new_gen
+            q = self.lane_queues.get(lane_name)
+            if q:
+                removed_pending = len(q)
+                q.clear()
+                self.total = max(self.done, self.total - removed_pending)
+                self.skipped += removed_pending
+                lane = self.lanes.get(lane_name)
+                if lane:
+                    lane["total"] = max(lane["done"], lane["total"] - removed_pending)
+            lp = self.lane_procs.get(lane_name) or {}
+            procs_to_kill = [p for p, g in lp.items() if g < new_gen]
+            active_cnt = self.lane_active_workers.get(lane_name, 0)
+            if removed_pending > 0 or active_cnt > 0:
+                self._log_locked(
+                    "info",
+                    f"已停止泳道 {lane_name}（终止 {len(procs_to_kill)} 个进程，清空 {removed_pending} 项待执行）",
+                )
+            self._cond.notify_all()
+        for p in procs_to_kill:
+            rb.kill_process_tree(p)
+        if removed_pending == 0 and active_cnt == 0:
+            return True, f"泳道 {lane_name} 当前无运行或待执行任务"
+        return True, f"已停止泳道 {lane_name}（终止 {len(procs_to_kill)} 个进程，清空 {removed_pending} 项待执行）"
 
     def cancel(self):
         procs_to_kill = []
         was_running = False
-        with self.lock:
+        with self._cond:
             if self.running:
                 was_running = True
                 self.cancel_flag = True
                 procs_to_kill = list(self.active_procs)
+                if procs_to_kill:
+                    self._log_locked("info", f"正在终止 {len(procs_to_kill)} 个运行中的 CLI 子进程及其残留后代...")
+                else:
+                    self._log_locked("info", "已请求停止批量队列...")
+                self._cond.notify_all()
         if procs_to_kill:
-            self._log("info", f"正在终止 {len(procs_to_kill)} 个运行中的 CLI 子进程及其残留后代...")
             for p in procs_to_kill:
                 rb.kill_process_tree(p)
         elif was_running:
-            self._log("info", "已请求停止批量队列...")
+            pass
 
     def start(
         self,
@@ -364,6 +442,9 @@ class RunManager:
                             "tag": f"{m_name} #{p['id']}",
                             "cur_label": f"#{p['id']} {p['short_title']}",
                             "reason": reason,
+                            "exec_mode": "cli",
+                            "instruction": instruction,
+                            "overwrite": overwrite,
                             "job": (pr, p),
                             "_orig": idx,
                         }
@@ -406,6 +487,9 @@ class RunManager:
                             "tag": f"{m_name} #{p['id']}",
                             "cur_label": f"#{p['id']} {p['short_title']}",
                             "reason": reason,
+                            "exec_mode": "api",
+                            "config": config,
+                            "overwrite": overwrite,
                             "job": (m, p),
                             "_orig": idx,
                         }
@@ -416,14 +500,51 @@ class RunManager:
                     lane_queues[m_name] = lane_list
                     total_jobs += len(lane_list)
 
-        lanes_init = {
-            m_name: {"name": m_name, "total": len(lst), "done": 0, "ok": 0, "fail": 0, "current": []}
-            for m_name, lst in lane_queues.items()
-        }
+        per_conc = max(1, min(4, int(per_model_concurrency or 1)))
+        par_limit = min(8, int(max_parallel_models or 0)) if max_parallel_models else 0
+        mode_label = "本机 CLI" if mode == "cli" else "云端 API"
 
-        with self.lock:
+        with self._cond:
             if self.running:
-                return False, "已有批跑任务正在进行中，请等待完成或先停止。"
+                if self.cancel_flag:
+                    return False, "正在停止当前任务，请稍候 1~2 秒后再追加。"
+                existing_keys = set(self.active_keys) | {it["key"] for q in self.lane_queues.values() for it in q}
+                added = 0
+                dup_count = 0
+                added_lanes = []
+                for ln, lst in lane_queues.items():
+                    new_entries = []
+                    for it in lst:
+                        if it["key"] in existing_keys:
+                            dup_count += 1
+                            continue
+                        existing_keys.add(it["key"])
+                        new_entries.append(it)
+                    if not new_entries:
+                        continue
+                    if ln not in self.lanes:
+                        self.lanes[ln] = {"name": ln, "total": 0, "done": 0, "ok": 0, "fail": 0, "current": []}
+                    self.lane_queues.setdefault(ln, []).extend(new_entries)
+                    self.lanes[ln]["total"] += len(new_entries)
+                    self.total += len(new_entries)
+                    added += len(new_entries)
+                    added_lanes.append(ln)
+                if added == 0:
+                    return False, "所选任务均已在当前队列中、正在运行或已有结果（如需重跑请勾选“强制覆盖”）"
+                if self.mode != mode:
+                    self.mode = "mixed"
+                self.parallel_models = bool(parallel_models)
+                self.max_parallel_models = par_limit
+                self.per_model_concurrency = per_conc
+                dup_hint = f"（忽略重复 {dup_count} 项）" if dup_count else ""
+                self._log_locked("info", f"动态追加 {added} 项{mode_label}任务（涉及 {len(added_lanes)} 个泳道）{dup_hint}")
+                self._cond.notify_all()
+                return True, f"已动态追加 {added} 项任务到运行队列{dup_hint}"
+
+            lanes_init = {
+                m_name: {"name": m_name, "total": len(lst), "done": 0, "ok": 0, "fail": 0, "current": []}
+                for m_name, lst in lane_queues.items()
+            }
             self.running = True
             self.mode = mode
             self.cancel_flag = False
@@ -435,40 +556,46 @@ class RunManager:
             self.started_at = datetime.now().strftime("%H:%M:%S")
             self.finished_at = ""
             self.active_jobs = []
+            self.active_keys = set()
             self.lanes = lanes_init
             self.lane_queues = lane_queues
+            self.lane_active_workers = {}
+            self.lane_gen = {}
+            self.lane_procs = {}
+            self.parallel_models = bool(parallel_models)
+            self.max_parallel_models = par_limit
+            self.per_model_concurrency = per_conc
             self.active_procs = set()
             self.logs = []
 
-        if not total_jobs:
-            with self.lock:
+            if not total_jobs:
                 self.running = False
                 self.finished_at = datetime.now().strftime("%H:%M:%S")
-                self.logs.append(
-                    {
-                        "time": self.finished_at,
-                        "level": "info",
-                        "message": f"选中的题目均已存在结果或已移出待执行列表（已跳过 {skipped} 项），如需重跑请勾选“覆盖已有结果”。",
-                    }
+                self._log_locked(
+                    "info",
+                    f"选中的题目均已存在结果或已移出待执行列表（已跳过 {skipped} 项），如需重跑请勾选“覆盖已有结果”。",
                 )
-            return True, "全部已跳过"
+                return True, "全部已跳过"
 
-        per_conc = max(1, min(4, int(per_model_concurrency or 1)))
-        par_limit = min(8, int(max_parallel_models or 0)) if max_parallel_models else 0
-        lane_names = list(lane_queues.keys())
-        active_model_conc = len(lane_names) if parallel_models else 1
-        if parallel_models and par_limit > 0:
-            active_model_conc = min(active_model_conc, par_limit)
-
-        mode_label = "本机 CLI" if mode == "cli" else "云端 API"
-        par_desc = f"{active_model_conc} 个不同模型并发" if (parallel_models and active_model_conc > 1) else "逐模型顺序"
-        self._log("info", f"启动{mode_label}批跑（{par_desc}，单模型内并发 {per_conc}）：待运行 {total_jobs} 项，跳过 {skipped} 项")
+            lane_names = list(lane_queues.keys())
+            active_model_conc = len(lane_names) if parallel_models else 1
+            if parallel_models and par_limit > 0:
+                active_model_conc = min(active_model_conc, par_limit)
+            par_desc = f"{active_model_conc} 个不同模型并发" if (parallel_models and active_model_conc > 1) else "逐模型顺序"
+            self._log_locked("info", f"启动{mode_label}批跑（{par_desc}，单模型内并发 {per_conc}）：待运行 {total_jobs} 项，跳过 {skipped} 项")
 
         def _worker(lane_name, entry):
             m_obj, p_item = entry["job"]
-            if mode == "cli":
-                return self._run_cli_one(m_obj, p_item, instruction, overwrite)
-            return self._run_api_one(m_obj, p_item, config)
+            run_gen = entry.get("_gen", 0)
+            if entry.get("exec_mode", "cli") == "cli":
+                return self._run_cli_one(
+                    m_obj,
+                    p_item,
+                    entry.get("instruction", ""),
+                    entry.get("overwrite", False),
+                    run_gen=run_gen,
+                )
+            return self._run_api_one(m_obj, p_item, entry.get("config") or {}, run_gen=run_gen)
 
         def _on_done(lane_name, entry, res, exc):
             m_obj, p_item = entry["job"]
@@ -495,51 +622,46 @@ class RunManager:
                     self.fail += 1
                     if lane:
                         lane["fail"] += 1
-            self._log("ok" if status == "ok" else ("info" if status == "cancelled" else "err"), detail)
+                self._log_locked("ok" if status == "ok" else ("info" if status == "cancelled" else "err"), detail)
 
         def _bg():
-            try:
-                _execute_dynamic_lanes(
-                    self,
-                    lane_names,
-                    _worker,
-                    on_done=_on_done,
-                    parallel_models=parallel_models,
-                    max_parallel_models=par_limit,
-                    per_model_concurrency=per_conc,
-                )
-            finally:
-                with self.lock:
-                    self.running = False
-                    self.active_jobs = []
-                    for lane in self.lanes.values():
-                        lane["current"] = []
-                    self.lane_queues.clear()
-                    self.active_procs.clear()
-                    self.finished_at = datetime.now().strftime("%H:%M:%S")
-                self._log("info", f"任务结束：成功 {self.ok}，失败 {self.fail}，跳过 {self.skipped}")
+            _run_dynamic_dispatcher(
+                self,
+                _worker,
+                on_done=_on_done,
+                finish_summary_fn=lambda: f"任务结束：成功 {self.ok}，失败 {self.fail}，跳过 {self.skipped}",
+            )
 
         threading.Thread(target=_bg, daemon=True).start()
         return True, f"已启动 {total_jobs} 项{mode_label}任务（{par_desc}）"
 
-    def _run_api_one(self, m_cfg: dict, p_item: dict, config: dict) -> tuple[str, str]:
+    def append(self, *args, **kwargs) -> tuple[bool, str]:
+        return self.start(*args, **kwargs)
+
+    def _run_api_one(self, m_cfg: dict, p_item: dict, config: dict, run_gen: int = 0) -> tuple[str, str]:
         m_name = m_cfg["name"]
         tag = f"{m_name} #{p_item['id']}"
         with self.lock:
-            if self.cancel_flag:
+            if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
                 return "cancelled", f"{tag} 已取消"
         try:
             meta = rb.run_single_job(m_cfg, p_item, config)
+            with self.lock:
+                if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
+                    return "cancelled", f"{tag} 已被手动终止"
             tok = (meta.get("usage") or {}).get("total_tokens") or "-"
             return "ok", f"{m_name} | #{p_item['id']} {p_item['short_title']} -> {meta['file']} ({meta.get('elapsed')}s, tokens={tok})"
         except Exception as exc:
+            with self.lock:
+                if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
+                    return "cancelled", f"{tag} 已被手动终止"
             return "err", f"{m_name} | #{p_item['id']} {p_item['short_title']} 失败: {exc}"
 
-    def _run_cli_one(self, preset: dict, p_item: dict, instruction: str, overwrite: bool) -> tuple[str, str]:
+    def _run_cli_one(self, preset: dict, p_item: dict, instruction: str, overwrite: bool, run_gen: int = 0) -> tuple[str, str]:
         m_name = preset["name"]
         tag = f"{m_name} #{p_item['id']}"
         with self.lock:
-            if self.cancel_flag:
+            if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
                 return "cancelled", f"{tag} 已取消"
         self._log("info", f"开始执行 {tag} ({p_item['short_title']}) -> {preset['command_preview']}")
 
@@ -548,12 +670,17 @@ class RunManager:
         def _reg(proc):
             kill_now = False
             with self.lock:
-                if holder["proc"] is not None:
-                    self.active_procs.discard(holder["proc"])
+                old = holder["proc"]
+                if old is not None:
+                    self.active_procs.discard(old)
+                    lp = self.lane_procs.get(m_name)
+                    if lp:
+                        lp.pop(old, None)
                 holder["proc"] = proc
                 if proc is not None:
                     self.active_procs.add(proc)
-                    if self.cancel_flag:
+                    self.lane_procs.setdefault(m_name, {})[proc] = run_gen
+                    if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
                         kill_now = True
             if kill_now and proc is not None:
                 rb.kill_process_tree(proc)
@@ -574,14 +701,16 @@ class RunManager:
                 workspaces_dir=WORKSPACES_DIR,
             )
             with self.lock:
-                if self.cancel_flag:
+                if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
                     return "cancelled", f"{tag} 已被手动终止"
             return "ok", f"{m_name} | #{p_item['id']} {p_item['short_title']} -> {meta['project_dir']}/{meta['file']} ({meta['elapsed']}s)"
         except Exception as exc:
             with self.lock:
-                if self.cancel_flag:
+                if self.cancel_flag or self.lane_gen.get(m_name, 0) != run_gen:
                     return "cancelled", f"{tag} 已被手动终止"
             return "err", f"{m_name} | #{p_item['id']} {p_item['short_title']} 失败: {exc}"
+        finally:
+            _reg(None)
 
 
 RUN_MANAGER = RunManager()
@@ -592,6 +721,7 @@ class JudgeManager:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self._cond = threading.Condition(self.lock)
         self.running = False
         self.mode = "cli"
         self.judge_name = ""
@@ -604,8 +734,15 @@ class JudgeManager:
         self.started_at = ""
         self.finished_at = ""
         self.active_jobs: list[str] = []
+        self.active_keys: set[str] = set()
         self.lanes: dict[str, dict] = {}
         self.lane_queues: dict[str, list[dict]] = {}
+        self.lane_active_workers: dict[str, int] = {}
+        self.lane_gen: dict[str, int] = {}
+        self.lane_procs: dict[str, dict] = {}
+        self.parallel_models = True
+        self.max_parallel_models = 8
+        self.per_model_concurrency = 1
         self.active_procs: set = set()
         self.logs: list[dict] = []
 
@@ -615,10 +752,14 @@ class JudgeManager:
             lanes_out = []
             for j_name, v in self.lanes.items():
                 q = self.lane_queues.get(j_name) or []
+                cur_gen = self.lane_gen.get(j_name, 0)
+                lp = self.lane_procs.get(j_name) or {}
                 lanes_out.append(
                     {
                         **v,
                         "current": list(v["current"]),
+                        "running_count": self.lane_active_workers.get(j_name, 0),
+                        "stopping": any(gen < cur_gen for gen in lp.values()),
                         "pending_count": len(q),
                         "next_label": q[0]["label"] if q else "",
                     }
@@ -649,51 +790,34 @@ class JudgeManager:
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "active_jobs": list(self.active_jobs),
+                "active_keys": list(self.active_keys),
                 "lanes": lanes_out,
                 "pending_count": len(pending_out),
                 "pending": pending_out,
                 "logs": list(self.logs[-100:]),
             }
 
+    def _log_locked(self, level: str, message: str):
+        self.logs.append(
+            {
+                "time": datetime.now().strftime("%H:%M:%S"),
+                "level": level,
+                "message": message[:400],
+            }
+        )
+        if len(self.logs) > 250:
+            self.logs = self.logs[-180:]
+
     def _log(self, level: str, message: str):
         with self.lock:
-            self.logs.append(
-                {
-                    "time": datetime.now().strftime("%H:%M:%S"),
-                    "level": level,
-                    "message": message[:400],
-                }
-            )
-            if len(self.logs) > 250:
-                self.logs = self.logs[-180:]
-
-    def _pop_next_job(self, lane_name: str):
-        with self.lock:
-            q = self.lane_queues.get(lane_name)
-            if not q:
-                return None
-            if self.cancel_flag:
-                cnt = len(q)
-                q.clear()
-                self.done += cnt
-                self.skipped += cnt
-                lane = self.lanes.get(lane_name)
-                if lane:
-                    lane["done"] += cnt
-                return ("__cancelled__", cnt)
-            entry = q.pop(0)
-            self.active_jobs.append(entry["tag"])
-            lane = self.lanes.get(lane_name)
-            if lane:
-                lane["current"].append(entry["cur_label"])
-            return entry
+            self._log_locked(level, message)
 
     def remove_pending(self, key: str) -> tuple[bool, str]:
         key = (key or "").strip()
         if not key:
             return False, "缺少评审项标识 key"
         removed_desc = ""
-        with self.lock:
+        with self._cond:
             if not self.running:
                 return False, "当前没有运行中的 AI 打分任务"
             for j_name, q in self.lane_queues.items():
@@ -706,12 +830,13 @@ class JudgeManager:
                         if lane:
                             lane["total"] = max(lane["done"], lane["total"] - 1)
                         removed_desc = f"{item['label']} ← {j_name}"
+                        self._log_locked("info", f"已从评审待执行列表移除：{removed_desc}")
+                        self._cond.notify_all()
                         break
                 if removed_desc:
                     break
         if not removed_desc:
             return False, "该评审项已开始执行或不在待执行列表中"
-        self._log("info", f"已从评审待执行列表移除：{removed_desc}")
         return True, f"已移除 {removed_desc}"
 
     def prioritize_pending(self, key: str) -> tuple[bool, str]:
@@ -720,7 +845,7 @@ class JudgeManager:
             return False, "缺少评审项标识 key"
         moved_desc = ""
         already_first = False
-        with self.lock:
+        with self._cond:
             if not self.running:
                 return False, "当前没有运行中的 AI 打分任务"
             for j_name, q in self.lane_queues.items():
@@ -730,6 +855,8 @@ class JudgeManager:
                             already_first = True
                         else:
                             q.insert(0, q.pop(idx))
+                            self._log_locked("info", f"已置顶至该裁判下一项评审：{item['label']} ← {j_name}")
+                            self._cond.notify_all()
                         moved_desc = f"{item['label']} ← {j_name}"
                         break
                 if moved_desc:
@@ -738,13 +865,12 @@ class JudgeManager:
             return False, "该评审项已开始执行或不在待执行列表中"
         if already_first:
             return True, f"{moved_desc} 已位于该裁判下一项"
-        self._log("info", f"已置顶至该裁判下一项评审：{moved_desc}")
         return True, f"已将 {moved_desc} 调至下一项"
 
     def clear_pending(self, lane_name: str = "") -> tuple[bool, str]:
         lane_filter = (lane_name or "").strip()
         removed = 0
-        with self.lock:
+        with self._cond:
             if not self.running:
                 return False, "当前没有运行中的 AI 打分任务"
             targets = [lane_filter] if lane_filter else list(self.lane_queues.keys())
@@ -760,26 +886,66 @@ class JudgeManager:
                 lane = self.lanes.get(ln)
                 if lane:
                     lane["total"] = max(lane["done"], lane["total"] - cnt)
+            if removed:
+                scope_label = f"裁判 {lane_filter} 的 " if lane_filter else ""
+                self._log_locked("info", f"已清空{scope_label}待评审列表（移除 {removed} 项，评审中的项将继续完成）")
+                self._cond.notify_all()
         if not removed:
             return True, "待评审列表已为空"
-        scope_label = f"裁判 {lane_filter} 的 " if lane_filter else ""
-        self._log("info", f"已清空{scope_label}待评审列表（移除 {removed} 项，评审中的项将继续完成）")
         return True, f"已清空 {removed} 项待评审任务"
+
+    def stop_lane(self, lane_name: str) -> tuple[bool, str]:
+        lane_name = (lane_name or "").strip()
+        if not lane_name:
+            return False, "缺少裁判泳道名称 lane"
+        procs_to_kill = []
+        removed_pending = 0
+        active_cnt = 0
+        with self._cond:
+            if not self.running:
+                return False, "当前没有运行中的 AI 打分任务"
+            if lane_name not in self.lanes:
+                return False, f"未找到裁判泳道：{lane_name}"
+            new_gen = self.lane_gen.get(lane_name, 0) + 1
+            self.lane_gen[lane_name] = new_gen
+            q = self.lane_queues.get(lane_name)
+            if q:
+                removed_pending = len(q)
+                q.clear()
+                self.total = max(self.done, self.total - removed_pending)
+                self.skipped += removed_pending
+                lane = self.lanes.get(lane_name)
+                if lane:
+                    lane["total"] = max(lane["done"], lane["total"] - removed_pending)
+            lp = self.lane_procs.get(lane_name) or {}
+            procs_to_kill = [p for p, g in lp.items() if g < new_gen]
+            active_cnt = self.lane_active_workers.get(lane_name, 0)
+            if removed_pending > 0 or active_cnt > 0:
+                self._log_locked(
+                    "info",
+                    f"已停止裁判泳道 {lane_name}（终止 {len(procs_to_kill)} 个进程，清空 {removed_pending} 项待评审）",
+                )
+            self._cond.notify_all()
+        for p in procs_to_kill:
+            rb.kill_process_tree(p)
+        if removed_pending == 0 and active_cnt == 0:
+            return True, f"裁判泳道 {lane_name} 当前无运行或待评审任务"
+        return True, f"已停止裁判泳道 {lane_name}（终止 {len(procs_to_kill)} 个进程，清空 {removed_pending} 项待评审）"
 
     def cancel(self):
         procs = []
-        was_running = False
-        with self.lock:
+        with self._cond:
             if self.running:
-                was_running = True
                 self.cancel_flag = True
                 procs = list(self.active_procs)
+                if procs:
+                    self._log_locked("info", f"正在终止 {len(procs)} 个运行中的裁判进程及其残留后代...")
+                else:
+                    self._log_locked("info", "已请求停止 AI 评审团...")
+                self._cond.notify_all()
         if procs:
-            self._log("info", f"正在终止 {len(procs)} 个运行中的裁判进程及其残留后代...")
             for p in procs:
                 rb.kill_process_tree(p)
-        elif was_running:
-            self._log("info", "已请求停止 AI 评审团...")
 
     def start(
         self,
@@ -847,7 +1013,8 @@ class JudgeManager:
                 continue
             rec = (scores.get(pid) or {}).get(m_name) or {}
             existing_map = get_ai_scores_map(rec)
-            p_title = prompt_map[pid].get("short_title") or pid
+            p_info = prompt_map[pid]
+            p_title = p_info.get("short_title") or pid
             for j_mode, j_cfg in resolved_judges:
                 j_name = j_cfg["name"]
                 if skip_self and j_name.lower() == m_name.lower():
@@ -873,7 +1040,7 @@ class JudgeManager:
                         "tag": f"#{pid} {m_name} ← {j_name}",
                         "cur_label": f"#{pid} {m_name}",
                         "reason": "overwrite" if already else "missing",
-                        "job": (pid, m_name, item, j_mode, j_cfg),
+                        "job": (pid, m_name, item, p_info, j_mode, j_cfg),
                         "_orig": seq,
                     }
                 )
@@ -883,15 +1050,50 @@ class JudgeManager:
             for lst in lane_queues.values():
                 lst.sort(key=lambda x: (order_rank.get(x["key"], 10**9), x["_orig"]))
 
+        per_conc = max(1, min(4, int(per_judge_concurrency or 1)))
         judge_label = ", ".join(jc["name"] for _, jc in resolved_judges)
-        lanes_init = {
-            j_name: {"name": j_name, "total": len(lst), "done": 0, "ok": 0, "fail": 0, "current": []}
-            for j_name, lst in lane_queues.items()
-        }
 
-        with self.lock:
+        with self._cond:
             if self.running:
-                return False, "已有 AI 打分任务正在进行中，请稍候或先停止。"
+                if self.cancel_flag:
+                    return False, "正在停止当前 AI 打分任务，请稍候 1~2 秒后再追加。"
+                existing_keys = set(self.active_keys) | {it["key"] for q in self.lane_queues.values() for it in q}
+                added = 0
+                dup_count = 0
+                added_lanes = []
+                for ln, lst in lane_queues.items():
+                    new_entries = []
+                    for it in lst:
+                        if it["key"] in existing_keys:
+                            dup_count += 1
+                            continue
+                        existing_keys.add(it["key"])
+                        new_entries.append(it)
+                    if not new_entries:
+                        continue
+                    if ln not in self.lanes:
+                        self.lanes[ln] = {"name": ln, "total": 0, "done": 0, "ok": 0, "fail": 0, "current": []}
+                    self.lane_queues.setdefault(ln, []).extend(new_entries)
+                    self.lanes[ln]["total"] += len(new_entries)
+                    self.total += len(new_entries)
+                    added += len(new_entries)
+                    added_lanes.append(ln)
+                if added == 0:
+                    return False, "所选评审项均已在队列中、正在评审或已完成（如需重评请勾选“覆盖已有评分”）"
+                self.judge_name = ", ".join(self.lanes.keys())
+                if len(self.lanes) > 1:
+                    self.mode = "multi"
+                self.parallel_models = bool(parallel_judges)
+                self.per_model_concurrency = per_conc
+                dup_hint = f"（忽略重复 {dup_count} 项）" if dup_count else ""
+                self._log_locked("info", f"动态追加 {added} 项 AI 评审任务（涉及 {len(added_lanes)} 位裁判）{dup_hint}")
+                self._cond.notify_all()
+                return True, f"已动态追加 {added} 项评审任务到队列{dup_hint}"
+
+            lanes_init = {
+                j_name: {"name": j_name, "total": len(lst), "done": 0, "ok": 0, "fail": 0, "current": []}
+                for j_name, lst in lane_queues.items()
+            }
             self.running = True
             self.mode = "multi" if len(resolved_judges) > 1 else resolved_judges[0][0]
             self.judge_name = judge_label
@@ -904,35 +1106,38 @@ class JudgeManager:
             self.started_at = datetime.now().strftime("%H:%M:%S")
             self.finished_at = ""
             self.active_jobs = []
+            self.active_keys = set()
             self.lanes = lanes_init
             self.lane_queues = lane_queues
+            self.lane_active_workers = {}
+            self.lane_gen = {}
+            self.lane_procs = {}
+            self.parallel_models = bool(parallel_judges)
+            self.max_parallel_models = 8
+            self.per_model_concurrency = per_conc
             self.active_procs = set()
             self.logs = []
 
-        if not total_jobs:
-            with self.lock:
+            if not total_jobs:
                 self.running = False
                 self.finished_at = datetime.now().strftime("%H:%M:%S")
-                self.logs.append(
-                    {
-                        "time": self.finished_at,
-                        "level": "info",
-                        "message": f"选中目标与裁判组合均已评审、避嫌跳过或移出列表（跳过 {skipped} 项），如需重评请勾选“覆盖已有评分”。",
-                    }
+                self._log_locked(
+                    "info",
+                    f"选中目标与裁判组合均已评审、避嫌跳过或移出列表（跳过 {skipped} 项），如需重评请勾选“覆盖已有评分”。",
                 )
-            return True, "全部已跳过"
+                return True, "全部已跳过"
 
-        per_conc = max(1, min(4, int(per_judge_concurrency or 1)))
-        lane_names = list(lane_queues.keys())
-        par_desc = f"{len(lane_names)} 位裁判并发" if (parallel_judges and len(lane_names) > 1) else "逐裁判顺序"
-        self._log("info", f"启动 AI 评审团（{par_desc}，单裁判并发 {per_conc}）：待评 {total_jobs} 项，跳过 {skipped} 项")
+            lane_names = list(lane_queues.keys())
+            par_desc = f"{len(lane_names)} 位裁判并发" if (parallel_judges and len(lane_names) > 1) else "逐裁判顺序"
+            self._log_locked("info", f"启动 AI 评审团（{par_desc}，单裁判并发 {per_conc}）：待评 {total_jobs} 项，跳过 {skipped} 项")
 
         def _worker(_lane, entry):
-            pid, m_name, item, j_mode, j_cfg = entry["job"]
-            return self._judge_one(pid, m_name, item, prompt_map[pid], j_mode, j_cfg)
+            pid, m_name, item, p_info, j_mode, j_cfg = entry["job"]
+            run_gen = entry.get("_gen", 0)
+            return self._judge_one(pid, m_name, item, p_info, j_mode, j_cfg, run_gen=run_gen)
 
         def _on_done(lane_name, entry, res, exc):
-            pid, m_name, _, _, j_cfg = entry["job"]
+            pid, m_name, _, _, _, j_cfg = entry["job"]
             if exc is not None:
                 status, detail = "err", f"#{pid} {m_name} [裁判:{j_cfg['name']}] 评审异常: {exc}"
             else:
@@ -956,38 +1161,27 @@ class JudgeManager:
                     self.fail += 1
                     if lane:
                         lane["fail"] += 1
-            self._log("ok" if status == "ok" else ("info" if status == "cancelled" else "err"), detail)
+                self._log_locked("ok" if status == "ok" else ("info" if status == "cancelled" else "err"), detail)
 
         def _bg():
-            try:
-                _execute_dynamic_lanes(
-                    self,
-                    lane_names,
-                    _worker,
-                    on_done=_on_done,
-                    parallel_models=parallel_judges,
-                    max_parallel_models=8,
-                    per_model_concurrency=per_conc,
-                )
-            finally:
-                with self.lock:
-                    self.running = False
-                    self.active_jobs = []
-                    for lane in self.lanes.values():
-                        lane["current"] = []
-                    self.lane_queues.clear()
-                    self.active_procs.clear()
-                    self.finished_at = datetime.now().strftime("%H:%M:%S")
-                self._log("info", f"AI 评审团打分结束：成功 {self.ok}，失败 {self.fail}，跳过 {self.skipped}")
+            _run_dynamic_dispatcher(
+                self,
+                _worker,
+                on_done=_on_done,
+                finish_summary_fn=lambda: f"AI 评审团打分结束：成功 {self.ok}，失败 {self.fail}，跳过 {self.skipped}",
+            )
 
         threading.Thread(target=_bg, daemon=True).start()
         return True, f"已启动 {total_jobs} 项评审任务（{par_desc}）"
 
-    def _judge_one(self, pid: str, m_name: str, item: dict, prompt_info: dict, judge_mode: str, judge_cfg: dict):
+    def append(self, *args, **kwargs) -> tuple[bool, str]:
+        return self.start(*args, **kwargs)
+
+    def _judge_one(self, pid: str, m_name: str, item: dict, prompt_info: dict, judge_mode: str, judge_cfg: dict, run_gen: int = 0):
         j_name = judge_cfg["name"]
         tag = f"#{pid} {m_name} ← {j_name}"
         with self.lock:
-            if self.cancel_flag:
+            if self.cancel_flag or self.lane_gen.get(j_name, 0) != run_gen:
                 return "cancelled", f"{tag} 已取消"
         self._log("info", f"正在评审 {tag} ({item['file']})...")
 
@@ -996,12 +1190,17 @@ class JudgeManager:
         def _reg(proc):
             kill_now = False
             with self.lock:
-                if holder["proc"] is not None:
-                    self.active_procs.discard(holder["proc"])
+                old = holder["proc"]
+                if old is not None:
+                    self.active_procs.discard(old)
+                    lp = self.lane_procs.get(j_name)
+                    if lp:
+                        lp.pop(old, None)
                 holder["proc"] = proc
                 if proc is not None:
                     self.active_procs.add(proc)
-                    if self.cancel_flag:
+                    self.lane_procs.setdefault(j_name, {})[proc] = run_gen
+                    if self.cancel_flag or self.lane_gen.get(j_name, 0) != run_gen:
                         kill_now = True
             if kill_now and proc is not None:
                 rb.kill_process_tree(proc)
@@ -1018,7 +1217,7 @@ class JudgeManager:
                 register_proc=_reg,
             )
             with self.lock:
-                if self.cancel_flag:
+                if self.cancel_flag or self.lane_gen.get(j_name, 0) != run_gen:
                     return "cancelled", f"{tag} 已终止"
             updated_rec = save_ai_score(pid, m_name, ai_res)
             agg = updated_rec.get("ai_score") or ai_res
@@ -1028,9 +1227,11 @@ class JudgeManager:
             return "ok", f"★{ai_res['rating']} | {tag} ({dim_s}{agg_s}, {ai_res['judge_elapsed']}s) -> {ai_res['comment'][:70]}"
         except Exception as exc:
             with self.lock:
-                if self.cancel_flag:
+                if self.cancel_flag or self.lane_gen.get(j_name, 0) != run_gen:
                     return "cancelled", f"{tag} 已终止"
             return "err", f"{tag} 评审失败: {exc}"
+        finally:
+            _reg(None)
 
 
 JUDGE_MANAGER = JudgeManager()
@@ -1192,9 +1393,9 @@ def scan_results(prompts: list[dict]) -> tuple[list[str], dict]:
                 model_name = entry[: -len(suffix)]
                 break
 
-        # 宽松兜底：匹配 <model>-<2位题号>-<任意名>
+        # 宽松兜底：匹配 <model>-<2~3位题号>-<任意名>
         if not matched_pid:
-            m_loose = re.match(r"^(.+?)-(\d{2})-(.+)$", entry)
+            m_loose = re.match(r"^(.+?)-(\d{2,3})-(.+)$", entry)
             if m_loose and m_loose.group(2) in prompt_ids:
                 model_name = m_loose.group(1)
                 matched_pid = m_loose.group(2)
@@ -1790,7 +1991,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "record": rec})
             return
 
-        if path == "/api/run-task":
+        if path in ("/api/run-task", "/api/run-queue/append"):
             models = body.get("models") or []
             pids = body.get("prompt_ids") or []
             mode = body.get("mode") or "cli"
@@ -1823,6 +2024,11 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "run_state": RUN_MANAGER.snapshot()})
             return
 
+        if path == "/api/run-queue/stop-lane":
+            ok, msg = RUN_MANAGER.stop_lane(body.get("lane") or "")
+            self._send_json({"ok": ok, "message": msg, "run_state": RUN_MANAGER.snapshot()}, HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST)
+            return
+
         if path == "/api/run-queue/remove":
             ok, msg = RUN_MANAGER.remove_pending(body.get("key") or "")
             self._send_json({"ok": ok, "message": msg, "run_state": RUN_MANAGER.snapshot()}, HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST)
@@ -1838,7 +2044,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": ok, "message": msg, "run_state": RUN_MANAGER.snapshot()}, HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST)
             return
 
-        if path == "/api/ai-judge":
+        if path in ("/api/ai-judge", "/api/judge-queue/append"):
             judges = body.get("judges")
             if not judges and body.get("judge_model"):
                 judges = [{"mode": body.get("judge_mode") or "cli", "model": body.get("judge_model")}]
@@ -1868,6 +2074,11 @@ class ArenaHandler(BaseHTTPRequestHandler):
         if path == "/api/judge-cancel":
             JUDGE_MANAGER.cancel()
             self._send_json({"ok": True, "judge_state": JUDGE_MANAGER.snapshot()})
+            return
+
+        if path == "/api/judge-queue/stop-lane":
+            ok, msg = JUDGE_MANAGER.stop_lane(body.get("lane") or "")
+            self._send_json({"ok": ok, "message": msg, "judge_state": JUDGE_MANAGER.snapshot()}, HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST)
             return
 
         if path == "/api/judge-queue/remove":

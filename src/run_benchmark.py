@@ -53,8 +53,13 @@ DEFAULT_SYSTEM_PROMPT = (
     "将完整代码放入单个 ```html（或 ```svg）代码块中。"
 )
 
+CLI_WORKSPACE_ISOLATION_RULE = (
+    "所有代码、测试截图、日志与临时文件仅限写入当前项目目录内（临时产物放 .tmp/ 或 artifacts/），严禁写入上级目录或仓库根目录。"
+)
+
 DEFAULT_CLI_INSTRUCTION = (
-    "请严格按 docs/plan.md 分阶段实现，每完成一个阶段先跑测试验证通过再进入下一阶段，独立模块可用 subagent 并行"
+    "请严格按 docs/plan.md 分阶段实现，每完成一个阶段先跑测试验证通过再进入下一阶段，独立模块可用 subagent 并行；"
+    + CLI_WORKSPACE_ISOLATION_RULE
 )
 
 PROJECT_SUBDIRS = ("output", "dist", "build", "public", "out", "examples", "web", "app", "src")
@@ -838,6 +843,8 @@ def run_cli_job(
     shutil.copyfile(prompt_item["path"], os.path.join(docs_dir, "plan.md"))
 
     instruction = (instruction_override or preset.get("instruction") or DEFAULT_CLI_INSTRUCTION).strip()
+    if "仓库根目录" not in instruction and "上级目录" not in instruction:
+        instruction = f"{instruction}；{CLI_WORKSPACE_ISOLATION_RULE}"
     cli_bin = preset["cliname"]
     resolved = shutil.which(cli_bin)
     exe = resolved or cli_bin
@@ -851,9 +858,15 @@ def run_cli_job(
     # Windows 下 .cmd / .bat 脚本通过 cmd.exe /d /s /c 显式包裹整条命令行（兼容含空格路径与 UTF-8 参数）
     spawn_cmd = build_windows_spawn_cmd(exe, cmd)
 
+    proj_tmp = os.path.join(proj_dir, ".tmp")
+    os.makedirs(proj_tmp, exist_ok=True)
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("FORCE_COLOR", "0")
+    env["TMP"] = proj_tmp
+    env["TEMP"] = proj_tmp
+    env["TMPDIR"] = proj_tmp
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     log_path = os.path.join(proj_dir, "cli_run.log")
     meta_path = os.path.join(proj_dir, "cli_meta.json")
@@ -890,6 +903,11 @@ def run_cli_job(
             )
         except FileNotFoundError as exc:
             raise RuntimeError(f"找不到 CLI 命令 `{cli_bin}`，请确认其已加入系统 PATH。") from exc
+        finally:
+            try:
+                os.rmdir(proj_tmp)
+            except OSError:
+                pass
 
         if run_res["cleaned_orphans"] and not run_res["timed_out"] and not run_res["cancelled"]:
             note = "[系统] CLI 主进程已退出，已自动清理持有输出管道的残留子进程（如后台测试服务器）。"

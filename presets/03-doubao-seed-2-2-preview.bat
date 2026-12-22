@@ -18,7 +18,7 @@ for /f %%i in ('dir /b "%~dp0..\prompts\*.md"') do (
 
 	@cd "%cliname%-%model%-%%~ni"
         copy "%~dp0..\prompts\%%i" docs\plan.md
-       @doubao --model  "%model%" --effort %effort%  -p "请严格按 docs/plan.md 分阶段实现，每完成一个阶段先跑测试验证通过再进入下一阶段，独立模块可用 subagent 并行"
+       @doubao --model  "%model%" --effort %effort%  --permission-mode always_allow -p "请严格按 docs/plan.md 分阶段实现，每完成一个阶段先跑测试验证通过再进入下一阶段，独立模块可用 subagent 并行"
 	echo %%i end
 	cd ..
 

@@ -15,7 +15,7 @@ test-md/
 │   ├── run_benchmark.py      # 批量运行脚本（本机 CLI / 云端 API）
 │   └── auto_judge.py         # 多裁判 AI 自动打分模块
 ├── prompts/                  # 题库目录
-│   ├── 01-*.md .. 70-*.md    # 70 道独立提示词文件
+│   ├── 01-*.md .. 141-*.md   # 141 道独立提示词文件（71–80 源自 MIT 开源项目 Wendystar0628/AI-All-Round-Bench，81–95 为单文件 HTML 终极地狱题，96–100 为工作流编排专题，101–121 为跨领域高阶专题，122–131 为数字孪生/工程仿真/自动游玩专题，132–141 为数据演示/视频剪辑/程序化视频专题）
 │   └── READMEtxt             # 分类索引与评分看点（勿改为 .md，避免被 *.bat 当作题目）
 ├── presets/                  # 本机 CLI 批跑预设脚本（136 个 .bat）及 dsh-patches/
 │   └── dsh-patches/
