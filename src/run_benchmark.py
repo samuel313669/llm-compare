@@ -57,6 +57,8 @@ CLI_WORKSPACE_ISOLATION_RULE = (
     "所有代码、测试截图、日志与临时文件仅限写入当前项目目录内（临时产物放 .tmp/ 或 artifacts/），严禁写入上级目录或仓库根目录。"
 )
 
+DEFAULT_CLI_TIMEOUT = 7200  # 2 小时
+
 DEFAULT_CLI_INSTRUCTION = (
     "请严格按 docs/plan.md 分阶段实现，每完成一个阶段先跑测试验证通过再进入下一阶段，独立模块可用 subagent 并行；"
     + CLI_WORKSPACE_ISOLATION_RULE
@@ -260,7 +262,7 @@ def discover_cli_presets(presets_dir: str = PRESETS_DIR, config_path: str = DEFA
             "command_preview": f'{cli_bin} {preview_args}{flag_preview} "..."'.strip(),
             "available": bool(resolved_bin),
             "resolved_bin": resolved_bin or "",
-            "timeout": 1800,
+            "timeout": DEFAULT_CLI_TIMEOUT,
         }
 
     # 2. 合并 config/models.json 中手动配置的 provider == "cli" 项
@@ -291,7 +293,7 @@ def discover_cli_presets(presets_dir: str = PRESETS_DIR, config_path: str = DEFA
             "command_preview": f'{cli_bin} {preview_args}{flag_preview} "..."'.strip(),
             "available": bool(resolved_bin),
             "resolved_bin": resolved_bin or "",
-            "timeout": int(m.get("timeout") or 1800),
+            "timeout": int(m.get("timeout") or DEFAULT_CLI_TIMEOUT),
         }
 
     effort_rank = {
@@ -872,7 +874,7 @@ def run_cli_job(
     meta_path = os.path.join(proj_dir, "cli_meta.json")
     started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     t0 = time.perf_counter()
-    timeout = int(preset.get("timeout") or 1800)
+    timeout = int(preset.get("timeout") or DEFAULT_CLI_TIMEOUT)
 
     tail_lines: list[str] = []
 

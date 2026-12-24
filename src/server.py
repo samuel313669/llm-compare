@@ -1813,6 +1813,18 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_bytes(data, "text/html; charset=utf-8")
             return
 
+        if path.startswith("/assets/"):
+            rel = path[len("/assets/") :]
+            parts = [urllib.parse.unquote(p) for p in rel.split("/") if p]
+            if not parts or any(
+                p in (".", "..") or p.startswith(".") or "/" in p or "\\" in p or "\x00" in p
+                for p in parts
+            ):
+                self._send_bytes(b"Forbidden asset path", "text/plain; charset=utf-8", HTTPStatus.FORBIDDEN)
+                return
+            self._serve_file_safe(os.path.join(WEB_DIR, "assets"), parts, False, parts[-1])
+            return
+
         if path == "/api/data":
             prompts = rb.load_prompt_files(PROMPTS_DIR)
             categories, readme_meta = parse_readme_metadata()
