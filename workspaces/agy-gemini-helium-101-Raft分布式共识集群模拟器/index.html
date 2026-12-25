@@ -1,0 +1,3728 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RaftLab · Raft 分布式共识集群与脑裂故障模拟器</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1120'/%3E%3Cpolygon points='16,5 26,12 22,25 10,25 6,12' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3Ccircle cx='16' cy='5' r='3' fill='%23fbbf24'/%3E%3Ccircle cx='26' cy='12' r='2.4' fill='%2334d399'/%3E%3Ccircle cx='22' cy='25' r='2.4' fill='%2360a5fa'/%3E%3Ccircle cx='10' cy='25' r='2.4' fill='%2360a5fa'/%3E%3Ccircle cx='6' cy='12' r='2.4' fill='%23fb923c'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg-app: #090d14;
+    --bg-panel: #0e1420;
+    --bg-surface: #131b2b;
+    --bg-elevated: #182235;
+    --border: #1e293b;
+    --border-strong: #2d3d57;
+    --text-main: #e6edf7;
+    --text-sub: #94a3b8;
+    --text-muted: #64748b;
+
+    --leader: #fbbf24;
+    --leader-dim: rgba(251, 191, 36, 0.16);
+    --candidate: #22d3ee;
+    --candidate-dim: rgba(34, 211, 238, 0.14);
+    --follower: #60a5fa;
+    --follower-dim: rgba(96, 165, 250, 0.12);
+    --vote: #34d399;
+    --heartbeat: #fde047;
+    --append: #fb923c;
+    --ack: #f8fafc;
+    --commit: #10b981;
+    --commit-dim: rgba(16, 185, 129, 0.22);
+    --uncommit: #facc15;
+    --uncommit-dim: rgba(250, 204, 21, 0.11);
+    --danger: #f43f5e;
+    --danger-dim: rgba(244, 63, 94, 0.16);
+
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 12px;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-app);
+    color: var(--text-main);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, input, select {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    border-radius: var(--radius-sm);
+    padding: 5px 10px;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+    white-space: nowrap;
+  }
+
+  button:hover:not(:disabled) {
+    background: var(--bg-elevated);
+    border-color: #475569;
+  }
+
+  button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  .edge-group:focus-visible {
+    outline: 2px solid var(--candidate);
+    outline-offset: 2px;
+  }
+
+  /* ---------- Top Header / Command Bar ---------- */
+  .topbar {
+    flex: 0 0 52px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 12px;
+    background: linear-gradient(180deg, #101725 0%, #0c121e 100%);
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: radial-gradient(circle at 30% 25%, rgba(34, 211, 238, 0.25), rgba(14, 20, 32, 0.9));
+    border: 1px solid rgba(34, 211, 238, 0.35);
+    display: grid;
+    place-items: center;
+  }
+
+  .brand-title {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+  }
+
+  .brand-title strong {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text-main);
+  }
+
+  .brand-title span {
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 0.03em;
+  }
+
+  .kpi-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .kpi-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-sub);
+    white-space: nowrap;
+  }
+
+  .kpi-pill strong {
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+
+  .kpi-pill.is-healthy strong { color: var(--vote); }
+  .kpi-pill.is-split {
+    border-color: rgba(244, 63, 94, 0.55);
+    background: rgba(244, 63, 94, 0.12);
+    color: #fda4af;
+  }
+  .kpi-pill.is-split strong { color: #fb7185; }
+  .kpi-pill.is-electing {
+    border-color: rgba(34, 211, 238, 0.45);
+    background: rgba(34, 211, 238, 0.10);
+  }
+  .kpi-pill.is-electing strong { color: var(--candidate); }
+  .kpi-pill.is-degraded {
+    border-color: rgba(251, 191, 36, 0.5);
+    background: rgba(251, 191, 36, 0.12);
+    color: #fde68a;
+  }
+  .kpi-pill.is-degraded strong { color: var(--leader); }
+  .kpi-pill.is-leader strong { color: var(--leader); }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--vote);
+    flex-shrink: 0;
+  }
+  .is-split .status-dot { background: var(--danger); }
+  .is-electing .status-dot { background: var(--candidate); }
+  .is-degraded .status-dot { background: var(--leader); }
+
+  .cmd-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+    max-width: 470px;
+  }
+
+  .cmd-input {
+    width: 148px;
+    min-width: 96px;
+    flex: 1 1 130px;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: #0a101b;
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .cmd-input::placeholder {
+    color: var(--text-muted);
+  }
+
+  .target-select {
+    height: 30px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: #0a101b;
+    color: var(--text-sub);
+    font-size: 11px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .btn-primary {
+    height: 30px;
+    background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
+    border-color: #fbbf24;
+    color: #0a0e14;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 0 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%);
+    border-color: #fde68a;
+  }
+
+  .playback-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .btn-compact {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .btn-compact.is-active {
+    background: rgba(34, 211, 238, 0.16);
+    border-color: var(--candidate);
+    color: #67e8f9;
+  }
+
+  /* ---------- Main Workspace Grid ---------- */
+  .workspace {
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 316px;
+    overflow: hidden;
+  }
+
+  .main-col {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) 232px;
+    border-right: 1px solid var(--border);
+  }
+
+  /* ---------- Topology Stage ---------- */
+  .stage-wrap {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-app);
+    position: relative;
+  }
+
+  .stage-toolbar {
+    flex: 0 0 36px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 12px;
+    background: rgba(14, 20, 32, 0.92);
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+  }
+
+  .fault-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .fault-actions::-webkit-scrollbar { display: none; }
+
+  .btn-partition {
+    height: 25px;
+    padding: 0 9px;
+    font-size: 11px;
+    font-weight: 600;
+    border-color: rgba(244, 63, 94, 0.55);
+    background: rgba(244, 63, 94, 0.13);
+    color: #fda4af;
+  }
+  .btn-partition:hover:not(:disabled) {
+    background: rgba(244, 63, 94, 0.24);
+    border-color: var(--danger);
+    color: #ffe4e6;
+  }
+
+  .btn-heal {
+    height: 25px;
+    padding: 0 9px;
+    font-size: 11px;
+    font-weight: 600;
+    border-color: rgba(16, 185, 129, 0.55);
+    background: rgba(16, 185, 129, 0.15);
+    color: #6ee7b7;
+  }
+  .btn-heal:hover:not(:disabled) {
+    background: rgba(16, 185, 129, 0.26);
+    border-color: var(--commit);
+    color: #d1fae5;
+  }
+
+  .btn-subtle {
+    height: 25px;
+    padding: 0 8px;
+    font-size: 11px;
+    color: var(--text-sub);
+    background: var(--bg-surface);
+  }
+
+  .btn-split-write {
+    height: 25px;
+    padding: 0 8px;
+    font-size: 11px;
+    border-color: rgba(251, 146, 60, 0.5);
+    background: rgba(251, 146, 60, 0.13);
+    color: #fdba74;
+  }
+  .btn-split-write:hover:not(:disabled) {
+    background: rgba(251, 146, 60, 0.24);
+    border-color: var(--append);
+    color: #ffedd5;
+  }
+
+  .stage-hint {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .topology-viewport {
+    flex: 1 1 0;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: #090d14;
+    background-image:
+      radial-gradient(circle at 50% 48%, rgba(34, 211, 238, 0.055) 0%, transparent 56%),
+      radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+    background-size: 100% 100%, 26px 26px;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .topology-board {
+    position: relative;
+    height: 100%;
+    max-width: 100%;
+    aspect-ratio: 780 / 416;
+  }
+
+  .edge-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+  }
+
+  .edge-line {
+    stroke: rgba(100, 116, 139, 0.42);
+    stroke-width: 2;
+    transition: stroke 0.2s ease, stroke-width 0.2s ease, opacity 0.2s ease;
+    pointer-events: none;
+  }
+
+  .edge-group:hover .edge-line {
+    stroke: #94a3b8;
+    stroke-width: 3;
+  }
+
+  .edge-group.is-cut .edge-line {
+    stroke: rgba(244, 63, 94, 0.52);
+    stroke-width: 1.8;
+    stroke-dasharray: 5 6;
+  }
+
+  .edge-group.is-leader-link .edge-line {
+    stroke: rgba(251, 191, 36, 0.36);
+  }
+
+  .edge-group.is-cut .edge-hit {
+    cursor: pointer;
+  }
+
+  .edge-hit {
+    stroke: rgba(255, 255, 255, 0.001);
+    stroke-width: 22;
+    pointer-events: stroke;
+    cursor: pointer;
+  }
+
+  .edge-cut-badge {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+
+  .edge-group.is-cut .edge-cut-badge,
+  .edge-group:hover .edge-cut-badge {
+    opacity: 1;
+  }
+
+  .partition-wall-group {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+  }
+
+  .partition-wall-group.is-active {
+    opacity: 1;
+  }
+
+  .partition-laser {
+    stroke: var(--danger);
+    stroke-width: 3;
+    stroke-dasharray: 10 6;
+    stroke-linecap: round;
+    filter: url(#glowRed);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .partition-wall-group.is-active .partition-laser {
+      animation: laserMarch 0.8s linear infinite;
+    }
+    .node-card.is-leader .leader-aura {
+      animation: leaderPulse 2.1s ease-in-out infinite;
+    }
+  }
+
+  @keyframes laserMarch {
+    from { stroke-dashoffset: 0; }
+    to { stroke-dashoffset: -32; }
+  }
+
+  @keyframes leaderPulse {
+    0%, 100% { opacity: 0.45; transform: scale(1); }
+    50% { opacity: 0.92; transform: scale(1.09); }
+  }
+
+  .packet-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  /* ---------- Interactive HTML Node Overlay ---------- */
+  .nodes-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  .node-card {
+    position: absolute;
+    width: 112px;
+    transform: translate(-50%, -41px);
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .node-ring-wrap {
+    position: relative;
+    width: 82px;
+    height: 82px;
+    display: grid;
+    place-items: center;
+  }
+
+  .leader-aura {
+    position: absolute;
+    inset: -6px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(251, 191, 36, 0.36) 0%, rgba(251, 191, 36, 0.0) 70%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .node-crown {
+    position: absolute;
+    top: -15px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 24px;
+    height: 18px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.7));
+  }
+
+  .node-card.is-leader .node-crown {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .timer-svg {
+    position: absolute;
+    inset: 0;
+    width: 82px;
+    height: 82px;
+    transform: rotate(-90deg);
+    pointer-events: none;
+  }
+
+  .timer-track {
+    fill: none;
+    stroke: rgba(51, 65, 85, 0.55);
+    stroke-width: 4;
+  }
+
+  .timer-arc {
+    fill: none;
+    stroke: var(--follower);
+    stroke-width: 4;
+    stroke-linecap: round;
+    transition: stroke 0.16s ease;
+  }
+
+  .node-core {
+    position: relative;
+    width: 66px;
+    height: 66px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 28%, #1c273c 0%, #0f1625 85%);
+    border: 2px solid #334155;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+    transition: border-color 0.18s ease, background 0.18s ease, opacity 0.18s ease;
+    cursor: pointer;
+    pointer-events: auto;
+    padding: 0;
+  }
+
+  .node-core:hover {
+    border-color: #64748b;
+  }
+
+  .node-card.is-leader .node-core {
+    border-color: var(--leader);
+    background: radial-gradient(circle at 32% 28%, #3c2f14 0%, #17140d 85%);
+    box-shadow: 0 0 22px rgba(251, 191, 36, 0.34), 0 6px 18px rgba(0, 0, 0, 0.55);
+  }
+
+  .node-card.is-candidate .node-core {
+    border-color: var(--candidate);
+    background: radial-gradient(circle at 32% 28%, #123644 0%, #0d1a24 85%);
+    box-shadow: 0 0 18px rgba(34, 211, 238, 0.28), 0 6px 18px rgba(0, 0, 0, 0.55);
+  }
+
+  .node-card.is-dead .node-core {
+    border-color: rgba(244, 63, 94, 0.65);
+    background: radial-gradient(circle at 35% 30%, #241319 0%, #0e0a0e 85%);
+    filter: grayscale(0.45);
+    box-shadow: none;
+  }
+
+  .node-card.is-selected-target .node-core {
+    box-shadow: 0 0 0 2px #38bdf8, 0 0 18px rgba(56, 189, 248, 0.35);
+  }
+
+  .node-id {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: var(--text-main);
+    line-height: 1.05;
+  }
+
+  .node-term {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-sub);
+    line-height: 1.1;
+  }
+
+  .node-card.is-leader .node-term { color: #fde68a; }
+  .node-card.is-candidate .node-term { color: #67e8f9; }
+
+  .node-role-pill {
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(96, 165, 250, 0.16);
+    color: #93c5fd;
+    margin-top: 1px;
+  }
+
+  .node-card.is-leader .node-role-pill {
+    background: rgba(251, 191, 36, 0.2);
+    color: #fde68a;
+  }
+  .node-card.is-candidate .node-role-pill {
+    background: rgba(34, 211, 238, 0.2);
+    color: #67e8f9;
+  }
+  .node-card.is-dead .node-role-pill {
+    background: rgba(244, 63, 94, 0.22);
+    color: #fda4af;
+  }
+
+  .node-dead-x {
+    position: absolute;
+    inset: 0;
+    display: none;
+    place-items: center;
+    pointer-events: none;
+    color: var(--danger);
+  }
+  .node-card.is-dead .node-dead-x {
+    display: grid;
+  }
+
+  .node-power-btn {
+    position: absolute;
+    top: -1px;
+    right: -3px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 50%;
+    background: #101725;
+    border: 1.5px solid #334155;
+    color: var(--vote);
+    display: grid;
+    place-items: center;
+    pointer-events: auto;
+    z-index: 4;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  }
+
+  .node-power-btn:hover {
+    border-color: var(--danger);
+    color: var(--danger);
+    background: #231117;
+  }
+
+  .node-card.is-dead .node-power-btn {
+    border-color: var(--danger);
+    background: #2a1118;
+    color: #fda4af;
+  }
+  .node-card.is-dead .node-power-btn:hover {
+    border-color: var(--vote);
+    color: var(--vote);
+    background: #0d2620;
+  }
+
+  .node-part-badge {
+    position: absolute;
+    top: 1px;
+    left: -4px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: #1e293b;
+    border: 1px solid #475569;
+    color: #e2e8f0;
+    display: none;
+    z-index: 4;
+  }
+
+  .node-part-badge.is-p1 {
+    display: inline-flex;
+    background: rgba(244, 63, 94, 0.22);
+    border-color: rgba(244, 63, 94, 0.65);
+    color: #fda4af;
+  }
+  .node-part-badge.is-p2 {
+    display: inline-flex;
+    background: rgba(16, 185, 129, 0.2);
+    border-color: rgba(16, 185, 129, 0.65);
+    color: #6ee7b7;
+  }
+
+  .node-meta {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(11, 16, 26, 0.94);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    padding: 1.5px 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-sub);
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  }
+
+  .node-meta b {
+    color: var(--text-main);
+    font-weight: 600;
+  }
+
+  .node-meta .meta-c { color: #6ee7b7; }
+  .node-meta .meta-v { color: #7dd3fc; }
+  .node-meta .meta-votes { color: #67e8f9; }
+
+  .node-timer-text {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: #94a3b8;
+    margin-top: 2px;
+    line-height: 1.15;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(9, 13, 20, 0.85);
+    min-height: 12px;
+  }
+
+  .stage-legend {
+    flex: 0 0 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 12px;
+    background: rgba(12, 18, 30, 0.94);
+    border-top: 1px solid var(--border);
+    font-size: 10.5px;
+    color: var(--text-sub);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .stage-legend::-webkit-scrollbar { display: none; }
+
+  .legend-items {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    white-space: nowrap;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .dot-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .sim-clock {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  /* ---------- Horizontal 5-Node Log Alignment Matrix ---------- */
+  .matrix-panel {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border-top: 1px solid var(--border);
+  }
+
+  .panel-header {
+    flex: 0 0 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(19, 27, 43, 0.65);
+  }
+
+  .panel-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text-main);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .matrix-legend {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 10.5px;
+    color: var(--text-sub);
+    white-space: nowrap;
+  }
+
+  .log-swatch {
+    width: 11px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+    vertical-align: -1px;
+    margin-right: 3px;
+  }
+  .sw-commit { background: var(--commit-dim); border: 1.5px solid var(--commit); }
+  .sw-uncommit { background: var(--uncommit-dim); border: 1.5px dashed var(--uncommit); }
+  .sw-conflict { background: var(--danger-dim); border: 1.5px solid var(--danger); }
+
+  .consistency-badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #6ee7b7;
+    white-space: nowrap;
+  }
+
+  .consistency-badge.has-conflict {
+    background: rgba(244, 63, 94, 0.18);
+    border-color: rgba(244, 63, 94, 0.65);
+    color: #fda4af;
+  }
+
+  .consistency-badge.is-lagging {
+    background: rgba(250, 204, 21, 0.14);
+    border-color: rgba(250, 204, 21, 0.5);
+    color: #fde047;
+  }
+
+  .matrix-scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    padding: 4px 10px 6px;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 transparent;
+  }
+
+  .log-table {
+    border-collapse: separate;
+    border-spacing: 3px 3px;
+    width: max-content;
+    min-width: 100%;
+    table-layout: fixed;
+  }
+
+  .log-table th {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-align: center;
+    padding: 1px 4px 2px;
+    height: 18px;
+  }
+
+  .log-table th.col-node {
+    width: 126px;
+    min-width: 126px;
+    text-align: left;
+    padding-left: 4px;
+    position: sticky;
+    left: 0;
+    background: var(--bg-panel);
+    z-index: 3;
+  }
+
+  .log-table th.col-slot {
+    width: 82px;
+    min-width: 82px;
+  }
+
+  .log-table td.node-label-cell {
+    position: sticky;
+    left: 0;
+    background: var(--bg-panel);
+    z-index: 2;
+    padding: 0 6px 0 4px;
+    height: 30px;
+    vertical-align: middle;
+    border-right: 1px solid var(--border);
+  }
+
+  .row-node-info {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+  }
+
+  .row-node-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+
+  .row-role-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--follower);
+    flex-shrink: 0;
+  }
+  .row-role-dot.leader { background: var(--leader); box-shadow: 0 0 6px rgba(251, 191, 36, 0.7); }
+  .row-role-dot.candidate { background: var(--candidate); }
+  .row-role-dot.dead { background: var(--danger); }
+
+  .row-node-stats {
+    color: var(--text-muted);
+    font-size: 9.5px;
+  }
+  .row-node-stats b { color: #cbd5e1; font-weight: 600; }
+  .row-node-stats .c-num { color: #6ee7b7; }
+
+  .log-slot-td {
+    padding: 0;
+    height: 30px;
+    vertical-align: middle;
+  }
+
+  .log-cell {
+    height: 28px;
+    border-radius: 5px;
+    padding: 0 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    border: 1px dashed rgba(51, 65, 85, 0.45);
+    background: rgba(15, 23, 42, 0.35);
+    color: var(--text-muted);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .log-cell.is-empty {
+    justify-content: center;
+    color: rgba(100, 116, 139, 0.35);
+    font-size: 9px;
+  }
+
+  .log-cell.is-uncommitted {
+    border: 1.5px dashed var(--uncommit);
+    background: var(--uncommit-dim);
+    color: #fef08a;
+  }
+
+  .log-cell.is-committed {
+    border: 1.5px solid var(--commit);
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.28) 0%, rgba(5, 150, 105, 0.18) 100%);
+    color: #d1fae5;
+  }
+
+  .log-cell.is-conflict {
+    border: 2px solid var(--danger);
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(244, 63, 94, 0.22),
+      rgba(244, 63, 94, 0.22) 5px,
+      rgba(244, 63, 94, 0.09) 5px,
+      rgba(244, 63, 94, 0.09) 10px
+    );
+    color: #ffe4e6;
+    box-shadow: inset 0 0 8px rgba(244, 63, 94, 0.25);
+  }
+
+  .log-cell-term {
+    font-size: 8.5px;
+    font-weight: 800;
+    padding: 0 3px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.38);
+    flex-shrink: 0;
+  }
+  .is-committed .log-cell-term { color: #6ee7b7; }
+  .is-uncommitted .log-cell-term { color: #fde047; }
+  .is-conflict .log-cell-term { color: #fda4af; background: rgba(136, 19, 55, 0.65); }
+
+  .log-cell-cmd {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 9.5px;
+    flex: 1 1 auto;
+  }
+
+  .log-cell-commit-mark {
+    position: absolute;
+    right: 0;
+    top: 2px;
+    bottom: 2px;
+    width: 3px;
+    border-radius: 2px 0 0 2px;
+    background: #34d399;
+  }
+
+  /* ---------- Right Inspector / Controls & Event Stream ---------- */
+  .side-col {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    overflow: hidden;
+  }
+
+  .controls-card {
+    flex: 0 0 auto;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .control-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-sub);
+    letter-spacing: 0.03em;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .slider-label-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-sub);
+  }
+
+  .slider-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    color: var(--candidate);
+  }
+
+  /* Accessible custom range slider (modern-web-guidance compliant) */
+  input[type="range"].ctrl-slider {
+    --slider-track-size: 5px;
+    --slider-thumb-size: 14px;
+    --slider-track-radius: 999px;
+    --slider-thumb-radius: 50%;
+    --slider-track-color: #243147;
+    --slider-fill-color: #22d3ee;
+    --slider-thumb-color: #e6edf7;
+    --attr-min: 0;
+    --attr-max: 100;
+    --control-value: 50;
+    --slider-progress: calc((var(--control-value) - var(--attr-min)) / (var(--attr-max) - var(--attr-min)) * 100%);
+
+    appearance: none;
+    inline-size: 100%;
+    block-size: 20px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type="range"].ctrl-slider.is-loss {
+    --slider-fill-color: #f43f5e;
+  }
+
+  input[type="range"].ctrl-slider::-webkit-slider-runnable-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: linear-gradient(
+      to right,
+      var(--slider-fill-color) var(--slider-progress),
+      var(--slider-track-color) var(--slider-progress)
+    );
+  }
+
+  input[type="range"].ctrl-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+    border: 2px solid var(--slider-fill-color);
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+  }
+
+  input[type="range"].ctrl-slider::-moz-range-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-track-color);
+  }
+
+  input[type="range"].ctrl-slider::-moz-range-progress {
+    block-size: var(--slider-track-size);
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-fill-color);
+  }
+
+  input[type="range"].ctrl-slider::-moz-range-thumb {
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    border: 2px solid var(--slider-fill-color);
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+  }
+
+  .speed-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .speed-seg {
+    display: flex;
+    gap: 3px;
+    background: #090d14;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+  }
+
+  .speed-btn {
+    padding: 2px 7px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-sub);
+    border-radius: 4px;
+  }
+  .speed-btn:hover { color: var(--text-main); background: rgba(255, 255, 255, 0.05); }
+  .speed-btn.is-active {
+    background: rgba(34, 211, 238, 0.18);
+    border-color: rgba(34, 211, 238, 0.5);
+    color: #67e8f9;
+    font-weight: 700;
+  }
+
+  .kv-bar {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    padding: 5px 7px;
+    border-radius: var(--radius-sm);
+    background: #0a101b;
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    min-height: 26px;
+  }
+
+  .kv-label {
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 10px;
+    margin-right: 2px;
+  }
+
+  .kv-chip {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: #6ee7b7;
+  }
+
+  .links-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+
+  .links-status-row button {
+    padding: 1px 6px;
+    font-size: 10px;
+  }
+
+  /* ---------- Event Stream Panel ---------- */
+  .events-panel {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 316px auto 400px;
+  }
+  @supports not (content-visibility: auto) {
+    .events-panel {
+      contain: layout style paint;
+    }
+  }
+
+  .events-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(10, 16, 27, 0.65);
+    flex-wrap: nowrap;
+  }
+
+  .filter-chip {
+    padding: 1.5px 6px;
+    font-size: 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-muted);
+  }
+  .filter-chip.is-active {
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+    color: var(--text-main);
+    font-weight: 600;
+  }
+  .filter-chip.is-hb.is-active {
+    border-color: rgba(253, 224, 71, 0.5);
+    color: #fde047;
+  }
+
+  .events-feed {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    scrollbar-width: thin;
+    scrollbar-color: #334155 transparent;
+  }
+
+  .event-row {
+    display: grid;
+    grid-template-columns: 42px 26px 40px minmax(0, 1fr);
+    gap: 4px;
+    padding: 3px 5px;
+    border-radius: 4px;
+    background: rgba(19, 27, 43, 0.45);
+    border-left: 2px solid #334155;
+    line-height: 1.32;
+    align-items: baseline;
+  }
+
+  .event-row .ev-t { color: var(--text-muted); font-size: 9.5px; }
+  .event-row .ev-term { color: #cbd5e1; font-size: 9.5px; font-weight: 700; }
+  .event-row .ev-tag {
+    font-size: 9px;
+    font-weight: 700;
+    text-align: center;
+    padding: 0 2px;
+    border-radius: 3px;
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+  }
+  .event-row .ev-msg {
+    color: #cbd5e1;
+    word-break: break-word;
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+  }
+
+  .ev-elect { border-left-color: var(--candidate); }
+  .ev-elect .ev-tag { background: rgba(34, 211, 238, 0.18); color: #67e8f9; }
+  .ev-leader { border-left-color: var(--leader); background: rgba(251, 191, 36, 0.08); }
+  .ev-leader .ev-tag { background: rgba(251, 191, 36, 0.2); color: #fde68a; }
+  .ev-log { border-left-color: var(--append); }
+  .ev-log .ev-tag { background: rgba(251, 146, 60, 0.18); color: #fdba74; }
+  .ev-commit { border-left-color: var(--commit); background: rgba(16, 185, 129, 0.07); }
+  .ev-commit .ev-tag { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+  .ev-fault { border-left-color: var(--danger); background: rgba(244, 63, 94, 0.08); }
+  .ev-fault .ev-tag { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+  .ev-rollback { border-left-color: #f59e0b; background: rgba(245, 158, 11, 0.1); }
+  .ev-rollback .ev-tag { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+  .ev-hb { border-left-color: rgba(253, 224, 71, 0.45); opacity: 0.78; }
+  .ev-hb .ev-tag { background: rgba(253, 224, 71, 0.15); color: #fef08a; }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* ---------- Responsive Mobile / Narrow Layout ---------- */
+  @media (max-width: 980px) {
+    body {
+      height: auto;
+      min-height: 100dvh;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .topbar {
+      flex: 0 0 auto;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      gap: 6px;
+    }
+
+    .brand { order: 1; }
+    .playback-group { order: 2; margin-left: auto; }
+    .kpi-strip {
+      order: 3;
+      width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .kpi-strip::-webkit-scrollbar { display: none; }
+    .cmd-form {
+      order: 4;
+      width: 100%;
+      max-width: none;
+    }
+
+    .workspace {
+      display: flex;
+      flex-direction: column;
+      overflow: visible;
+      flex: 0 0 auto;
+    }
+
+    .main-col {
+      display: flex;
+      flex-direction: column;
+      border-right: none;
+    }
+
+    .stage-wrap {
+      height: 318px;
+    }
+
+    .stage-hint {
+      display: none;
+    }
+
+    .topology-board {
+      width: 100%;
+      height: auto;
+      max-height: 100%;
+    }
+
+    .matrix-panel {
+      height: 248px;
+    }
+
+    .matrix-legend {
+      display: none;
+    }
+
+    .side-col {
+      border-top: 1px solid var(--border);
+      overflow: visible;
+    }
+
+    .events-panel {
+      height: 280px;
+      content-visibility: visible;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .brand-title span { display: none; }
+    .btn-compact { padding: 0 7px; font-size: 11px; }
+    .cmd-input { width: auto; flex: 1 1 80px; }
+
+    .stage-wrap {
+      height: 292px;
+    }
+
+    .node-card {
+      width: 68px;
+      transform: translate(-50%, -27px);
+    }
+    .node-ring-wrap {
+      width: 54px;
+      height: 54px;
+    }
+    .timer-svg {
+      width: 54px;
+      height: 54px;
+    }
+    .node-core {
+      width: 44px;
+      height: 44px;
+    }
+    .node-id { font-size: 11px; }
+    .node-term { font-size: 8px; }
+    .node-role-pill { font-size: 6.5px; padding: 0 3px; }
+    .node-crown { width: 16px; height: 12px; top: -11px; }
+    .node-power-btn { width: 19px; height: 19px; top: -2px; right: -4px; }
+    .node-power-btn svg { width: 10px; height: 10px; }
+    .node-part-badge { font-size: 7.5px; padding: 0 3px; left: -5px; top: -1px; }
+    .node-meta {
+      font-size: 7.5px;
+      padding: 1px 4px;
+      gap: 2px;
+    }
+    .node-timer-text { font-size: 7.5px; }
+
+    .log-table th.col-node {
+      width: 96px;
+      min-width: 96px;
+    }
+    .log-table th.col-slot {
+      width: 72px;
+      min-width: 72px;
+    }
+    .row-node-info { font-size: 9.5px; }
+    .row-node-stats { font-size: 8.5px; }
+    .kpi-pill { font-size: 10px; padding: 2px 6px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+        <polygon points="12,3 20.5,9.2 17.2,19.4 6.8,19.4 3.5,9.2" stroke="#22d3ee" stroke-width="1.6" fill="rgba(34,211,238,0.08)"/>
+        <circle cx="12" cy="3" r="2.4" fill="#fbbf24"/>
+        <circle cx="20.5" cy="9.2" r="2" fill="#34d399"/>
+        <circle cx="17.2" cy="19.4" r="2" fill="#60a5fa"/>
+        <circle cx="6.8" cy="19.4" r="2" fill="#60a5fa"/>
+        <circle cx="3.5" cy="9.2" r="2" fill="#fb923c"/>
+      </svg>
+    </div>
+    <div class="brand-title">
+      <strong>RaftLab</strong>
+      <span>5 节点共识集群模拟器</span>
+    </div>
+  </div>
+
+  <div class="kpi-strip" aria-label="集群实时指标">
+    <div class="kpi-pill" id="kpiTerm">Term <strong id="kpiTermVal">0</strong></div>
+    <div class="kpi-pill is-leader" id="kpiLeader">Leader <strong id="kpiLeaderVal">选主中</strong></div>
+    <div class="kpi-pill is-healthy" id="kpiCommit">Commit <strong id="kpiCommitVal">0</strong></div>
+    <div class="kpi-pill" id="kpiStatus"><span class="status-dot"></span><strong id="kpiStatusVal">初始化</strong></div>
+  </div>
+
+  <form class="cmd-form" id="cmdForm" autocomplete="off">
+    <label for="cmdInput" class="sr-only">客户端业务指令</label>
+    <input id="cmdInput" class="cmd-input" type="text" maxlength="28" value="SET x=42" placeholder="如 SET x=42" />
+    <label for="targetSelect" class="sr-only">写入目标节点</label>
+    <select id="targetSelect" class="target-select" title="选择接收写入请求的目标节点（脑裂演练时可定向向少数派旧主写入脏数据）">
+      <option value="auto">目标: 自动 Leader</option>
+      <option value="S1">目标: S1</option>
+      <option value="S2">目标: S2</option>
+      <option value="S3">目标: S3</option>
+      <option value="S4">目标: S4</option>
+      <option value="S5">目标: S5</option>
+    </select>
+    <button type="submit" id="btnSubmitCmd" class="btn-primary">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+      <span>提交日志</span>
+    </button>
+  </form>
+
+  <div class="playback-group">
+    <button type="button" id="btnPause" class="btn-compact" aria-label="暂停仿真">⏸ 暂停</button>
+    <button type="button" id="btnStep" class="btn-compact" title="单步推进 150ms 仿真时间">⏭ 单步</button>
+    <button type="button" id="btnReset" class="btn-compact" title="重置集群并重新选主">↺ 重置</button>
+  </div>
+</header>
+
+<main class="workspace">
+  <section class="main-col">
+    <!-- Topology Stage -->
+    <div class="stage-wrap">
+      <div class="stage-toolbar">
+        <div class="fault-actions">
+          <button type="button" id="btnPartition" class="btn-partition">⚡ 切为 [S1,S2] | [S3,S4,S5] 分区</button>
+          <button type="button" id="btnKillLeader" class="btn-subtle">⏻ 杀掉当前 Leader</button>
+          <button type="button" id="btnWriteMinority" class="btn-split-write" hidden>向少数派写脏数据</button>
+          <button type="button" id="btnWriteMajority" class="btn-heal" hidden>向多数派写新日志</button>
+          <button type="button" id="btnHealLinks" class="btn-subtle" hidden>恢复全部链路</button>
+        </div>
+        <span class="stage-hint">点击节点 ⏻ 宕机/重启 · 点击或拖动划过连线切/连链路</span>
+      </div>
+
+      <div class="topology-viewport" id="topoViewport">
+        <div class="topology-board" id="topoBoard">
+          <svg class="edge-svg" id="edgeSvg" viewBox="0 0 780 416" aria-label="Raft 5 节点集群网络拓扑">
+            <defs>
+              <filter id="glowRed" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="3.5" result="blur"/>
+                <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+            </defs>
+            <g id="edgeLayer"></g>
+            <g id="partitionWallGroup" class="partition-wall-group">
+              <rect x="342" y="14" width="8" height="388" fill="rgba(244,63,94,0.12)" rx="4"/>
+              <line class="partition-laser" x1="346" y1="16" x2="346" y2="400"/>
+              <rect x="282" y="16" width="128" height="22" rx="11" fill="#2a0f18" stroke="#f43f5e" stroke-width="1.3"/>
+              <text x="346" y="30" text-anchor="middle" fill="#fda4af" font-size="10" font-weight="700" font-family="ui-monospace, monospace">NETWORK PARTITION</text>
+              <rect x="116" y="16" width="140" height="22" rx="11" fill="rgba(42,15,24,0.9)" stroke="rgba(244,63,94,0.6)" stroke-width="1"/>
+              <text x="186" y="30" text-anchor="middle" fill="#fda4af" font-size="10.2" font-weight="700">少数派 [S1, S2] · 2/5</text>
+              <rect x="576" y="16" width="166" height="22" rx="11" fill="rgba(6,44,34,0.9)" stroke="rgba(16,185,129,0.6)" stroke-width="1"/>
+              <text x="659" y="30" text-anchor="middle" fill="#6ee7b7" font-size="10.2" font-weight="700">多数派 [S3, S4, S5] · 3/5</text>
+            </g>
+            <line id="sliceDragLine" x1="0" y1="0" x2="0" y2="0" stroke="#f43f5e" stroke-width="2.5" stroke-dasharray="6 4" stroke-linecap="round" opacity="0" pointer-events="none"/>
+          </svg>
+          <canvas id="packetCanvas" class="packet-canvas"></canvas>
+          <div id="nodesLayer" class="nodes-layer"></div>
+        </div>
+      </div>
+
+      <div class="stage-legend">
+        <div class="legend-items">
+          <span class="legend-item"><i class="dot-swatch" style="background:#22d3ee;box-shadow:0 0 6px #22d3ee"></i>RequestVote</span>
+          <span class="legend-item"><i class="dot-swatch" style="background:#34d399;box-shadow:0 0 6px #34d399"></i>投票赞成</span>
+          <span class="legend-item"><i class="dot-swatch" style="background:#fde047"></i>心跳</span>
+          <span class="legend-item"><i class="dot-swatch" style="background:#fb923c;box-shadow:0 0 6px #fb923c"></i>日志复制 AE</span>
+          <span class="legend-item"><i class="dot-swatch" style="background:#f8fafc;box-shadow:0 0 5px #f8fafc"></i>日志确认 ACK</span>
+          <span class="legend-item"><i class="dot-swatch" style="background:#f43f5e"></i>拒绝/丢包/隔离</span>
+        </div>
+        <span class="sim-clock" id="simClock">t = 0.0s</span>
+      </div>
+    </div>
+
+    <!-- Horizontal 5-Node Log Alignment Matrix -->
+    <section class="matrix-panel" aria-label="5 节点横向日志对齐矩阵">
+      <div class="panel-header">
+        <div class="panel-title">
+          <span>5 节点日志对齐矩阵</span>
+          <span class="consistency-badge" id="consistencyBadge">全局 100% 一致</span>
+        </div>
+        <div class="matrix-legend">
+          <span><i class="log-swatch sw-uncommit"></i>复制中/未提交</span>
+          <span><i class="log-swatch sw-commit"></i>多数派已 Commit</span>
+          <span><i class="log-swatch sw-conflict"></i>冲突待覆盖</span>
+        </div>
+      </div>
+      <div class="matrix-scroll" id="matrixScroll">
+        <table class="log-table" id="logTable">
+          <thead id="logTableHead"></thead>
+          <tbody id="logTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </section>
+
+  <!-- Right Control & Event Stream Column -->
+  <aside class="side-col">
+    <section class="controls-card" aria-label="网络与仿真参数">
+      <div class="control-section-title">
+        <span>网络与仿真参数</span>
+        <span class="mono" style="font-size:10px;color:#64748b">Quorum: 3/5</span>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-label-line">
+          <label for="latencySlider">单向网络延迟</label>
+          <span class="slider-val" id="latencyVal">200 ms</span>
+        </div>
+        <input id="latencySlider" class="ctrl-slider" type="range" min="60" max="600" step="10" value="200" aria-valuetext="200 毫秒" />
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-label-line">
+          <label for="lossSlider">随机丢包率</label>
+          <span class="slider-val" id="lossVal" style="color:#fb7185">0%</span>
+        </div>
+        <input id="lossSlider" class="ctrl-slider is-loss" type="range" min="0" max="40" step="2" value="0" aria-valuetext="0%" />
+      </div>
+
+      <div class="speed-row">
+        <span style="font-size:11px;color:var(--text-sub)">时间倍速</span>
+        <div class="speed-seg" role="group" aria-label="时间倍速选择">
+          <button type="button" class="speed-btn" data-speed="0.25">0.25x</button>
+          <button type="button" class="speed-btn" data-speed="0.5">0.5x</button>
+          <button type="button" class="speed-btn is-active" data-speed="1">1x</button>
+          <button type="button" class="speed-btn" data-speed="2">2x</button>
+        </div>
+      </div>
+
+      <div class="kv-bar" id="kvBar" aria-label="已提交状态机键值快照">
+        <span class="kv-label">状态机:</span>
+        <span style="color:#64748b">(空)</span>
+      </div>
+
+      <div class="links-status-row">
+        <span id="linksStatusText">连通链路: <b class="mono" style="color:#6ee7b7">10/10</b></span>
+        <span id="inFlightText" class="mono">在途 RPC: 0</span>
+      </div>
+    </section>
+
+    <section class="events-panel" aria-label="集群事件日志流">
+      <div class="panel-header">
+        <span class="panel-title">集群事件日志</span>
+        <button type="button" id="btnClearLog" class="btn-subtle" style="height:22px;padding:0 7px;font-size:10px">清空</button>
+      </div>
+      <div class="events-toolbar" role="group" aria-label="日志筛选">
+        <button type="button" class="filter-chip is-active" data-filter="all">全部</button>
+        <button type="button" class="filter-chip" data-filter="elect">选举</button>
+        <button type="button" class="filter-chip" data-filter="log">日志</button>
+        <button type="button" class="filter-chip" data-filter="fault">故障</button>
+        <button type="button" class="filter-chip is-hb" id="btnToggleHb" title="切换是否显示周期性心跳 RPC 记录">心跳</button>
+      </div>
+      <div class="events-feed" id="eventsFeed" role="log" aria-live="polite" aria-relevant="additions"></div>
+    </section>
+  </aside>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================
+   * 1. Constants & Topology Coordinates
+   * ========================================================= */
+  const NODE_IDS = ['S1', 'S2', 'S3', 'S4', 'S5'];
+  const QUORUM = 3;
+  const VIEW_W = 780;
+  const VIEW_H = 416;
+  const RING_R = 36;
+  const RING_CIRC = 2 * Math.PI * RING_R;
+
+  // Symmetric layout designed so a vertical dashed red laser wall cleanly separates [S1,S2] | [S3,S4,S5]
+  const NODE_POS = {
+    S1: { x: 186, y: 118, part: 1 },
+    S2: { x: 186, y: 288, part: 1 },
+    S3: { x: 506, y: 316, part: 2 },
+    S4: { x: 630, y: 200, part: 2 },
+    S5: { x: 506, y: 84,  part: 2 },
+  };
+
+  const ALL_LINKS = [];
+  for (let i = 0; i < NODE_IDS.length; i++) {
+    for (let j = i + 1; j < NODE_IDS.length; j++) {
+      ALL_LINKS.push([NODE_IDS[i], NODE_IDS[j]]);
+    }
+  }
+
+  const HEARTBEAT_INTERVAL = 460; // sim ms
+  const ELECTION_MIN = 1500;      // sim ms
+  const ELECTION_MAX = 3000;      // sim ms
+  const MAX_EVENTS = 220;
+  const STEP_MS = 150;
+  const INTERNAL_TICK_MS = 20;
+
+  const PRESET_CMDS = [
+    'SET x=42',
+    'SET y=99',
+    'SET mode=prod',
+    'INC x',
+    'SET z=7',
+    'SET role=primary',
+    'DEL y',
+    'SET ack=ok',
+  ];
+
+  const COLORS = {
+    rv: '#22d3ee',
+    rvGrant: '#34d399',
+    rvDeny: '#fb7185',
+    hb: '#fde047',
+    ae: '#fb923c',
+    ackOk: '#f8fafc',
+    ackFail: '#f87171',
+    danger: '#f43f5e',
+    leader: '#fbbf24',
+    commit: '#10b981',
+  };
+
+  /* =========================================================
+   * 2. Simulation State
+   * ========================================================= */
+  let nodes = {};
+  let cutLinks = new Set();     // keys like "S1-S3" (sorted)
+  let partitioned = false;      // whether the [S1,S2]|[S3,S4,S5] preset wall is active
+  let packets = [];             // in-flight RPC packets
+  let fxList = [];              // ripple / spark visual effects
+  let events = [];              // structured event log entries
+  let nextPacketId = 1;
+  let nextEventId = 1;
+
+  let simTime = 0;
+  let latencyMs = 200;
+  let lossRate = 0;             // 0..40 percent
+  let speed = 1;
+  let paused = false;
+
+  let selectedTarget = 'auto';
+  let eventFilter = 'all';
+  let showHeartbeats = false;
+
+  let bootDemoStage = 0;        // 0: waiting for leader, 1: first sent, 2: second sent, 3: done
+  let bootCmdTimer = 0;
+  let presetCursor = 0;
+  let dirtyCounter = 1;
+
+  let stateRev = 0;
+  let lastRenderedRev = -1;
+  let lastMatrixRev = -1;
+  let lastTextTimerUpdate = 0;
+  let autoScrollMatrix = true;
+
+  /* =========================================================
+   * 3. Geometry & Utility Helpers
+   * ========================================================= */
+  function linkKey(a, b) {
+    return a < b ? `${a}-${b}` : `${b}-${a}`;
+  }
+
+  function isLinkConnected(a, b) {
+    return !cutLinks.has(linkKey(a, b));
+  }
+
+  function randBetween(min, max) {
+    return min + Math.random() * (max - min);
+  }
+
+  function lastLogIndex(node) {
+    return node.log.length;
+  }
+
+  function lastLogTerm(node) {
+    return node.log.length > 0 ? node.log[node.log.length - 1].term : 0;
+  }
+
+  function termAt(node, idx) {
+    if (idx <= 0 || idx > node.log.length) return 0;
+    return node.log[idx - 1].term;
+  }
+
+  function isLogAtLeastAsUpToDate(candLastTerm, candLastIdx, myNode) {
+    const myLastTerm = lastLogTerm(myNode);
+    const myLastIdx = lastLogIndex(myNode);
+    if (candLastTerm !== myLastTerm) return candLastTerm > myLastTerm;
+    return candLastIdx >= myLastIdx;
+  }
+
+  function segmentIntersects(ax, ay, bx, by, cx, cy, dx, dy) {
+    const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+      (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+    return (
+      ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+      ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+    );
+  }
+
+  function formatSec(ms) {
+    return (ms / 1000).toFixed(1) + 's';
+  }
+
+  function escHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function addEvent(category, term, tag, msg, cls) {
+    if (category === 'hb' && !showHeartbeats && events.length > 60) {
+      // Still keep heartbeats capped cleanly if user later toggles them on
+    }
+    events.unshift({
+      id: nextEventId++,
+      t: simTime,
+      term,
+      tag,
+      msg,
+      category,
+      cls: cls || '',
+    });
+    if (events.length > MAX_EVENTS) {
+      events.length = MAX_EVENTS;
+    }
+    stateRev++;
+  }
+
+  function spawnFx(x, y, color, kind, label = '') {
+    fxList.push({
+      x,
+      y,
+      color,
+      kind, // 'ring' | 'drop' | 'spark'
+      label,
+      age: 0,
+      life: kind === 'ring' ? 680 : 540,
+    });
+  }
+
+  /* =========================================================
+   * 4. Core Raft Consensus Protocol State Machine (Figure 2)
+   * ========================================================= */
+  function createNode(id, initialTimeoutMs) {
+    return {
+      id,
+      alive: true,
+      // Persistent state (survives crash/restart)
+      currentTerm: 0,
+      votedFor: null,
+      log: [], // entries: { term, index, command }
+      // Volatile state
+      role: 'Follower', // 'Follower' | 'Candidate' | 'Leader'
+      commitIndex: 0,
+      lastApplied: 0,
+      stateMachine: Object.create(null),
+      // Leader volatile state
+      nextIndex: {},
+      matchIndex: {},
+      // Candidate volatile state
+      votesReceived: new Set(),
+      // Timers (in sim ms)
+      electionTimeout: initialTimeoutMs,
+      electionElapsed: 0,
+      heartbeatElapsed: 0,
+    };
+  }
+
+  function resetElectionTimer(node, customTimeout = null) {
+    node.electionTimeout = customTimeout !== null ? customTimeout : randBetween(ELECTION_MIN, ELECTION_MAX);
+    node.electionElapsed = 0;
+  }
+
+  function applyCommandToStateMachine(sm, command) {
+    const trimmed = String(command || '').trim();
+    if (!trimmed) return;
+    const setMatch = trimmed.match(/^SET\s+([A-Za-z0-9_.-]+)\s*=\s*(.+)$/i);
+    if (setMatch) {
+      sm[setMatch[1]] = setMatch[2].trim();
+      return;
+    }
+    const incMatch = trimmed.match(/^INC\s+([A-Za-z0-9_.-]+)$/i);
+    if (incMatch) {
+      const k = incMatch[1];
+      const cur = Number(sm[k] || 0);
+      sm[k] = Number.isFinite(cur) ? String(cur + 1) : '1';
+      return;
+    }
+    const delMatch = trimmed.match(/^DEL\s+([A-Za-z0-9_.-]+)$/i);
+    if (delMatch) {
+      delete sm[delMatch[1]];
+      return;
+    }
+    // Generic command stored as latest op key
+    sm.op = trimmed;
+  }
+
+  function applyCommittedEntries(node) {
+    if (node.commitIndex <= node.lastApplied) return;
+    while (node.lastApplied < node.commitIndex && node.lastApplied < node.log.length) {
+      node.lastApplied++;
+      const entry = node.log[node.lastApplied - 1];
+      applyCommandToStateMachine(node.stateMachine, entry.command);
+    }
+  }
+
+  function stepDown(node, newTerm, reason = '') {
+    const wasLeader = node.role === 'Leader';
+    const prevTerm = node.currentTerm;
+    node.currentTerm = newTerm;
+    node.role = 'Follower';
+    node.votedFor = null;
+    node.votesReceived.clear();
+    node.heartbeatElapsed = 0;
+    resetElectionTimer(node);
+    if (wasLeader) {
+      addEvent(
+        'elect',
+        newTerm,
+        '退位',
+        `${node.id} 收到更高任期 T${newTerm} (原 T${prevTerm})${reason ? ' · ' + reason : ''}，立即退位为 Follower`,
+        'ev-rollback'
+      );
+      spawnFx(NODE_POS[node.id].x, NODE_POS[node.id].y, COLORS.danger, 'ring');
+    }
+    stateRev++;
+  }
+
+  function getTravelDuration() {
+    // Small natural jitter so simultaneous RPCs stay visually distinguishable
+    return Math.max(45, latencyMs * randBetween(0.9, 1.14));
+  }
+
+  function sendRpc(fromId, toId, type, payload, visualKind, label) {
+    const fromPos = NODE_POS[fromId];
+    const toPos = NODE_POS[toId];
+    const crossPartition = partitioned && fromPos.part !== toPos.part;
+    const linkDown = !isLinkConnected(fromId, toId);
+
+    // Random packet loss applies to real flights (not cut links which shatter at wall)
+    const droppedRandom = !linkDown && Math.random() * 100 < lossRate;
+    const duration = getTravelDuration();
+
+    let dropAt = null;
+    let dropReason = null;
+    if (linkDown) {
+      if (crossPartition) {
+        // Compute exact t where segment meets vertical partition wall x = 346
+        const tWall = (346 - fromPos.x) / (toPos.x - fromPos.x);
+        dropAt = Math.max(0.15, Math.min(0.85, tWall));
+        dropReason = 'wall';
+      } else {
+        dropAt = 0.5;
+        dropReason = 'cut';
+      }
+    } else if (droppedRandom) {
+      dropAt = randBetween(0.35, 0.72);
+      dropReason = 'loss';
+    }
+
+    packets.push({
+      id: nextPacketId++,
+      from: fromId,
+      to: toId,
+      type,
+      payload,
+      visualKind,
+      label,
+      elapsed: 0,
+      duration,
+      dropAt,
+      dropReason,
+    });
+  }
+
+  function startElection(node) {
+    node.currentTerm += 1;
+    node.role = 'Candidate';
+    node.votedFor = node.id;
+    node.votesReceived = new Set([node.id]);
+    resetElectionTimer(node);
+
+    const lastIdx = lastLogIndex(node);
+    const lastTerm = lastLogTerm(node);
+
+    addEvent(
+      'elect',
+      node.currentTerm,
+      '选举',
+      `${node.id} 选举超时，升为 Candidate，发起 RequestVote (lastLog #${lastIdx} T${lastTerm})`,
+      'ev-elect'
+    );
+    spawnFx(NODE_POS[node.id].x, NODE_POS[node.id].y, COLORS.rv, 'ring');
+
+    for (const peerId of NODE_IDS) {
+      if (peerId === node.id) continue;
+      sendRpc(
+        node.id,
+        peerId,
+        'RequestVote',
+        {
+          term: node.currentTerm,
+          candidateId: node.id,
+          lastLogIndex: lastIdx,
+          lastLogTerm: lastTerm,
+        },
+        'rv',
+        `RV T${node.currentTerm}`
+      );
+    }
+    stateRev++;
+  }
+
+  function becomeLeader(node) {
+    node.role = 'Leader';
+    node.heartbeatElapsed = 0;
+    const nextIdx = lastLogIndex(node) + 1;
+    for (const peerId of NODE_IDS) {
+      if (peerId === node.id) continue;
+      node.nextIndex[peerId] = nextIdx;
+      node.matchIndex[peerId] = 0;
+    }
+
+    addEvent(
+      'elect',
+      node.currentTerm,
+      '当选',
+      `${node.id} 获得 ${node.votesReceived.size}/5 票（多数派），晋升为 T${node.currentTerm} Leader！`,
+      'ev-leader'
+    );
+    spawnFx(NODE_POS[node.id].x, NODE_POS[node.id].y, COLORS.leader, 'ring');
+
+    // Immediately broadcast heartbeats to assert authority
+    broadcastAppendEntries(node, true);
+    stateRev++;
+  }
+
+  function sendAppendEntriesToPeer(leader, peerId, isHeartbeat = false) {
+    if (!leader.alive || leader.role !== 'Leader') return;
+    const ni = leader.nextIndex[peerId] ?? (lastLogIndex(leader) + 1);
+    const prevLogIndex = Math.max(0, ni - 1);
+    const prevLogTerm = termAt(leader, prevLogIndex);
+    const entries = leader.log.slice(prevLogIndex).map((e) => ({
+      term: e.term,
+      index: e.index,
+      command: e.command,
+    }));
+
+    const hasEntries = entries.length > 0;
+    const vKind = hasEntries ? 'ae' : 'hb';
+    const label = hasEntries
+      ? `AE [${entries[0].index}${entries.length > 1 ? '–' + entries[entries.length - 1].index : ''}]`
+      : `HB T${leader.currentTerm}`;
+
+    if (!hasEntries && showHeartbeats) {
+      addEvent('hb', leader.currentTerm, '心跳', `${leader.id} → ${peerId} AppendEntries(HB) prev=#${prevLogIndex} c=${leader.commitIndex}`, 'ev-hb');
+    }
+
+    sendRpc(
+      leader.id,
+      peerId,
+      'AppendEntries',
+      {
+        term: leader.currentTerm,
+        leaderId: leader.id,
+        prevLogIndex,
+        prevLogTerm,
+        entries,
+        leaderCommit: leader.commitIndex,
+      },
+      vKind,
+      label
+    );
+
+    if (hasEntries && !isHeartbeat) {
+      // Nothing extra needed here; batch event logged on submit/retry
+    }
+  }
+
+  function broadcastAppendEntries(leader, isHeartbeat = false) {
+    for (const peerId of NODE_IDS) {
+      if (peerId === leader.id) continue;
+      sendAppendEntriesToPeer(leader, peerId, isHeartbeat);
+    }
+  }
+
+  function leaderAdvanceCommit(leader) {
+    if (!leader.alive || leader.role !== 'Leader') return;
+    const lastIdx = lastLogIndex(leader);
+    let advanced = false;
+
+    for (let n = leader.commitIndex + 1; n <= lastIdx; n++) {
+      // Raft safety rule (§5.4.2): Leader ONLY commits entries from its CURRENT term by counting replicas
+      if (leader.log[n - 1].term !== leader.currentTerm) continue;
+      let count = 1; // leader itself
+      for (const peerId of NODE_IDS) {
+        if (peerId === leader.id) continue;
+        if ((leader.matchIndex[peerId] || 0) >= n) count++;
+      }
+      if (count >= QUORUM) {
+        leader.commitIndex = n;
+        advanced = true;
+      }
+    }
+
+    if (advanced) {
+      const committedEntry = leader.log[leader.commitIndex - 1];
+      applyCommittedEntries(leader);
+      addEvent(
+        'log',
+        leader.currentTerm,
+        '提交',
+        `${leader.id} 多数派复制确认，推进 commitIndex=${leader.commitIndex} (${committedEntry.command})`,
+        'ev-commit'
+      );
+      spawnFx(NODE_POS[leader.id].x, NODE_POS[leader.id].y, COLORS.commit, 'ring');
+      // Immediately notify followers of new commitIndex
+      broadcastAppendEntries(leader, true);
+      stateRev++;
+    }
+  }
+
+  function handleRequestVote(receiver, msg, fromId) {
+    if (!receiver.alive) return;
+    if (msg.term > receiver.currentTerm) {
+      stepDown(receiver, msg.term, '收到更高任期投票请求');
+    }
+
+    let granted = false;
+    let reason = '';
+    if (msg.term < receiver.currentTerm) {
+      reason = `任期过期 (${msg.term}<${receiver.currentTerm})`;
+    } else {
+      const canVote = receiver.votedFor === null || receiver.votedFor === msg.candidateId;
+      const upToDate = isLogAtLeastAsUpToDate(msg.lastLogTerm, msg.lastLogIndex, receiver);
+      if (!canVote) {
+        reason = `本任期已投给 ${receiver.votedFor}`;
+      } else if (!upToDate) {
+        reason = `候选日志落后`;
+      } else {
+        granted = true;
+        receiver.votedFor = msg.candidateId;
+        resetElectionTimer(receiver);
+      }
+    }
+
+    addEvent(
+      'elect',
+      receiver.currentTerm,
+      granted ? '赞成' : '拒票',
+      `${receiver.id} ${granted ? '投票给' : '拒绝'} ${fromId} (T${msg.term})${reason ? ' · ' + reason : ''}`,
+      granted ? 'ev-commit' : 'ev-fault'
+    );
+
+    sendRpc(
+      receiver.id,
+      fromId,
+      'RequestVoteReply',
+      {
+        term: receiver.currentTerm,
+        voteGranted: granted,
+      },
+      granted ? 'rvGrant' : 'rvDeny',
+      granted ? `VOTE+` : `VOTE-`
+    );
+    stateRev++;
+  }
+
+  function handleRequestVoteReply(candidate, msg, fromId) {
+    if (!candidate.alive) return;
+    if (msg.term > candidate.currentTerm) {
+      stepDown(candidate, msg.term, '投票响应任期更高');
+      return;
+    }
+    if (candidate.role !== 'Candidate' || msg.term !== candidate.currentTerm) return;
+
+    if (msg.voteGranted) {
+      candidate.votesReceived.add(fromId);
+      stateRev++;
+      if (candidate.votesReceived.size >= QUORUM) {
+        becomeLeader(candidate);
+      }
+    }
+  }
+
+  function handleAppendEntries(receiver, msg, fromId) {
+    if (!receiver.alive) return;
+
+    if (msg.term < receiver.currentTerm) {
+      sendRpc(
+        receiver.id,
+        fromId,
+        'AppendEntriesReply',
+        {
+          term: receiver.currentTerm,
+          success: false,
+          matchIndex: 0,
+          conflictTerm: 0,
+          conflictIndex: lastLogIndex(receiver) + 1,
+        },
+        'ackFail',
+        `ACK- T${receiver.currentTerm}`
+      );
+      return;
+    }
+
+    if (msg.term > receiver.currentTerm) {
+      stepDown(receiver, msg.term, `接收 ${fromId} 心跳/日志`);
+    } else if (receiver.role === 'Candidate') {
+      receiver.role = 'Follower';
+      receiver.votesReceived.clear();
+      addEvent('elect', receiver.currentTerm, '退让', `${receiver.id} 承认 ${fromId} 为 T${msg.term} Leader`, 'ev-elect');
+    }
+
+    resetElectionTimer(receiver);
+
+    // Log Matching Check (§5.3)
+    if (msg.prevLogIndex > 0) {
+      const localTerm = termAt(receiver, msg.prevLogIndex);
+      if (localTerm !== msg.prevLogTerm) {
+        let conflictTerm = localTerm;
+        let conflictIndex = msg.prevLogIndex;
+        if (localTerm === 0) {
+          conflictIndex = lastLogIndex(receiver) + 1;
+        } else {
+          // Jump to first index of conflicting term for fast convergence
+          while (conflictIndex > 1 && termAt(receiver, conflictIndex - 1) === conflictTerm) {
+            conflictIndex--;
+          }
+        }
+        addEvent(
+          'log',
+          receiver.currentTerm,
+          '冲突',
+          `${receiver.id} 日志在 #${msg.prevLogIndex} 不匹配 (本地 T${localTerm} ≠ 主 T${msg.prevLogTerm})，回退请求 #${conflictIndex}`,
+          'ev-rollback'
+        );
+        sendRpc(
+          receiver.id,
+          fromId,
+          'AppendEntriesReply',
+          {
+            term: receiver.currentTerm,
+            success: false,
+            prevLogIndex: msg.prevLogIndex,
+            matchIndex: 0,
+            conflictTerm,
+            conflictIndex,
+          },
+          'ackFail',
+          `ACK- #${conflictIndex}`
+        );
+        stateRev++;
+        return;
+      }
+    }
+
+    // Append any new entries and truncate any conflicting uncommitted tail
+    let truncatedCount = 0;
+    let appendedCount = 0;
+    for (const entry of msg.entries) {
+      const idx = entry.index;
+      if (idx <= receiver.log.length) {
+        const existing = receiver.log[idx - 1];
+        if (existing.term !== entry.term) {
+          truncatedCount = receiver.log.length - (idx - 1);
+          receiver.log.length = idx - 1;
+          receiver.log.push({ term: entry.term, index: idx, command: entry.command });
+          appendedCount++;
+        }
+      } else {
+        receiver.log.push({ term: entry.term, index: idx, command: entry.command });
+        appendedCount++;
+      }
+    }
+
+    if (truncatedCount > 0) {
+      addEvent(
+        'log',
+        receiver.currentTerm,
+        '覆写',
+        `${receiver.id} 回滚冲突脏日志 ${truncatedCount} 条，并被主 ${fromId} 权威日志覆写！`,
+        'ev-rollback'
+      );
+      spawnFx(NODE_POS[receiver.id].x, NODE_POS[receiver.id].y, COLORS.leader, 'ring');
+    } else if (appendedCount > 0) {
+      addEvent(
+        'log',
+        receiver.currentTerm,
+        '复制',
+        `${receiver.id} 接收 ${fromId} 日志 #${msg.entries[0].index}–#${msg.entries[msg.entries.length - 1].index} (T${msg.entries[msg.entries.length - 1].term})`,
+        'ev-log'
+      );
+    }
+
+    const matchIndex = msg.prevLogIndex + msg.entries.length;
+    const prevCommit = receiver.commitIndex;
+    if (msg.leaderCommit > receiver.commitIndex) {
+      receiver.commitIndex = Math.min(msg.leaderCommit, matchIndex);
+      if (receiver.commitIndex > prevCommit) {
+        applyCommittedEntries(receiver);
+      }
+    }
+
+    const isHbOnly = msg.entries.length === 0 && receiver.commitIndex === prevCommit;
+    if (!isHbOnly || showHeartbeats) {
+      sendRpc(
+        receiver.id,
+        fromId,
+        'AppendEntriesReply',
+        {
+          term: receiver.currentTerm,
+          success: true,
+          matchIndex,
+        },
+        'ackOk',
+        hasEntriesOrCommit(msg, prevCommit, receiver.commitIndex) ? `ACK+ #${matchIndex}` : `ACK+`
+      );
+    } else {
+      // Always deliver real protocol ACK visually as subtle crisp white dot
+      sendRpc(
+        receiver.id,
+        fromId,
+        'AppendEntriesReply',
+        {
+          term: receiver.currentTerm,
+          success: true,
+          matchIndex,
+        },
+        'ackHb',
+        ''
+      );
+    }
+    stateRev++;
+  }
+
+  function hasEntriesOrCommit(msg, prevCommit, newCommit) {
+    return msg.entries.length > 0 || newCommit > prevCommit;
+  }
+
+  function handleAppendEntriesReply(leader, msg, fromId) {
+    if (!leader.alive) return;
+    if (msg.term > leader.currentTerm) {
+      stepDown(leader, msg.term, '心跳/复制响应任期更高');
+      return;
+    }
+    if (leader.role !== 'Leader' || msg.term !== leader.currentTerm) return;
+
+    if (msg.success) {
+      if (msg.matchIndex > (leader.matchIndex[fromId] || 0)) {
+        leader.matchIndex[fromId] = msg.matchIndex;
+        leader.nextIndex[fromId] = msg.matchIndex + 1;
+        leaderAdvanceCommit(leader);
+      }
+      // If peer is still behind leader's log, push remaining entries immediately
+      if ((leader.nextIndex[fromId] || 1) <= lastLogIndex(leader)) {
+        sendAppendEntriesToPeer(leader, fromId, false);
+      }
+    } else {
+      const curNext = leader.nextIndex[fromId] ?? (lastLogIndex(leader) + 1);
+      if (msg.prevLogIndex !== undefined && msg.prevLogIndex !== curNext - 1) return;
+      const nextVal = msg.conflictIndex
+        ? Math.max(1, Math.min(curNext - 1, msg.conflictIndex))
+        : Math.max(1, curNext - 1);
+      leader.nextIndex[fromId] = nextVal;
+      // Fast retry immediately so recovery looks crisp
+      sendAppendEntriesToPeer(leader, fromId, false);
+    }
+    stateRev++;
+  }
+
+  function deliverPacket(pkt) {
+    const toNode = nodes[pkt.to];
+    if (!toNode || !toNode.alive) {
+      if (pkt.visualKind !== 'hb' && pkt.visualKind !== 'ackHb') {
+        spawnFx(NODE_POS[pkt.to].x, NODE_POS[pkt.to].y, COLORS.danger, 'drop', 'OFF');
+      }
+      return;
+    }
+
+    switch (pkt.type) {
+      case 'RequestVote':
+        handleRequestVote(toNode, pkt.payload, pkt.from);
+        break;
+      case 'RequestVoteReply':
+        handleRequestVoteReply(toNode, pkt.payload, pkt.from);
+        break;
+      case 'AppendEntries':
+        handleAppendEntries(toNode, pkt.payload, pkt.from);
+        break;
+      case 'AppendEntriesReply':
+        handleAppendEntriesReply(toNode, pkt.payload, pkt.from);
+        break;
+    }
+  }
+
+  /* =========================================================
+   * 5. Client Commands, Fault Injection & Partition Helpers
+   * ========================================================= */
+  function findLeaders() {
+    return NODE_IDS
+      .map((id) => nodes[id])
+      .filter((n) => n.alive && n.role === 'Leader')
+      .sort((a, b) => b.currentTerm - a.currentTerm);
+  }
+
+  function getPartitionLeaders() {
+    const leaders = findLeaders();
+    const minority = leaders.find((n) => NODE_POS[n.id].part === 1) || null;
+    const majority = leaders.find((n) => NODE_POS[n.id].part === 2) || null;
+    return { minority, majority };
+  }
+
+  function submitCommand(rawCmd, explicitTarget = null) {
+    const cmd = String(rawCmd || '').trim();
+    if (!cmd) return false;
+
+    const targetMode = explicitTarget || selectedTarget;
+    let targetLeader = null;
+
+    if (targetMode === 'auto') {
+      const leaders = findLeaders();
+      if (leaders.length === 0) {
+        addEvent('fault', getMaxTerm(), '无主', `客户端写入 "${cmd}" 被拒绝：当前集群无活跃 Leader`, 'ev-fault');
+        return false;
+      }
+      // Prefer highest-term majority leader when auto-targeting
+      targetLeader = leaders[0];
+    } else {
+      const n = nodes[targetMode];
+      if (!n || !n.alive) {
+        addEvent('fault', getMaxTerm(), '失败', `目标 ${targetMode} 已宕机，无法写入 "${cmd}"`, 'ev-fault');
+        return false;
+      }
+      if (n.role !== 'Leader') {
+        addEvent('fault', n.currentTerm, '重定向', `${targetMode} 当前是 ${n.role}，非 Leader，拒绝直接写入 "${cmd}"`, 'ev-fault');
+        return false;
+      }
+      targetLeader = n;
+    }
+
+    const entry = {
+      term: targetLeader.currentTerm,
+      index: lastLogIndex(targetLeader) + 1,
+      command: cmd,
+    };
+    targetLeader.log.push(entry);
+
+    const isMinority = partitioned && NODE_POS[targetLeader.id].part === 1;
+    addEvent(
+      'log',
+      targetLeader.currentTerm,
+      isMinority ? '脏写' : '写入',
+      `客户端 → ${targetLeader.id} (T${targetLeader.currentTerm}) 追加 #${entry.index}: ${cmd}${isMinority ? '（少数派无法达成多数派 Commit）' : ''}`,
+      isMinority ? 'ev-rollback' : 'ev-log'
+    );
+    spawnFx(NODE_POS[targetLeader.id].x, NODE_POS[targetLeader.id].y, COLORS.ae, 'ring');
+
+    // Immediately replicate to all peers
+    broadcastAppendEntries(targetLeader, false);
+    stateRev++;
+    return true;
+  }
+
+  function advanceCmdInputPreset() {
+    const input = document.getElementById('cmdInput');
+    if (PRESET_CMDS.includes(input.value.trim())) {
+      presetCursor = (presetCursor + 1) % PRESET_CMDS.length;
+      input.value = PRESET_CMDS[presetCursor];
+    }
+  }
+
+  function toggleNodePower(id) {
+    const n = nodes[id];
+    if (!n) return;
+    if (n.alive) {
+      n.alive = false;
+      n.role = 'Follower';
+      n.votesReceived.clear();
+      addEvent('fault', n.currentTerm, '宕机', `节点 ${id} 电源关闭（模拟崩溃宕机），持久化日志保留 ${n.log.length} 条`, 'ev-fault');
+      spawnFx(NODE_POS[id].x, NODE_POS[id].y, COLORS.danger, 'drop', 'KILL');
+    } else {
+      // Restart: preserve persistent state (currentTerm, votedFor, log); reset volatile state per Raft Figure 2
+      n.alive = true;
+      n.role = 'Follower';
+      n.commitIndex = 0;
+      n.lastApplied = 0;
+      n.stateMachine = Object.create(null);
+      n.votesReceived.clear();
+      resetElectionTimer(n);
+      addEvent('fault', n.currentTerm, '重启', `节点 ${id} 恢复上线（持久状态 T${n.currentTerm}, ${n.log.length} 条日志），等待同步`, 'ev-commit');
+      spawnFx(NODE_POS[id].x, NODE_POS[id].y, COLORS.commit, 'ring');
+    }
+    stateRev++;
+  }
+
+  function killCurrentLeader() {
+    const leaders = findLeaders();
+    if (leaders.length === 0) {
+      addEvent('fault', getMaxTerm(), '提示', '当前没有在线的 Leader 可杀掉', 'ev-fault');
+      return;
+    }
+    toggleNodePower(leaders[0].id);
+  }
+
+  function togglePartitionPreset() {
+    if (!partitioned) {
+      partitioned = true;
+      for (const [a, b] of ALL_LINKS) {
+        if (NODE_POS[a].part !== NODE_POS[b].part) {
+          cutLinks.add(linkKey(a, b));
+        }
+      }
+      addEvent(
+        'fault',
+        getMaxTerm(),
+        '分区',
+        '网络脑裂开启：[S1,S2] (少数派 2/5) ⟂ [S3,S4,S5] (多数派 3/5)，跨区 6 条链路已切断',
+        'ev-fault'
+      );
+      spawnFx(346, 208, COLORS.danger, 'ring');
+    } else {
+      partitioned = false;
+      cutLinks.clear();
+      addEvent(
+        'fault',
+        getMaxTerm(),
+        '愈合',
+        '网络分区已愈合！全部 10 条链路恢复连通，高任期 Leader 即将收敛覆写分叉日志',
+        'ev-commit'
+      );
+      spawnFx(346, 208, COLORS.commit, 'ring');
+      // Immediately nudge leaders to send AppendEntries for crisp immediate healing demo
+      for (const leader of findLeaders()) {
+        leader.heartbeatElapsed = HEARTBEAT_INTERVAL;
+      }
+    }
+    stateRev++;
+  }
+
+  function toggleSingleLink(a, b) {
+    const k = linkKey(a, b);
+    if (cutLinks.has(k)) {
+      cutLinks.delete(k);
+      addEvent('fault', getMaxTerm(), '连链', `恢复链路 ${a} ↔ ${b}`, 'ev-commit');
+    } else {
+      cutLinks.add(k);
+      const mx = (NODE_POS[a].x + NODE_POS[b].x) / 2;
+      const my = (NODE_POS[a].y + NODE_POS[b].y) / 2;
+      spawnFx(mx, my, COLORS.danger, 'drop', 'CUT');
+      addEvent('fault', getMaxTerm(), '断链', `手动切断链路 ${a} ↔ ${b}`, 'ev-fault');
+    }
+    // Check if preset partition still holds exactly
+    const crossAllCut = ALL_LINKS.every(([u, v]) =>
+      NODE_POS[u].part === NODE_POS[v].part ? true : cutLinks.has(linkKey(u, v))
+    );
+    partitioned = crossAllCut;
+    stateRev++;
+  }
+
+  function healAllLinks() {
+    partitioned = false;
+    cutLinks.clear();
+    addEvent('fault', getMaxTerm(), '恢复', '已恢复全部 10 条集群网络链路', 'ev-commit');
+    for (const leader of findLeaders()) {
+      leader.heartbeatElapsed = HEARTBEAT_INTERVAL;
+    }
+    stateRev++;
+  }
+
+  function getMaxTerm() {
+    let m = 0;
+    for (const id of NODE_IDS) {
+      if (nodes[id].currentTerm > m) m = nodes[id].currentTerm;
+    }
+    return m;
+  }
+
+  /* =========================================================
+   * 6. Convergence & Conflict Analyzer (for Log Matrix)
+   * ========================================================= */
+  function analyzeLogs() {
+    let maxLen = 0;
+    for (const id of NODE_IDS) {
+      if (nodes[id].log.length > maxLen) maxLen = nodes[id].log.length;
+    }
+
+    // Authoritative reference entry at each slot index (1-based)
+    const refByIndex = {};
+    const statusByNodeIdx = {};
+    let conflictCount = 0;
+    let aliveLagCount = 0;
+
+    for (let idx = 1; idx <= maxLen; idx++) {
+      // Gather all entries present at slot idx
+      const committedCandidates = [];
+      const allEntries = [];
+      for (const id of NODE_IDS) {
+        const n = nodes[id];
+        if (idx <= n.log.length) {
+          const e = n.log[idx - 1];
+          allEntries.push({ id, term: e.term, command: e.command, committed: idx <= n.commitIndex, role: n.role, alive: n.alive });
+          if (idx <= n.commitIndex) {
+            committedCandidates.push(e);
+          }
+        }
+      }
+
+      if (committedCandidates.length > 0) {
+        // Highest term committed entry wins reference
+        committedCandidates.sort((a, b) => b.term - a.term);
+        refByIndex[idx] = { term: committedCandidates[0].term, command: committedCandidates[0].command, hasCommit: true };
+      } else if (allEntries.length > 0) {
+        // Otherwise highest term entry (preferring active Leader)
+        allEntries.sort((a, b) => {
+          if (b.term !== a.term) return b.term - a.term;
+          const aL = a.alive && a.role === 'Leader' ? 1 : 0;
+          const bL = b.alive && b.role === 'Leader' ? 1 : 0;
+          return bL - aL;
+        });
+        refByIndex[idx] = { term: allEntries[0].term, command: allEntries[0].command, hasCommit: false };
+      }
+
+      const ref = refByIndex[idx];
+      for (const id of NODE_IDS) {
+        const n = nodes[id];
+        if (idx > n.log.length) {
+          statusByNodeIdx[`${id}:${idx}`] = 'empty';
+          if (n.alive && ref && ref.hasCommit) aliveLagCount++;
+          continue;
+        }
+        const e = n.log[idx - 1];
+        const mismatch = ref && (e.term !== ref.term || e.command !== ref.command);
+        if (mismatch) {
+          statusByNodeIdx[`${id}:${idx}`] = 'conflict';
+          conflictCount++;
+        } else if (idx <= n.commitIndex) {
+          statusByNodeIdx[`${id}:${idx}`] = 'committed';
+        } else {
+          statusByNodeIdx[`${id}:${idx}`] = 'uncommitted';
+        }
+      }
+    }
+
+    // Also check if any alive node has a different log length from the max alive leader
+    if (conflictCount === 0 && aliveLagCount === 0) {
+      const aliveLengths = NODE_IDS.filter((id) => nodes[id].alive).map((id) => nodes[id].log.length);
+      if (aliveLengths.length > 1 && Math.max(...aliveLengths) !== Math.min(...aliveLengths)) {
+        aliveLagCount = 1;
+      }
+    }
+
+    return { maxLen, refByIndex, statusByNodeIdx, conflictCount, aliveLagCount };
+  }
+
+  /* =========================================================
+   * 7. Simulation Step Loop
+   * ========================================================= */
+  function tickSim(dtMs) {
+    simTime += dtMs;
+
+    // 1. Update timers & trigger elections / heartbeats
+    for (const id of NODE_IDS) {
+      const n = nodes[id];
+      if (!n.alive) continue;
+      if (n.role === 'Leader') {
+        n.heartbeatElapsed += dtMs;
+        if (n.heartbeatElapsed >= HEARTBEAT_INTERVAL) {
+          n.heartbeatElapsed = 0;
+          broadcastAppendEntries(n, true);
+        }
+      } else {
+        n.electionElapsed += dtMs;
+        if (n.electionElapsed >= n.electionTimeout) {
+          startElection(n);
+        }
+      }
+    }
+
+    // 2. Boot auto-demo: submit 2 real example entries once initial Leader is elected
+    if (bootDemoStage < 2) {
+      const leaders = findLeaders();
+      if (leaders.length > 0) {
+        bootCmdTimer += dtMs;
+        if (bootDemoStage === 0 && bootCmdTimer >= 120) {
+          bootDemoStage = 1;
+          bootCmdTimer = 0;
+          submitCommand('SET a=1', leaders[0].id);
+        } else if (bootDemoStage === 1 && bootCmdTimer >= 720) {
+          bootDemoStage = 2;
+          bootCmdTimer = 0;
+          submitCommand('SET b=2', leaders[0].id);
+        }
+      }
+    }
+
+    // 3. Advance in-flight RPC packets
+    const survivors = [];
+    for (const pkt of packets) {
+      pkt.elapsed += dtMs;
+      const frac = pkt.elapsed / pkt.duration;
+
+      if (pkt.dropAt !== null && frac >= pkt.dropAt) {
+        const a = NODE_POS[pkt.from];
+        const b = NODE_POS[pkt.to];
+        const dx = a.x + (b.x - a.x) * pkt.dropAt;
+        const dy = a.y + (b.y - a.y) * pkt.dropAt;
+        const lbl = pkt.dropReason === 'wall' ? '墙拦' : pkt.dropReason === 'cut' ? '断链' : '丢包';
+        spawnFx(dx, dy, COLORS.danger, 'drop', pkt.visualKind === 'hb' || pkt.visualKind === 'ackHb' ? '' : lbl);
+        if (pkt.dropReason === 'loss' && pkt.visualKind !== 'hb' && pkt.visualKind !== 'ackHb') {
+          addEvent('fault', pkt.payload.term || 0, '丢包', `${pkt.from}→${pkt.to} ${pkt.label} 随机丢包`, 'ev-fault');
+        }
+        continue;
+      }
+
+      if (frac >= 1) {
+        deliverPacket(pkt);
+      } else {
+        survivors.push(pkt);
+      }
+    }
+    packets = survivors;
+
+    // 4. Advance particle FX
+    const liveFx = [];
+    for (const fx of fxList) {
+      fx.age += dtMs;
+      if (fx.age < fx.life) liveFx.push(fx);
+    }
+    fxList = liveFx;
+  }
+
+  function stepOnce() {
+    const chunks = Math.ceil(STEP_MS / INTERNAL_TICK_MS);
+    const sub = STEP_MS / chunks;
+    for (let i = 0; i < chunks; i++) tickSim(sub);
+    renderAll(true);
+  }
+
+  /* =========================================================
+   * 8. Build Static DOM Layers (Edges & Node Cards)
+   * ========================================================= */
+  const edgeLayer = document.getElementById('edgeLayer');
+  const nodesLayer = document.getElementById('nodesLayer');
+  const edgeEls = {};
+  const nodeDom = {};
+
+  function buildTopologyDom() {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    edgeLayer.innerHTML = '';
+
+    for (const [a, b] of ALL_LINKS) {
+      const k = linkKey(a, b);
+      const pa = NODE_POS[a];
+      const pb = NODE_POS[b];
+      const mx = (pa.x + pb.x) / 2;
+      const my = (pa.y + pb.y) / 2;
+
+      const g = document.createElementNS(svgNs, 'g');
+      g.setAttribute('class', 'edge-group');
+      g.setAttribute('role', 'button');
+      g.setAttribute('tabindex', '0');
+      g.setAttribute('aria-label', `切换链路 ${a} 与 ${b}`);
+      g.dataset.link = k;
+
+      const visLine = document.createElementNS(svgNs, 'line');
+      visLine.setAttribute('class', 'edge-line');
+      visLine.setAttribute('x1', pa.x);
+      visLine.setAttribute('y1', pa.y);
+      visLine.setAttribute('x2', pb.x);
+      visLine.setAttribute('y2', pb.y);
+
+      const hitLine = document.createElementNS(svgNs, 'line');
+      hitLine.setAttribute('class', 'edge-hit');
+      hitLine.setAttribute('x1', pa.x);
+      hitLine.setAttribute('y1', pa.y);
+      hitLine.setAttribute('x2', pb.x);
+      hitLine.setAttribute('y2', pb.y);
+
+      const badgeG = document.createElementNS(svgNs, 'g');
+      badgeG.setAttribute('class', 'edge-cut-badge');
+      badgeG.setAttribute('transform', `translate(${mx}, ${my})`);
+
+      const badgeBg = document.createElementNS(svgNs, 'circle');
+      badgeBg.setAttribute('r', '8.5');
+      badgeBg.setAttribute('fill', '#1c0f16');
+      badgeBg.setAttribute('stroke', '#f43f5e');
+      badgeBg.setAttribute('stroke-width', '1.4');
+
+      const badgeText = document.createElementNS(svgNs, 'text');
+      badgeText.setAttribute('text-anchor', 'middle');
+      badgeText.setAttribute('dominant-baseline', 'central');
+      badgeText.setAttribute('fill', '#fda4af');
+      badgeText.setAttribute('font-size', '10');
+      badgeText.setAttribute('font-weight', '800');
+      badgeText.textContent = '×';
+
+      badgeG.appendChild(badgeBg);
+      badgeG.appendChild(badgeText);
+      g.appendChild(visLine);
+      g.appendChild(hitLine);
+      g.appendChild(badgeG);
+
+      g.addEventListener('click', (ev) => {
+        if (didDragSlice) return;
+        ev.stopPropagation();
+        toggleSingleLink(a, b);
+        renderAll(true);
+      });
+      g.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleSingleLink(a, b);
+          renderAll(true);
+        }
+      });
+
+      edgeLayer.appendChild(g);
+      edgeEls[k] = { group: g, badgeText, badgeBg };
+    }
+
+    // Build 5 HTML Node Cards positioned accurately on SVG coordinates
+    nodesLayer.innerHTML = '';
+    for (const id of NODE_IDS) {
+      const p = NODE_POS[id];
+      const card = document.createElement('div');
+      card.className = 'node-card';
+      card.dataset.node = id;
+      card.style.left = `${(p.x / VIEW_W) * 100}%`;
+      card.style.top = `${(p.y / VIEW_H) * 100}%`;
+
+      card.innerHTML = `
+        <div class="node-ring-wrap">
+          <div class="leader-aura"></div>
+          <svg class="node-crown" viewBox="0 0 28 20" aria-hidden="true">
+            <path d="M2 17L4 5l6 5 4-8 4 8 6-5 2 12H2Z" fill="#fbbf24" stroke="#fef08a" stroke-width="1.2" stroke-linejoin="round"/>
+          </svg>
+          <svg class="timer-svg" viewBox="0 0 82 82" aria-hidden="true">
+            <circle class="timer-track" cx="41" cy="41" r="${RING_R}"></circle>
+            <circle class="timer-arc" cx="41" cy="41" r="${RING_R}" stroke-dasharray="${RING_CIRC.toFixed(2)}" stroke-dashoffset="0"></circle>
+          </svg>
+          <span class="node-part-badge" data-part></span>
+          <button type="button" class="node-power-btn" data-power aria-label="关闭节点 ${id} 电源" title="点击模拟 ${id} 宕机 / 重启">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+            </svg>
+          </button>
+          <button type="button" class="node-core" data-core aria-label="选择 ${id} 为写入目标节点" title="点击将 ${id} 设为客户端写入目标">
+            <span class="node-id">${id}</span>
+            <span class="node-term" data-term>T0</span>
+            <span class="node-role-pill" data-role-label>Follower</span>
+            <span class="node-dead-x" aria-hidden="true">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round">
+                <path d="M18 6 6 18M6 6l12 12"/>
+              </svg>
+            </span>
+          </button>
+        </div>
+        <div class="node-meta">
+          <span>C:<b class="meta-c" data-commit>0</b></span>
+          <span>A:<b data-applied>0</b></span>
+          <span class="meta-v" data-voted>V:-</span>
+        </div>
+        <div class="node-timer-text" data-timer-text>--</div>
+      `;
+
+      const powerBtn = card.querySelector('[data-power]');
+      powerBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleNodePower(id);
+        renderAll(true);
+      });
+
+      const coreBtn = card.querySelector('[data-core]');
+      coreBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const sel = document.getElementById('targetSelect');
+        if (selectedTarget === id) {
+          selectedTarget = 'auto';
+          sel.value = 'auto';
+        } else {
+          selectedTarget = id;
+          sel.value = id;
+        }
+        stateRev++;
+        renderAll(true);
+      });
+
+      nodesLayer.appendChild(card);
+      nodeDom[id] = {
+        card,
+        arc: card.querySelector('.timer-arc'),
+        termEl: card.querySelector('[data-term]'),
+        roleEl: card.querySelector('[data-role-label]'),
+        commitEl: card.querySelector('[data-commit]'),
+        appliedEl: card.querySelector('[data-applied]'),
+        votedEl: card.querySelector('[data-voted]'),
+        timerText: card.querySelector('[data-timer-text]'),
+        powerBtn,
+        partBadge: card.querySelector('[data-part]'),
+      };
+    }
+  }
+
+  /* =========================================================
+   * 9. Drag-to-Slice Laser Link Cutter
+   * ========================================================= */
+  const edgeSvg = document.getElementById('edgeSvg');
+  const sliceDragLine = document.getElementById('sliceDragLine');
+  let isDraggingSlice = false;
+  let didDragSlice = false;
+  let hasCaptured = false;
+  let dragStart = null;
+
+  function clientToSvg(clientX, clientY) {
+    const rect = edgeSvg.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / rect.width) * VIEW_W,
+      y: ((clientY - rect.top) / rect.height) * VIEW_H,
+    };
+  }
+
+  edgeSvg.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    isDraggingSlice = true;
+    didDragSlice = false;
+    hasCaptured = false;
+    dragStart = clientToSvg(ev.clientX, ev.clientY);
+    sliceDragLine.setAttribute('x1', dragStart.x);
+    sliceDragLine.setAttribute('y1', dragStart.y);
+    sliceDragLine.setAttribute('x2', dragStart.x);
+    sliceDragLine.setAttribute('y2', dragStart.y);
+  });
+
+  edgeSvg.addEventListener('pointermove', (ev) => {
+    if (!isDraggingSlice || !dragStart) return;
+    const pt = clientToSvg(ev.clientX, ev.clientY);
+    const dist = Math.hypot(pt.x - dragStart.x, pt.y - dragStart.y);
+    if (dist > 14) {
+      if (!hasCaptured) {
+        hasCaptured = true;
+        try { edgeSvg.setPointerCapture(ev.pointerId); } catch (_) {}
+      }
+      didDragSlice = true;
+      sliceDragLine.setAttribute('opacity', '0.9');
+      sliceDragLine.setAttribute('x2', pt.x);
+      sliceDragLine.setAttribute('y2', pt.y);
+    }
+  });
+
+  function finishDrag(ev) {
+    if (!isDraggingSlice || !dragStart) return;
+    const pt = clientToSvg(ev.clientX, ev.clientY);
+    isDraggingSlice = false;
+    if (hasCaptured) {
+      try { edgeSvg.releasePointerCapture(ev.pointerId); } catch (_) {}
+      hasCaptured = false;
+    }
+    sliceDragLine.setAttribute('opacity', '0');
+
+    if (didDragSlice) {
+      const cutNames = [];
+      for (const [a, b] of ALL_LINKS) {
+        const pa = NODE_POS[a];
+        const pb = NODE_POS[b];
+        if (segmentIntersects(dragStart.x, dragStart.y, pt.x, pt.y, pa.x, pa.y, pb.x, pb.y)) {
+          const k = linkKey(a, b);
+          if (!cutLinks.has(k)) {
+            cutLinks.add(k);
+            cutNames.push(`${a}-${b}`);
+            spawnFx((pa.x + pb.x) / 2, (pa.y + pb.y) / 2, COLORS.danger, 'drop', 'CUT');
+          }
+        }
+      }
+      if (cutNames.length > 0) {
+        addEvent('fault', getMaxTerm(), '划断', `激光划断 ${cutNames.length} 条链路: ${cutNames.join(', ')}`, 'ev-fault');
+        partitioned = ALL_LINKS.every(([u, v]) =>
+          NODE_POS[u].part === NODE_POS[v].part ? true : cutLinks.has(linkKey(u, v))
+        );
+        stateRev++;
+        renderAll(true);
+      }
+      setTimeout(() => { didDragSlice = false; }, 0);
+    }
+    dragStart = null;
+  }
+
+  edgeSvg.addEventListener('pointerup', finishDrag);
+  edgeSvg.addEventListener('pointercancel', finishDrag);
+
+  /* =========================================================
+   * 10. High-DPI Canvas Renderer (Flying Packets & FX)
+   * ========================================================= */
+  const packetCanvas = document.getElementById('packetCanvas');
+  const ctx = packetCanvas.getContext('2d');
+  let canvasScale = 1;
+
+  function resizeCanvas() {
+    const rect = packetCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    packetCanvas.width = Math.round(rect.width * dpr);
+    packetCanvas.height = Math.round(rect.height * dpr);
+    canvasScale = (rect.width * dpr) / VIEW_W;
+  }
+
+  function getPacketStyle(vKind) {
+    switch (vKind) {
+      case 'rv':      return { color: COLORS.rv, r: 6.2, trail: 0.08, glow: 12, labelBg: '#0b2530' };
+      case 'rvGrant': return { color: COLORS.rvGrant, r: 6.0, trail: 0.07, glow: 11, labelBg: '#0a2920' };
+      case 'rvDeny':  return { color: COLORS.rvDeny, r: 5.0, trail: 0.05, glow: 7, labelBg: '#2c1018' };
+      case 'hb':      return { color: COLORS.hb, r: 3.6, trail: 0.04, glow: 5, labelBg: '#26220a' };
+      case 'ae':      return { color: COLORS.ae, r: 6.8, trail: 0.09, glow: 13, labelBg: '#2f1a0a' };
+      case 'ackOk':   return { color: COLORS.ackOk, r: 5.6, trail: 0.07, glow: 10, labelBg: '#1b2434' };
+      case 'ackHb':   return { color: 'rgba(248,250,252,0.72)', r: 2.8, trail: 0.02, glow: 3, labelBg: '' };
+      case 'ackFail': return { color: COLORS.ackFail, r: 5.4, trail: 0.06, glow: 9, labelBg: '#2c1012' };
+      default:        return { color: '#94a3b8', r: 5, trail: 0.05, glow: 6, labelBg: '#0f172a' };
+    }
+  }
+
+  function drawCanvas() {
+    if (packetCanvas.width === 0) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, packetCanvas.width, packetCanvas.height);
+    ctx.setTransform(canvasScale, 0, 0, canvasScale, 0, 0);
+
+    // Subtle expanding rings & drop sparks
+    for (const fx of fxList) {
+      const p = fx.age / fx.life;
+      if (fx.kind === 'ring') {
+        const radius = 38 + p * 34;
+        ctx.save();
+        ctx.globalAlpha = (1 - p) * 0.72;
+        ctx.strokeStyle = fx.color;
+        ctx.lineWidth = Math.max(1, 3.2 * (1 - p));
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // drop X / ripple
+        ctx.save();
+        ctx.globalAlpha = 1 - p;
+        ctx.strokeStyle = fx.color;
+        ctx.lineWidth = 2;
+        const r = 4 + p * 14;
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const xr = 5;
+        ctx.beginPath();
+        ctx.moveTo(fx.x - xr, fx.y - xr);
+        ctx.lineTo(fx.x + xr, fx.y + xr);
+        ctx.moveTo(fx.x + xr, fx.y - xr);
+        ctx.lineTo(fx.x - xr, fx.y + xr);
+        ctx.stroke();
+
+        if (fx.label) {
+          ctx.font = '700 9px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#fda4af';
+          ctx.fillText(fx.label, fx.x, fx.y - 10 - p * 10);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Traveling RPC Packets (draw subtle heartbeats underneath bright log/vote packets)
+    const sorted = packets.slice().sort((a, b) => {
+      const rank = (k) => (k === 'hb' || k === 'ackHb' ? 0 : 1);
+      return rank(a.visualKind) - rank(b.visualKind);
+    });
+
+    for (const pkt of sorted) {
+      const frac = Math.min(1, pkt.elapsed / pkt.duration);
+      const a = NODE_POS[pkt.from];
+      const b = NODE_POS[pkt.to];
+      const x = a.x + (b.x - a.x) * frac;
+      const y = a.y + (b.y - a.y) * frac;
+
+      // Slight perpendicular offset so bidirectional RPCs don't sit on top of each other
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const offset = (pkt.visualKind === 'hb' || pkt.visualKind === 'ackHb') ? 5 : 9;
+      const ox = (-dy / len) * offset;
+      const oy = (dx / len) * offset;
+
+      const px = x + ox;
+      const py = y + oy;
+      const st = getPacketStyle(pkt.visualKind);
+
+      // Trail
+      const trailFrac = Math.max(0, frac - st.trail);
+      const tx = a.x + (b.x - a.x) * trailFrac + ox;
+      const ty = a.y + (b.y - a.y) * trailFrac + oy;
+
+      ctx.save();
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = Math.max(1.5, st.r * 0.48);
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = pkt.visualKind === 'hb' ? 0.36 : 0.62;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+
+      // Core glowing dot
+      ctx.globalAlpha = pkt.visualKind === 'hb' ? 0.85 : 1;
+      ctx.shadowColor = st.color;
+      ctx.shadowBlur = st.glow;
+      ctx.fillStyle = st.color;
+      ctx.beginPath();
+      ctx.arc(px, py, st.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp inner highlight for larger packets
+      if (st.r >= 5.5) {
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = 0.72;
+        ctx.beginPath();
+        ctx.arc(px - 1.3, py - 1.3, st.r * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Micro pill label on meaningful packets
+      if (pkt.label && st.labelBg && pkt.visualKind !== 'hb') {
+        ctx.save();
+        ctx.font = '700 8.5px ui-monospace, monospace';
+        const tw = ctx.measureText(pkt.label).width;
+        const bw = tw + 8;
+        const bh = 13;
+        const lx = px - bw / 2;
+        const ly = py - st.r - bh - 3;
+
+        ctx.fillStyle = st.labelBg;
+        ctx.strokeStyle = st.color;
+        ctx.lineWidth = 1;
+        roundRect(ctx, lx, ly, bw, bh, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = st.color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pkt.label, px, ly + bh / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.lineTo(x + w - r, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + r);
+    c.lineTo(x + w, y + h - r);
+    c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    c.lineTo(x + r, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - r);
+    c.lineTo(x, y + r);
+    c.quadraticCurveTo(x, y, x + r, y);
+    c.closePath();
+  }
+
+  /* =========================================================
+   * 11. DOM Sync: Nodes, Edges, Matrix, KPIs, Event Stream
+   * ========================================================= */
+  function updateTimerArcs(forceText = false) {
+    const showTextNow = forceText || (performance.now() - lastTextTimerUpdate > 95);
+    if (showTextNow) lastTextTimerUpdate = performance.now();
+
+    for (const id of NODE_IDS) {
+      const n = nodes[id];
+      const d = nodeDom[id];
+      if (!n.alive) {
+        d.arc.style.strokeDashoffset = RING_CIRC.toFixed(2);
+        if (showTextNow) d.timerText.textContent = 'OFFLINE';
+        continue;
+      }
+
+      if (n.role === 'Leader') {
+        const hbFrac = 1 - Math.min(1, n.heartbeatElapsed / HEARTBEAT_INTERVAL);
+        d.arc.style.stroke = COLORS.leader;
+        d.arc.style.strokeDashoffset = (RING_CIRC * (1 - hbFrac)).toFixed(2);
+        if (showTextNow) d.timerText.textContent = `HB ${Math.max(0, Math.round(HEARTBEAT_INTERVAL - n.heartbeatElapsed))}ms`;
+      } else {
+        const remainFrac = Math.max(0, 1 - n.electionElapsed / n.electionTimeout);
+        d.arc.style.strokeDashoffset = (RING_CIRC * (1 - remainFrac)).toFixed(2);
+        if (n.role === 'Candidate') {
+          d.arc.style.stroke = COLORS.rv;
+        } else if (remainFrac < 0.25) {
+          d.arc.style.stroke = COLORS.danger;
+        } else if (remainFrac < 0.5) {
+          d.arc.style.stroke = COLORS.leader;
+        } else {
+          d.arc.style.stroke = '#60a5fa';
+        }
+        if (showTextNow) {
+          const remMs = Math.max(0, Math.round(n.electionTimeout - n.electionElapsed));
+          d.timerText.textContent = n.role === 'Candidate'
+            ? `选票 ${n.votesReceived.size}/3 · ${remMs}ms`
+            : `超时 ${remMs}ms`;
+        }
+      }
+    }
+    document.getElementById('simClock').textContent = `t = ${formatSec(simTime)}`;
+    document.getElementById('inFlightText').textContent = `在途 RPC: ${packets.length}`;
+  }
+
+  function renderStateDom() {
+    const analysis = analyzeLogs();
+    const leaders = findLeaders();
+    const { minority: minLeader, majority: majLeader } = getPartitionLeaders();
+    const aliveCount = NODE_IDS.filter((id) => nodes[id].alive).length;
+
+    // 1. Update Edge Classes
+    for (const [a, b] of ALL_LINKS) {
+      const k = linkKey(a, b);
+      const isCut = cutLinks.has(k);
+      const isLeaderLink = !isCut && (
+        (nodes[a].alive && nodes[a].role === 'Leader') ||
+        (nodes[b].alive && nodes[b].role === 'Leader')
+      );
+      edgeEls[k].group.classList.toggle('is-cut', isCut);
+      edgeEls[k].group.classList.toggle('is-leader-link', isLeaderLink);
+      edgeEls[k].badgeText.textContent = isCut ? '×' : '✂';
+      edgeEls[k].badgeBg.setAttribute('stroke', isCut ? '#f43f5e' : '#94a3b8');
+    }
+
+    document.getElementById('partitionWallGroup').classList.toggle('is-active', partitioned);
+
+    // 2. Update Node Cards & Data Attributes
+    for (const id of NODE_IDS) {
+      const n = nodes[id];
+      const d = nodeDom[id];
+      d.card.classList.toggle('is-leader', n.alive && n.role === 'Leader');
+      d.card.classList.toggle('is-candidate', n.alive && n.role === 'Candidate');
+      d.card.classList.toggle('is-dead', !n.alive);
+      d.card.classList.toggle('is-selected-target', selectedTarget === id);
+
+      // Expose semantic data attributes for accessibility & verification
+      d.card.dataset.alive = String(n.alive);
+      d.card.dataset.role = n.alive ? n.role : 'Dead';
+      d.card.dataset.term = String(n.currentTerm);
+      d.card.dataset.commit = String(n.commitIndex);
+      d.card.dataset.applied = String(n.lastApplied);
+      d.card.dataset.logLen = String(n.log.length);
+
+      d.termEl.textContent = `T${n.currentTerm}`;
+      d.roleEl.textContent = n.alive ? n.role : 'OFFLINE';
+      d.commitEl.textContent = String(n.commitIndex);
+      d.appliedEl.textContent = String(n.lastApplied);
+      d.votedEl.textContent = `V:${n.votedFor || '-'}`;
+
+      d.powerBtn.setAttribute('aria-label', n.alive ? `关闭节点 ${id} 电源` : `重启节点 ${id}`);
+      d.powerBtn.title = n.alive ? `关闭 ${id}（模拟宕机）` : `重启 ${id}（恢复上线）`;
+
+      if (partitioned) {
+        const isP1 = NODE_POS[id].part === 1;
+        d.partBadge.textContent = isP1 ? 'P1' : 'P2';
+        d.partBadge.className = `node-part-badge ${isP1 ? 'is-p1' : 'is-p2'}`;
+      } else {
+        d.partBadge.className = 'node-part-badge';
+      }
+    }
+
+    // 3. Update Top KPIs & Fault Buttons
+    const maxTerm = getMaxTerm();
+    const maxCommit = Math.max(...NODE_IDS.map((id) => nodes[id].commitIndex));
+    document.getElementById('kpiTermVal').textContent = String(maxTerm);
+    document.getElementById('kpiCommitVal').textContent = String(maxCommit);
+
+    const kpiLeaderEl = document.getElementById('kpiLeaderVal');
+    if (partitioned && minLeader && majLeader) {
+      kpiLeaderEl.textContent = `${majLeader.id}(主) / ${minLeader.id}(旧)`;
+    } else if (leaders.length > 0) {
+      kpiLeaderEl.textContent = `${leaders[0].id} (T${leaders[0].currentTerm})`;
+    } else {
+      kpiLeaderEl.textContent = aliveCount < QUORUM ? '无多数派' : '选主中…';
+    }
+
+    const statusPill = document.getElementById('kpiStatus');
+    const statusVal = document.getElementById('kpiStatusVal');
+    statusPill.className = 'kpi-pill';
+    if (partitioned) {
+      statusPill.classList.add('is-split');
+      statusVal.textContent = (minLeader && majLeader) ? '脑裂双主' : '网络分区';
+    } else if (aliveCount < QUORUM) {
+      statusPill.classList.add('is-split');
+      statusVal.textContent = `失联 ${aliveCount}/5`;
+    } else if (leaders.length === 0) {
+      statusPill.classList.add('is-electing');
+      statusVal.textContent = '选举中';
+    } else if (analysis.conflictCount > 0) {
+      statusPill.classList.add('is-split');
+      statusVal.textContent = '日志收敛中';
+    } else if (aliveCount < NODE_IDS.length) {
+      statusPill.classList.add('is-degraded');
+      statusVal.textContent = `降级 ${aliveCount}/5`;
+    } else {
+      statusPill.classList.add('is-healthy');
+      statusVal.textContent = `健康 ${aliveCount}/5`;
+    }
+
+    const btnPart = document.getElementById('btnPartition');
+    if (partitioned) {
+      btnPart.className = 'btn-heal';
+      btnPart.textContent = '✦ 愈合网络分区';
+    } else {
+      btnPart.className = 'btn-partition';
+      btnPart.textContent = '⚡ 切为 [S1,S2] | [S3,S4,S5] 分区';
+    }
+
+    const btnWriteMin = document.getElementById('btnWriteMinority');
+    const btnWriteMaj = document.getElementById('btnWriteMajority');
+    btnWriteMin.hidden = !(partitioned && minLeader);
+    btnWriteMaj.hidden = !(partitioned && majLeader);
+    if (minLeader) btnWriteMin.textContent = `向少数派 ${minLeader.id} 写脏数据`;
+    if (majLeader) btnWriteMaj.textContent = `向多数派 ${majLeader.id} 写新日志`;
+
+    const btnHealLinks = document.getElementById('btnHealLinks');
+    btnHealLinks.hidden = partitioned || cutLinks.size === 0;
+
+    const connectedCount = ALL_LINKS.length - cutLinks.size;
+    document.getElementById('linksStatusText').innerHTML =
+      `连通链路: <b class="mono" style="color:${connectedCount === 10 ? '#6ee7b7' : '#fda4af'}">${connectedCount}/10</b>`;
+
+    // 4. Update Applied KV Store Snapshot (from authoritative Leader or highest commit node)
+    const refNode = majLeader || leaders[0] || NODE_IDS.map((id) => nodes[id]).sort((a, b) => b.commitIndex - a.commitIndex)[0];
+    const kvBar = document.getElementById('kvBar');
+    const kvEntries = refNode ? Object.entries(refNode.stateMachine) : [];
+    if (kvEntries.length === 0) {
+      kvBar.innerHTML = `<span class="kv-label">状态机(${refNode ? refNode.id : '-'}):</span><span style="color:#64748b">(空)</span>`;
+    } else {
+      kvBar.innerHTML = `<span class="kv-label">状态机(${refNode.id}):</span>` +
+        kvEntries.map(([k, v]) => `<span class="kv-chip">${escHtml(k)}=${escHtml(v)}</span>`).join('');
+    }
+
+    // 5. Render Log Alignment Matrix
+    renderLogMatrix(analysis);
+
+    // 6. Render Filtered Event Stream
+    renderEvents();
+  }
+
+  function renderLogMatrix(analysis) {
+    const badge = document.getElementById('consistencyBadge');
+    if (analysis.conflictCount > 0) {
+      badge.className = 'consistency-badge has-conflict';
+      badge.textContent = `检测到 ${analysis.conflictCount} 处冲突分叉`;
+    } else if (analysis.aliveLagCount > 0) {
+      badge.className = 'consistency-badge is-lagging';
+      badge.textContent = '副本同步追赶中…';
+    } else {
+      badge.className = 'consistency-badge';
+      badge.textContent = '全局 100% 一致';
+    }
+
+    const slotCount = Math.max(8, analysis.maxLen);
+    const thead = document.getElementById('logTableHead');
+    const tbody = document.getElementById('logTableBody');
+
+    let headHtml = '<tr><th class="col-node">节点 / 状态</th>';
+    for (let i = 1; i <= slotCount; i++) {
+      headHtml += `<th class="col-slot">#${i}</th>`;
+    }
+    headHtml += '</tr>';
+    thead.innerHTML = headHtml;
+
+    let bodyHtml = '';
+    for (const id of NODE_IDS) {
+      const n = nodes[id];
+      const dotCls = !n.alive ? 'dead' : n.role.toLowerCase();
+      const tagPart = partitioned ? (NODE_POS[id].part === 1 ? '<span style="color:#fda4af">P1</span>' : '<span style="color:#6ee7b7">P2</span>') : '';
+      bodyHtml += `<tr><td class="node-label-cell"><div class="row-node-info">`;
+      bodyHtml += `<span class="row-node-id"><i class="row-role-dot ${dotCls}"></i>${id} ${tagPart}</span>`;
+      bodyHtml += `<span class="row-node-stats">T<b>${n.currentTerm}</b> C:<b class="c-num">${n.commitIndex}</b></span>`;
+      bodyHtml += `</div></td>`;
+
+      for (let idx = 1; idx <= slotCount; idx++) {
+        const st = analysis.statusByNodeIdx[`${id}:${idx}`] || 'empty';
+        if (idx > n.log.length) {
+          bodyHtml += `<td class="log-slot-td"><div class="log-cell is-empty">·</div></td>`;
+        } else {
+          const e = n.log[idx - 1];
+          const isCommitEdge = idx === n.commitIndex && st === 'committed';
+          const titleText = `${id} #${idx} | Term ${e.term} | ${e.command} | ${
+            st === 'committed' ? '已多数派提交' : st === 'conflict' ? '冲突脏写待覆写' : '未提交/复制中'
+          }`;
+          bodyHtml += `<td class="log-slot-td"><div class="log-cell is-${st}" data-slot="${id}-${idx}" data-state="${st}" title="${escHtml(titleText)}">`;
+          bodyHtml += `<span class="log-cell-term">T${e.term}${st === 'conflict' ? '!' : ''}</span>`;
+          bodyHtml += `<span class="log-cell-cmd">${escHtml(e.command)}</span>`;
+          if (isCommitEdge) bodyHtml += `<span class="log-cell-commit-mark"></span>`;
+          bodyHtml += `</div></td>`;
+        }
+      }
+      bodyHtml += `</tr>`;
+    }
+    tbody.innerHTML = bodyHtml;
+
+    if (analysis.maxLen !== lastMatrixRev) {
+      lastMatrixRev = analysis.maxLen;
+      if (autoScrollMatrix) {
+        const scroller = document.getElementById('matrixScroll');
+        scroller.scrollLeft = scroller.scrollWidth;
+      }
+    }
+  }
+
+  function renderEvents() {
+    const feed = document.getElementById('eventsFeed');
+    const filtered = events.filter((ev) => {
+      if (ev.category === 'hb' && !showHeartbeats) return false;
+      if (eventFilter === 'all') return true;
+      return ev.category === eventFilter;
+    });
+
+    if (filtered.length === 0) {
+      feed.innerHTML = `<div style="padding:14px;text-align:center;color:#64748b;font-family:var(--font-sans)">暂无匹配事件</div>`;
+      return;
+    }
+
+    const slice = filtered.slice(0, 90);
+    feed.innerHTML = slice
+      .map((ev) => `
+        <div class="event-row ${ev.cls}">
+          <span class="ev-t">${formatSec(ev.t)}</span>
+          <span class="ev-term">T${ev.term}</span>
+          <span class="ev-tag">${escHtml(ev.tag)}</span>
+          <span class="ev-msg">${escHtml(ev.msg)}</span>
+        </div>
+      `)
+      .join('');
+  }
+
+  function renderAll(forceTimer = false) {
+    if (stateRev !== lastRenderedRev) {
+      lastRenderedRev = stateRev;
+      renderStateDom();
+    }
+    updateTimerArcs(forceTimer);
+    drawCanvas();
+  }
+
+  /* =========================================================
+   * 12. Slider Sync Helper (modern-web-guidance compliant)
+   * ========================================================= */
+  function syncSliderStyle(el) {
+    el.style.setProperty('--attr-min', el.min || '0');
+    el.style.setProperty('--attr-max', el.max || '100');
+    el.style.setProperty('--control-value', el.value);
+  }
+
+  /* =========================================================
+   * 13. Event Wiring & Reset / Boot
+   * ========================================================= */
+  function initCluster() {
+    nodes = {};
+    // Boot bias ONLY on initial election timeout so S1 wins T1 cleanly via REAL RequestVote RPCs,
+    // allowing one-click [S1,S2]|[S3,S4,S5] partition to immediately isolate the old Leader S1!
+    for (const id of NODE_IDS) {
+      const initTimeout = id === 'S1' ? 320 : randBetween(1700, 2900);
+      nodes[id] = createNode(id, initTimeout);
+    }
+    cutLinks.clear();
+    partitioned = false;
+    packets = [];
+    fxList = [];
+    events = [];
+    simTime = 0;
+    bootDemoStage = 0;
+    bootCmdTimer = 0;
+    presetCursor = 0;
+    dirtyCounter = 1;
+    lastMatrixRev = -1;
+    selectedTarget = 'auto';
+    document.getElementById('targetSelect').value = 'auto';
+    document.getElementById('cmdInput').value = PRESET_CMDS[0];
+
+    addEvent('elect', 0, '启动', '5 节点 RaftLab 集群初始化完成，等待随机选举超时发起首次选主…', 'ev-elect');
+    stateRev++;
+    renderAll(true);
+  }
+
+  function wireControls() {
+    document.getElementById('cmdForm').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById('cmdInput');
+      if (submitCommand(input.value)) {
+        advanceCmdInputPreset();
+      }
+      renderAll(true);
+    });
+
+    document.getElementById('targetSelect').addEventListener('change', (ev) => {
+      selectedTarget = ev.target.value;
+      stateRev++;
+      renderAll(true);
+    });
+
+    document.getElementById('btnPause').addEventListener('click', (ev) => {
+      paused = !paused;
+      const btn = ev.currentTarget;
+      btn.textContent = paused ? '▶ 继续' : '⏸ 暂停';
+      btn.setAttribute('aria-label', paused ? '继续仿真' : '暂停仿真');
+      btn.classList.toggle('is-active', paused);
+    });
+
+    document.getElementById('btnStep').addEventListener('click', () => {
+      if (!paused) {
+        paused = true;
+        const pBtn = document.getElementById('btnPause');
+        pBtn.textContent = '▶ 继续';
+        pBtn.setAttribute('aria-label', '继续仿真');
+        pBtn.classList.add('is-active');
+      }
+      stepOnce();
+    });
+
+    document.getElementById('btnReset').addEventListener('click', () => {
+      paused = false;
+      const pBtn = document.getElementById('btnPause');
+      pBtn.textContent = '⏸ 暂停';
+      pBtn.setAttribute('aria-label', '暂停仿真');
+      pBtn.classList.remove('is-active');
+      initCluster();
+    });
+
+    document.getElementById('btnPartition').addEventListener('click', () => {
+      togglePartitionPreset();
+      renderAll(true);
+    });
+
+    document.getElementById('btnKillLeader').addEventListener('click', () => {
+      killCurrentLeader();
+      renderAll(true);
+    });
+
+    document.getElementById('btnHealLinks').addEventListener('click', () => {
+      healAllLinks();
+      renderAll(true);
+    });
+
+    document.getElementById('btnWriteMinority').addEventListener('click', () => {
+      const { minority } = getPartitionLeaders();
+      if (!minority) return;
+      submitCommand(`SET dirty=${dirtyCounter++}`, minority.id);
+      renderAll(true);
+    });
+
+    document.getElementById('btnWriteMajority').addEventListener('click', () => {
+      const { majority } = getPartitionLeaders();
+      if (!majority) return;
+      const cmd = PRESET_CMDS[presetCursor];
+      if (submitCommand(cmd, majority.id)) {
+        presetCursor = (presetCursor + 1) % PRESET_CMDS.length;
+      }
+      renderAll(true);
+    });
+
+    const latencySlider = document.getElementById('latencySlider');
+    syncSliderStyle(latencySlider);
+    latencySlider.addEventListener('input', () => {
+      latencyMs = Number(latencySlider.value);
+      syncSliderStyle(latencySlider);
+      document.getElementById('latencyVal').textContent = `${latencyMs} ms`;
+      latencySlider.setAttribute('aria-valuetext', `${latencyMs} 毫秒`);
+    });
+
+    const lossSlider = document.getElementById('lossSlider');
+    syncSliderStyle(lossSlider);
+    lossSlider.addEventListener('input', () => {
+      lossRate = Number(lossSlider.value);
+      syncSliderStyle(lossSlider);
+      document.getElementById('lossVal').textContent = `${lossRate}%`;
+      lossSlider.setAttribute('aria-valuetext', `${lossRate}%`);
+    });
+
+    document.querySelectorAll('.speed-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        speed = Number(btn.dataset.speed);
+        document.querySelectorAll('.speed-btn').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+      });
+    });
+
+    document.querySelectorAll('.filter-chip[data-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        eventFilter = chip.dataset.filter;
+        document.querySelectorAll('.filter-chip[data-filter]').forEach((c) => c.classList.remove('is-active'));
+        chip.classList.add('is-active');
+        stateRev++;
+        renderAll(true);
+      });
+    });
+
+    document.getElementById('btnToggleHb').addEventListener('click', (ev) => {
+      showHeartbeats = !showHeartbeats;
+      ev.currentTarget.classList.toggle('is-active', showHeartbeats);
+      stateRev++;
+      renderAll(true);
+    });
+
+    document.getElementById('btnClearLog').addEventListener('click', () => {
+      events = [];
+      stateRev++;
+      renderAll(true);
+    });
+
+    const matrixScroll = document.getElementById('matrixScroll');
+    matrixScroll.addEventListener('scroll', () => {
+      const nearRight = matrixScroll.scrollWidth - matrixScroll.scrollLeft - matrixScroll.clientWidth < 36;
+      autoScrollMatrix = nearRight;
+    });
+
+    const ro = new ResizeObserver(() => {
+      resizeCanvas();
+      drawCanvas();
+    });
+    ro.observe(packetCanvas);
+    window.addEventListener('resize', () => {
+      resizeCanvas();
+      drawCanvas();
+    });
+  }
+
+  /* =========================================================
+   * 14. Main Animation Loop
+   * ========================================================= */
+  let lastFrame = performance.now();
+
+  function frame(now) {
+    const rawDt = Math.min(50, Math.max(0, now - lastFrame));
+    lastFrame = now;
+
+    if (!paused) {
+      let remaining = rawDt * speed;
+      while (remaining > 0.001) {
+        const dt = Math.min(INTERNAL_TICK_MS, remaining);
+        tickSim(dt);
+        remaining -= dt;
+      }
+    }
+
+    renderAll(false);
+    requestAnimationFrame(frame);
+  }
+
+  buildTopologyDom();
+  wireControls();
+  initCluster();
+  resizeCanvas();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

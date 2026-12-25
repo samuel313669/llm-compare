@@ -1,0 +1,2364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>3D 曼德尔球分形雕塑 · Mandelbulb Raymarching</title>
+  <meta name="description" content="纯原生 WebGL 与 GLSL 球坐标距离估计场实时光线步进渲染的 3D 曼德尔球（Mandelbulb）分形雕塑。">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-void: #07090e;
+      --surface-glass: rgba(12, 16, 24, 0.64);
+      --surface-glass-strong: rgba(10, 14, 21, 0.80);
+      --surface-chip: rgba(255, 255, 255, 0.055);
+      --surface-chip-hover: rgba(255, 255, 255, 0.11);
+      --border-subtle: rgba(255, 244, 224, 0.12);
+      --border-strong: rgba(255, 244, 224, 0.24);
+      --text-primary: #f5f0e6;
+      --text-secondary: rgba(235, 227, 214, 0.72);
+      --text-muted: rgba(210, 202, 188, 0.50);
+      --accent: #e5b869;
+      --accent-soft: rgba(229, 184, 105, 0.18);
+      --accent-ink: #161108;
+      --danger: #e87a6a;
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --radius-sm: 9px;
+      --radius-pill: 999px;
+      --shadow-panel: 0 22px 56px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --target-size: 28px;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @media (pointer: coarse) {
+      :root {
+        --target-size: 40px;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-void);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      position: relative;
+      height: 100dvh;
+      width: 100dvw;
+      user-select: none;
+      -webkit-user-select: none;
+      overflow-wrap: break-word;
+    }
+
+    /* Full-bleed WebGL Canvas */
+    #gl-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: grab;
+      z-index: 0;
+      background: radial-gradient(circle at 46% 48%, #161a24 0%, #07090e 72%);
+    }
+
+    #gl-canvas.is-dragging {
+      cursor: grabbing;
+    }
+
+    /* Ensure hidden attribute works reliably on SVG icons as well as HTML */
+    [hidden] {
+      display: none !important;
+    }
+
+    /* Subtle museum vignette around viewport edges (non-blocking) */
+    .vignette-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 1;
+      background:
+        radial-gradient(ellipse 42% 30% at 6% 4%, rgba(3, 5, 10, 0.56) 0%, transparent 72%),
+        radial-gradient(ellipse 80% 70% at 50% 0%, rgba(0, 0, 0, 0.24) 0%, transparent 56%),
+        linear-gradient(to top, rgba(4, 6, 10, 0.48) 0%, transparent 20%);
+    }
+
+    /* Top-left Exhibit Header */
+    .brand-header {
+      position: fixed;
+      top: max(18px, env(safe-area-inset-top, 0px));
+      left: max(22px, env(safe-area-inset-left, 0px));
+      z-index: 5;
+      pointer-events: none;
+      max-inline-size: min(44vw, 340px);
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 4px;
+      opacity: 0.92;
+    }
+
+    .eyebrow-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: clamp(1.18rem, 0.98rem + 0.75vw, 1.56rem);
+      font-weight: 600;
+      line-height: 1.18;
+      letter-spacing: -0.015em;
+      color: var(--text-primary);
+      text-wrap: balance;
+      text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+    }
+
+    .brand-subtitle {
+      margin: 4px 0 0;
+      font-size: 0.74rem;
+      line-height: 1.35;
+      color: var(--text-secondary);
+      text-wrap: pretty;
+      text-shadow: 0 1px 12px rgba(0, 0, 0, 0.65);
+    }
+
+    /* Top-right telemetry + panel toggle */
+    .top-bar-right {
+      position: fixed;
+      top: max(18px, env(safe-area-inset-top, 0px));
+      right: max(18px, env(safe-area-inset-right, 0px));
+      z-index: 8;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .telemetry-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-block-size: 32px;
+      padding: 0 12px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-glass);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(14px) saturate(135%);
+      -webkit-backdrop-filter: blur(14px) saturate(135%);
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+    }
+
+    .telemetry-pill strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .telemetry-sep {
+      width: 1px;
+      height: 11px;
+      background: var(--border-strong);
+      opacity: 0.6;
+    }
+
+    .btn-panel-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-block-size: max(32px, var(--target-size));
+      min-inline-size: var(--target-size);
+      padding: 0 13px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-subtle);
+      background: var(--surface-glass-strong);
+      color: var(--text-primary);
+      font: 500 0.74rem/1 var(--font-sans);
+      cursor: pointer;
+      backdrop-filter: blur(16px) saturate(140%);
+      -webkit-backdrop-filter: blur(16px) saturate(140%);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+      transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out), color 0.2s var(--ease-out);
+    }
+
+    .btn-panel-toggle:hover {
+      background: rgba(24, 30, 42, 0.88);
+      border-color: var(--border-strong);
+    }
+
+    .btn-panel-toggle:focus-visible,
+    button:focus-visible,
+    input[type="range"]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .btn-panel-toggle svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+    }
+
+    /* Right floating glass control drawer */
+    .control-panel {
+      position: fixed;
+      top: calc(max(18px, env(safe-area-inset-top, 0px)) + 44px);
+      right: max(18px, env(safe-area-inset-right, 0px));
+      z-index: 7;
+      width: 268px;
+      max-height: calc(100dvh - max(18px, env(safe-area-inset-top, 0px)) - max(18px, env(safe-area-inset-bottom, 0px)) - 62px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 15px 15px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--surface-glass);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(20px) saturate(145%);
+      -webkit-backdrop-filter: blur(20px) saturate(145%);
+      box-shadow: var(--shadow-panel);
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      transform-origin: top right;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+      @media (prefers-reduced-motion: no-preference) {
+        transition: opacity 0.26s var(--ease-out), transform 0.26s var(--ease-out), visibility 0.26s;
+      }
+    }
+
+    .control-panel.is-collapsed {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transform: translate3d(14px, -6px, 0) scale(0.97);
+    }
+
+    .section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .section + .section {
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 244, 224, 0.085);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .section-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .power-readout {
+      font-family: var(--font-mono);
+      font-size: 1.24rem;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      text-shadow: 0 0 18px rgba(229, 184, 105, 0.26);
+    }
+
+    .power-scale-labels {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.63rem;
+      color: var(--text-muted);
+      margin-top: -5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Native range slider styled cleanly across WebKit & Firefox */
+    input[type="range"].studio-slider {
+      --slider-track-size: 6px;
+      --slider-thumb-size: 16px;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: rgba(255, 255, 255, 0.16);
+      --slider-fill-color: var(--accent);
+      --slider-thumb-color: #fff8eb;
+      --slider-direction: to right;
+      --attr-min: 2;
+      --attr-max: 12;
+      --control-value: 8;
+      --slider-progress: calc(progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%);
+
+      appearance: none;
+      -webkit-appearance: none;
+      inline-size: 100%;
+      block-size: max(28px, var(--target-size));
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    @supports not (opacity: progress(1, 0, 100)) {
+      input[type="range"].studio-slider {
+        --slider-progress: calc((var(--control-value) - var(--attr-min)) / (var(--attr-max) - var(--attr-min)) * 100%);
+      }
+    }
+
+    input[type="range"].studio-slider::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"].studio-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+    }
+
+    input[type="range"].studio-slider::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"].studio-slider::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"].studio-slider::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+    }
+
+    input[type="range"].studio-slider:focus-visible {
+      outline-offset: 3px;
+    }
+
+    /* Quick power chips */
+    .chip-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .chip-row-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .chip-btn {
+      appearance: none;
+      min-block-size: var(--target-size);
+      padding: 0 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 244, 224, 0.11);
+      background: var(--surface-chip);
+      color: var(--text-secondary);
+      font: 500 0.72rem/1 var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+      transition: background-color 0.18s var(--ease-out), border-color 0.18s var(--ease-out), color 0.18s var(--ease-out);
+    }
+
+    .chip-btn:hover {
+      background: var(--surface-chip-hover);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .chip-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    /* Primary breathing morph button */
+    .btn-morph {
+      appearance: none;
+      width: 100%;
+      min-block-size: max(36px, var(--target-size));
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid rgba(229, 184, 105, 0.34);
+      background: linear-gradient(135deg, rgba(229, 184, 105, 0.16), rgba(229, 184, 105, 0.06));
+      color: var(--text-primary);
+      font: 600 0.78rem/1.1 var(--font-sans);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background 0.2s var(--ease-out), border-color 0.2s var(--ease-out), color 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out);
+    }
+
+    .btn-morph:hover {
+      border-color: var(--accent);
+      background: linear-gradient(135deg, rgba(229, 184, 105, 0.25), rgba(229, 184, 105, 0.10));
+    }
+
+    .btn-morph.is-playing {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+      box-shadow: 0 6px 22px rgba(229, 184, 105, 0.34);
+    }
+
+    .btn-morph svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+    }
+
+    .sub-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sub-label {
+      font-size: 0.69rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid rgba(255, 244, 224, 0.09);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+      flex: 1;
+      max-width: 158px;
+    }
+
+    .seg-btn {
+      appearance: none;
+      flex: 1;
+      min-block-size: max(24px, calc(var(--target-size) - 6px));
+      padding: 0 6px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      font: 500 0.68rem/1 var(--font-sans);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.16s, color 0.16s;
+    }
+
+    .seg-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .seg-btn.is-active {
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    /* Palette cards */
+    .palette-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
+    }
+
+    .palette-card {
+      appearance: none;
+      min-block-size: max(40px, var(--target-size));
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 244, 224, 0.11);
+      background: var(--surface-chip);
+      color: var(--text-secondary);
+      font: 500 0.72rem/1.15 var(--font-sans);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      text-align: left;
+      transition: background-color 0.18s var(--ease-out), border-color 0.18s var(--ease-out), color 0.18s var(--ease-out);
+    }
+
+    .palette-card:hover {
+      background: var(--surface-chip-hover);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
+    }
+
+    .palette-card.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      flex: none;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.45);
+    }
+
+    /* Utility footer actions */
+    .action-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    .action-btn {
+      appearance: none;
+      min-block-size: max(30px, var(--target-size));
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 244, 224, 0.11);
+      background: var(--surface-chip);
+      color: var(--text-secondary);
+      font: 500 0.71rem/1 var(--font-sans);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background-color 0.16s, border-color 0.16s, color 0.16s;
+    }
+
+    .action-btn:hover {
+      background: var(--surface-chip-hover);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .action-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--text-primary);
+    }
+
+    .action-btn svg {
+      width: 13px;
+      height: 13px;
+      flex: none;
+    }
+
+    .spec-line {
+      font-family: var(--font-mono);
+      font-size: 0.61rem;
+      color: var(--text-muted);
+      letter-spacing: 0.03em;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Bottom-left gesture hint */
+    .gesture-hint {
+      position: fixed;
+      left: max(22px, env(safe-area-inset-left, 0px));
+      bottom: max(16px, env(safe-area-inset-bottom, 0px));
+      z-index: 4;
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border-radius: var(--radius-pill);
+      background: rgba(8, 11, 17, 0.44);
+      border: 1px solid rgba(255, 244, 224, 0.085);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      font-size: 0.68rem;
+      color: var(--text-secondary);
+      letter-spacing: 0.02em;
+    }
+
+    .hint-key {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      color: var(--text-primary);
+    }
+
+    /* Error Fallback Card */
+    .error-banner {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at center, #181c28 0%, #07090e 75%);
+    }
+
+    .error-banner[hidden] {
+      display: none;
+    }
+
+    .error-card {
+      max-width: 460px;
+      padding: 24px;
+      border-radius: var(--radius-lg);
+      background: rgba(16, 20, 30, 0.92);
+      border: 1px solid rgba(232, 122, 106, 0.4);
+      box-shadow: var(--shadow-panel);
+    }
+
+    .error-card h2 {
+      margin: 0 0 8px;
+      font-size: 1.08rem;
+      color: var(--danger);
+    }
+
+    .error-card p {
+      margin: 0 0 10px;
+      font-size: 0.84rem;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+
+    .error-card pre {
+      margin: 0;
+      padding: 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(0, 0, 0, 0.4);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: #f4c7be;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    /* Screen-reader live region */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Compact Mobile Bar (shown on narrow screens when drawer collapsed) */
+    .mobile-quick-bar {
+      display: none;
+    }
+
+    /* Responsive adjustments for mobile/narrow viewports */
+    @media (max-width: 720px) {
+      .brand-header {
+        top: max(14px, env(safe-area-inset-top, 0px));
+        left: max(14px, env(safe-area-inset-left, 0px));
+        max-inline-size: 58vw;
+      }
+
+      .brand-subtitle {
+        display: none;
+      }
+
+      .telemetry-pill {
+        display: none;
+      }
+
+      .top-bar-right {
+        top: max(14px, env(safe-area-inset-top, 0px));
+        right: max(14px, env(safe-area-inset-right, 0px));
+      }
+
+      .control-panel {
+        top: auto;
+        left: max(12px, env(safe-area-inset-left, 0px));
+        right: max(12px, env(safe-area-inset-right, 0px));
+        bottom: max(12px, env(safe-area-inset-bottom, 0px));
+        width: auto;
+        max-height: min(62dvh, 460px);
+        transform-origin: bottom center;
+        gap: 11px;
+        padding: 14px;
+      }
+
+      .control-panel.is-collapsed {
+        transform: translate3d(0, 18px, 0) scale(0.98);
+      }
+
+      .gesture-hint {
+        display: none;
+      }
+
+      .mobile-quick-bar {
+        position: fixed;
+        left: max(12px, env(safe-area-inset-left, 0px));
+        right: max(12px, env(safe-area-inset-right, 0px));
+        bottom: max(12px, env(safe-area-inset-bottom, 0px));
+        z-index: 6;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 12px;
+        border-radius: var(--radius-lg);
+        background: var(--surface-glass-strong);
+        border: 1px solid var(--border-subtle);
+        backdrop-filter: blur(18px) saturate(140%);
+        -webkit-backdrop-filter: blur(18px) saturate(140%);
+        box-shadow: var(--shadow-panel);
+        @media (prefers-reduced-motion: no-preference) {
+          transition: opacity 0.22s var(--ease-out), transform 0.22s var(--ease-out), visibility 0.22s;
+        }
+      }
+
+      .mobile-quick-bar.is-hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transform: translate3d(0, 16px, 0);
+      }
+
+      .mq-label {
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: var(--accent);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        min-width: 48px;
+      }
+
+      .mq-slider-wrap {
+        flex: 1;
+        min-inline-size: 0;
+        display: flex;
+        align-items: center;
+      }
+
+      .mq-morph-btn {
+        appearance: none;
+        flex: none;
+        min-block-size: max(36px, var(--target-size));
+        min-inline-size: max(36px, var(--target-size));
+        padding: 0 11px;
+        border-radius: var(--radius-pill);
+        border: 1px solid rgba(229, 184, 105, 0.36);
+        background: var(--accent-soft);
+        color: var(--text-primary);
+        font: 600 0.72rem/1 var(--font-sans);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .mq-morph-btn.is-playing {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-ink);
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gl-canvas" role="img" aria-label="实时 WebGL 光线步进渲染的 3D 曼德尔球分形雕塑，可拖拽旋转与滚轮缩放。"></canvas>
+  <div class="vignette-overlay" aria-hidden="true"></div>
+
+  <header class="brand-header">
+    <div class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span>MANDELBULB · RAYMARCHING</span></div>
+    <h1 class="brand-title">3D 曼德尔球分形雕塑</h1>
+    <p class="brand-subtitle">球坐标幂次距离场 · 法线估算 · 环境光遮蔽 · 轨道陷阱着色</p>
+  </header>
+
+  <div class="top-bar-right">
+    <div class="telemetry-pill" aria-hidden="true">
+      <span>N <strong id="hud-power">8.00</strong></span>
+      <span class="telemetry-sep"></span>
+      <span id="hud-zoom">D 3.45</span>
+      <span class="telemetry-sep"></span>
+      <span id="hud-perf">-- ms</span>
+    </div>
+    <button type="button" id="btn-panel-toggle" class="btn-panel-toggle" aria-expanded="true" aria-controls="control-panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="4" y1="6" x2="20" y2="6"></line>
+        <line x1="4" y1="12" x2="14" y2="12"></line>
+        <line x1="4" y1="18" x2="18" y2="18"></line>
+        <circle cx="17.5" cy="12" r="2.2"></circle>
+      </svg>
+      <span id="panel-toggle-text">收起面板</span>
+    </button>
+  </div>
+
+  <aside id="control-panel" class="control-panel" aria-label="曼德尔球雕塑控制面板">
+    <section class="section">
+      <div class="section-head">
+        <label class="section-label" for="power-slider">分形幂次 Power</label>
+        <output id="power-value" class="power-readout" for="power-slider">8.00</output>
+      </div>
+      <input
+        type="range"
+        id="power-slider"
+        class="studio-slider"
+        min="2.0"
+        max="12.0"
+        step="0.05"
+        value="8.0"
+        aria-label="分形幂次 Power"
+        aria-valuetext="8.00 经典八次曼德尔球"
+      >
+      <div class="power-scale-labels" aria-hidden="true">
+        <span>2.0</span>
+        <span>5.0</span>
+        <span>8.0</span>
+        <span>12.0</span>
+      </div>
+      <div class="chip-row" role="group" aria-label="常用幂次预设">
+        <button type="button" class="chip-btn" data-power="2">N=2</button>
+        <button type="button" class="chip-btn" data-power="5">N=5</button>
+        <button type="button" class="chip-btn is-active" data-power="8">N=8</button>
+        <button type="button" class="chip-btn" data-power="12">N=12</button>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <span class="section-label">呼吸变形动画</span>
+        <span id="morph-status" class="sub-label">已暂停</span>
+      </div>
+      <button type="button" id="btn-morph" class="btn-morph">
+        <svg id="morph-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M8 5.5v13l11-6.5z"></path>
+        </svg>
+        <svg id="morph-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+          <rect x="6.5" y="5" width="4" height="14" rx="1"></rect>
+          <rect x="13.5" y="5" width="4" height="14" rx="1"></rect>
+        </svg>
+        <span id="morph-btn-label">开启自动呼吸变形</span>
+      </button>
+      <div class="sub-row">
+        <span class="sub-label">变形节奏</span>
+        <div class="seg-group" role="group" aria-label="变形节奏">
+          <button type="button" class="seg-btn" data-speed="0.32">舒缓</button>
+          <button type="button" class="seg-btn is-active" data-speed="0.58">标准</button>
+          <button type="button" class="seg-btn" data-speed="0.98">迅疾</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <span class="section-label">材质色谱</span>
+      </div>
+      <div class="palette-grid" role="group" aria-label="选择材质色谱">
+        <button type="button" class="palette-card is-active" data-palette="0">
+          <span class="swatch" style="background: linear-gradient(135deg, #f3e4c7 0%, #c89b5a 46%, #1f5c63 100%);" aria-hidden="true"></span>
+          <span>异星圣殿</span>
+        </button>
+        <button type="button" class="palette-card" data-palette="1">
+          <span class="swatch" style="background: linear-gradient(135deg, #f5e6d8 0%, #e16d58 46%, #166a78 100%);" aria-hidden="true"></span>
+          <span>深海珊瑚</span>
+        </button>
+        <button type="button" class="palette-card" data-palette="2">
+          <span class="swatch" style="background: linear-gradient(135deg, #ffd27a 0%, #c96228 45%, #1d1b20 100%);" aria-hidden="true"></span>
+          <span>黑曜熔金</span>
+        </button>
+        <button type="button" class="palette-card" data-palette="3">
+          <span class="swatch" style="background: linear-gradient(135deg, #d7e6ff 0%, #8e6ce8 48%, #202a5c 100%);" aria-hidden="true"></span>
+          <span>星云琉璃</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <span class="section-label">雕塑视角</span>
+      </div>
+      <div class="chip-row chip-row-3" role="group" aria-label="视角预设">
+        <button type="button" class="chip-btn is-active" data-view="hero">全貌</button>
+        <button type="button" class="chip-btn" data-view="canyon">峡谷</button>
+        <button type="button" class="chip-btn" data-view="crown">极冠</button>
+      </div>
+      <div class="sub-row">
+        <span class="sub-label">渲染精度</span>
+        <div class="seg-group" role="group" aria-label="渲染精度">
+          <button type="button" class="seg-btn" data-quality="0">流畅</button>
+          <button type="button" class="seg-btn is-active" data-quality="1">高清</button>
+          <button type="button" class="seg-btn" data-quality="2">极致</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="action-row">
+        <button type="button" id="btn-orbit" class="action-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+          <span id="orbit-btn-label">开启环绕</span>
+        </button>
+        <button type="button" id="btn-shadows" class="action-btn is-active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <span id="shadows-btn-label">柔和阴影</span>
+        </button>
+      </div>
+      <div class="action-row">
+        <button type="button" id="btn-reset" class="action-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <path d="M3 3v5h5"></path>
+          </svg>
+          <span>复位视角</span>
+        </button>
+        <button type="button" id="btn-snapshot" class="action-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>导出图像</span>
+        </button>
+      </div>
+      <div class="spec-line" aria-hidden="true">
+        <span>ACES · AO · ORBIT TRAP</span>
+        <span id="hud-res">0×0</span>
+      </div>
+    </section>
+  </aside>
+
+  <div id="mobile-quick-bar" class="mobile-quick-bar" aria-label="快捷参数栏">
+    <span id="mq-power" class="mq-label">N 8.00</span>
+    <div class="mq-slider-wrap">
+      <input
+        type="range"
+        id="mq-power-slider"
+        class="studio-slider"
+        min="2.0"
+        max="12.0"
+        step="0.05"
+        value="8.0"
+        aria-label="快捷分形幂次"
+      >
+    </div>
+    <button type="button" id="mq-btn-morph" class="mq-morph-btn">呼吸</button>
+  </div>
+
+  <div class="gesture-hint" aria-hidden="true">
+    <span>拖拽 360° 环绕</span>
+    <span>·</span>
+    <span>滚轮深入峡谷</span>
+    <span>·</span>
+    <span><span class="hint-key">Space</span> 呼吸</span>
+    <span><span class="hint-key">R</span> 复位</span>
+    <span><span class="hint-key">1–4</span> 色谱</span>
+  </div>
+
+  <div id="sr-status" class="sr-only" role="status" aria-live="polite"></div>
+
+  <section id="error-banner" class="error-banner" hidden role="alert">
+    <div class="error-card">
+      <h2>WebGL 光线步进初始化失败</h2>
+      <p>当前浏览器环境未能启用原生 WebGL1 或编译分形着色器，请确认已开启硬件加速或使用支持 WebGL 的现代浏览器。</p>
+      <pre id="error-detail"></pre>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const PALETTES = [
+        { name: '异星圣殿', accent: '#e5b869', accentSoft: 'rgba(229, 184, 105, 0.18)', ink: '#161108' },
+        { name: '深海珊瑚', accent: '#ee8873', accentSoft: 'rgba(238, 136, 115, 0.18)', ink: '#1d0d0a' },
+        { name: '黑曜熔金', accent: '#f5a94c', accentSoft: 'rgba(245, 169, 76, 0.19)', ink: '#1a0e03' },
+        { name: '星云琉璃', accent: '#9fb8ff', accentSoft: 'rgba(159, 184, 255, 0.19)', ink: '#091024' }
+      ];
+
+      const VIEWPOINTS = {
+        hero: {
+          yaw: 0.54,
+          pitch: 0.36,
+          dist: 3.82,
+          target: [0.0, 0.0, 0.0],
+          label: '全貌'
+        },
+        canyon: {
+          yaw: 0.44,
+          pitch: 0.22,
+          dist: 1.92,
+          target: [0.22, 0.12, -0.02],
+          label: '峡谷'
+        },
+        crown: {
+          yaw: 0.16,
+          pitch: 1.24,
+          dist: 3.18,
+          target: [0.0, 0.04, 0.0],
+          label: '极冠'
+        }
+      };
+
+      const QUALITY_PRESETS = [
+        { name: '流畅', scale: 0.70, maxSteps: 68, maxIter: 7, shadowSteps: 8 },
+        { name: '高清', scale: 1.0, maxSteps: 84, maxIter: 9, shadowSteps: 14 },
+        { name: '极致', scale: 1.25, maxSteps: 108, maxIter: 11, shadowSteps: 20 }
+      ];
+
+      const canvas = document.getElementById('gl-canvas');
+      const errorBanner = document.getElementById('error-banner');
+      const errorDetail = document.getElementById('error-detail');
+      const srStatus = document.getElementById('sr-status');
+
+      const powerSlider = document.getElementById('power-slider');
+      const mqPowerSlider = document.getElementById('mq-power-slider');
+      const powerValue = document.getElementById('power-value');
+      const mqPowerLabel = document.getElementById('mq-power');
+      const hudPower = document.getElementById('hud-power');
+      const hudZoom = document.getElementById('hud-zoom');
+      const hudPerf = document.getElementById('hud-perf');
+      const hudRes = document.getElementById('hud-res');
+
+      const btnPanelToggle = document.getElementById('btn-panel-toggle');
+      const panelToggleText = document.getElementById('panel-toggle-text');
+      const controlPanel = document.getElementById('control-panel');
+      const mobileQuickBar = document.getElementById('mobile-quick-bar');
+
+      const btnMorph = document.getElementById('btn-morph');
+      const mqBtnMorph = document.getElementById('mq-btn-morph');
+      const morphBtnLabel = document.getElementById('morph-btn-label');
+      const morphStatus = document.getElementById('morph-status');
+      const morphIconPlay = document.getElementById('morph-icon-play');
+      const morphIconPause = document.getElementById('morph-icon-pause');
+
+      const btnOrbit = document.getElementById('btn-orbit');
+      const orbitBtnLabel = document.getElementById('orbit-btn-label');
+      const btnShadows = document.getElementById('btn-shadows');
+      const shadowsBtnLabel = document.getElementById('shadows-btn-label');
+      const btnReset = document.getElementById('btn-reset');
+      const btnSnapshot = document.getElementById('btn-snapshot');
+
+      const powerChips = Array.from(document.querySelectorAll('[data-power]'));
+      const speedBtns = Array.from(document.querySelectorAll('[data-speed]'));
+      const paletteCards = Array.from(document.querySelectorAll('[data-palette]'));
+      const viewBtns = Array.from(document.querySelectorAll('[data-view]'));
+      const qualityBtns = Array.from(document.querySelectorAll('[data-quality]'));
+
+      function showFatalError(msg) {
+        errorDetail.textContent = msg;
+        errorBanner.hidden = false;
+      }
+
+      function announce(msg) {
+        srStatus.textContent = '';
+        requestAnimationFrame(function () {
+          srStatus.textContent = msg;
+        });
+      }
+
+      function syncSliderStyle(el) {
+        el.style.setProperty('--attr-min', el.min || '0');
+        el.style.setProperty('--attr-max', el.max || '100');
+        el.style.setProperty('--control-value', el.value);
+      }
+
+      function describePower(p) {
+        if (Math.abs(p - 8.0) < 0.12) return '经典八次曼德尔球';
+        if (p < 3.0) return '双瓣雏形球体';
+        if (p < 5.5) return '低次厚重圣殿柱';
+        if (p < 9.5) return '繁复珊瑚裂隙';
+        return '高次星芒晶体';
+      }
+
+      // Initialize WebGL1
+      const gl = canvas.getContext('webgl', {
+        antialias: false,
+        alpha: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: false
+      }) || canvas.getContext('experimental-webgl', {
+        antialias: false,
+        alpha: false,
+        preserveDrawingBuffer: false
+      });
+
+      if (!gl) {
+        showFatalError('gl = canvas.getContext("webgl") returned null.');
+        return;
+      }
+
+      const fragPrecision = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+      const useHighp = fragPrecision && fragPrecision.precision > 0;
+      const precisionDecl = useHighp ? 'precision highp float;' : 'precision mediump float;';
+
+      const VERTEX_SHADER_SRC = `
+        attribute vec2 aPos;
+        void main() {
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+
+      const FRAGMENT_SHADER_SRC = `
+        ${precisionDecl}
+
+        uniform vec2 uResolution;
+        uniform float uPower;
+        uniform float uPhase;
+        uniform float uTime;
+        uniform vec3 uCamPos;
+        uniform vec3 uCamTarget;
+        uniform float uPanelShift;
+        uniform float uPalette;
+        uniform int uMaxSteps;
+        uniform int uMaxIter;
+        uniform int uShadowSteps;
+        uniform float uShadowsEnabled;
+
+        const float PI = 3.14159265;
+        const float BAILOUT = 2.65;
+        const float BOUND_R = 2.42;
+        const int HARD_MAX_STEPS = 112;
+        const int HARD_MAX_ITER = 12;
+        const int HARD_MAX_SHADOW = 22;
+
+        // Rotate world point so the Mandelbulb polar symmetry axis aligns with +Y (det = +1)
+        vec3 toFractalSpace(vec3 p) {
+          return vec3(p.x, p.z, -p.y);
+        }
+
+        // Fast scalar Mandelbulb DE for normals, AO, and soft shadows
+        float mapDE(vec3 pos) {
+          vec3 p = toFractalSpace(pos);
+          vec3 z = p;
+          float dr = 1.0;
+          float r = 0.0;
+          float pwr = max(uPower, 2.0);
+          float pm1 = pwr - 1.0;
+
+          for (int i = 0; i < HARD_MAX_ITER; i++) {
+            if (i >= uMaxIter) break;
+            r = length(z);
+            if (r > BAILOUT) break;
+
+            float safeR = max(r, 0.00001);
+            float theta = acos(clamp(z.z / safeR, -1.0, 1.0));
+            float phi = (abs(z.x) + abs(z.y) > 0.00001) ? atan(z.y, z.x) : 0.0;
+
+            float rPowM1 = pow(safeR, pm1);
+            dr = rPowM1 * pwr * dr + 1.0;
+
+            float zr = rPowM1 * safeR;
+            theta = theta * pwr;
+            phi = phi * pwr + uPhase;
+
+            float sinT = sin(theta);
+            z = zr * vec3(sinT * cos(phi), sinT * sin(phi), cos(theta));
+            z += p;
+          }
+
+          float safeLog = max(log(max(r, 0.00001)), 0.0);
+          return 0.5 * safeLog * r / max(dr, 0.00001);
+        }
+
+        // Full Mandelbulb DE with multi-channel orbit traps for material & sanctuary coloring
+        vec4 mapTrap(vec3 pos, out float outIter, out float outShell, out float outAxis, out float outMinR2) {
+          vec3 p = toFractalSpace(pos);
+          vec3 z = p;
+          float dr = 1.0;
+          float r = 0.0;
+          float pwr = max(uPower, 2.0);
+          float pm1 = pwr - 1.0;
+
+          vec4 trap = vec4(1000.0);
+          float shellT = 1000.0;
+          float axisT = 1000.0;
+          float minR2 = 1000.0;
+          float iterHit = 0.0;
+
+          for (int i = 0; i < HARD_MAX_ITER; i++) {
+            if (i >= uMaxIter) break;
+            r = length(z);
+            if (r > BAILOUT) break;
+
+            float safeR = max(r, 0.00001);
+            float theta = acos(clamp(z.z / safeR, -1.0, 1.0));
+            float phi = (abs(z.x) + abs(z.y) > 0.00001) ? atan(z.y, z.x) : 0.0;
+
+            float rPowM1 = pow(safeR, pm1);
+            dr = rPowM1 * pwr * dr + 1.0;
+
+            float zr = rPowM1 * safeR;
+            theta = theta * pwr;
+            phi = phi * pwr + uPhase;
+
+            float sinT = sin(theta);
+            z = zr * vec3(sinT * cos(phi), sinT * sin(phi), cos(theta));
+            z += p;
+
+            float rz2 = dot(z, z);
+            float rz = sqrt(max(rz2, 0.0));
+            trap.x = min(trap.x, rz);
+            trap.y = min(trap.y, abs(z.x));
+            trap.z = min(trap.z, abs(z.y));
+            trap.w = min(trap.w, abs(z.z));
+            shellT = min(shellT, abs(rz - 0.86));
+            axisT = min(axisT, min(length(z.xy), min(length(z.yz), length(z.xz))));
+            minR2 = min(minR2, rz2);
+            iterHit = float(i + 1);
+          }
+
+          float safeLog = max(log(max(r, 0.00001)), 0.0);
+          float dist = 0.5 * safeLog * r / max(dr, 0.00001);
+
+          outIter = iterHit / max(float(uMaxIter), 1.0);
+          outShell = shellT;
+          outAxis = axisT;
+          outMinR2 = minR2;
+          return vec4(dist, trap.x, trap.y, trap.w);
+        }
+
+        // Fast bounding-sphere intersection for instant sky skip
+        vec2 intersectSphere(vec3 ro, vec3 rd, float radius) {
+          float b = dot(ro, rd);
+          float c = dot(ro, ro) - radius * radius;
+          float h = b * b - c;
+          if (h < 0.0) return vec2(-1.0, -1.0);
+          float s = sqrt(max(h, 0.0));
+          return vec2(-b - s, -b + s);
+        }
+
+        // Tetrahedron normal gradient (4 DE taps, clean & fast on SwiftShader)
+        vec3 calcNormal(vec3 p, float eps) {
+          vec2 e = vec2(1.0, -1.0) * eps;
+          vec3 n =
+            e.xyy * mapDE(p + e.xyy) +
+            e.yyx * mapDE(p + e.yyx) +
+            e.yxy * mapDE(p + e.yxy) +
+            e.xxx * mapDE(p + e.xxx);
+          return n / max(length(n), 0.00001);
+        }
+
+        // Multi-scale Ambient Occlusion along surface normal (4 taps, sculpted cavity contrast)
+        float calcAO(vec3 pos, vec3 nor) {
+          float occ = 0.0;
+          float weight = 1.0;
+          for (int i = 0; i < 4; i++) {
+            float fi = float(i);
+            float h = 0.022 + 0.052 * fi + 0.028 * fi * fi;
+            float d = mapDE(pos + nor * h);
+            occ += (h - d) * weight;
+            weight *= 0.60;
+          }
+          float ao = clamp(1.0 - 2.95 * occ, 0.0, 1.0);
+          return ao * ao * (0.45 + 0.55 * ao);
+        }
+
+        // Penumbra soft shadows toward key light
+        float calcSoftShadow(vec3 ro, vec3 rd, float mint, float maxt, float k) {
+          if (uShadowsEnabled < 0.5) return 1.0;
+          float res = 1.0;
+          float t = mint;
+          float ph = 100000.0;
+          for (int i = 0; i < HARD_MAX_SHADOW; i++) {
+            if (i >= uShadowSteps) break;
+            float h = mapDE(ro + rd * t);
+            if (h < 0.0007) return 0.0;
+            float y = (i == 0) ? 0.0 : h * h / max(2.0 * ph, 0.00001);
+            float d = sqrt(max(h * h - y * y, 0.0));
+            res = min(res, k * d / max(t - y, 0.0001));
+            ph = h;
+            t += clamp(h * 0.85, 0.014, 0.16);
+            if (res < 0.02 || t > maxt) break;
+          }
+          return clamp(res, 0.0, 1.0);
+        }
+
+        // Inigo Quilez cosine palette helper
+        vec3 cosPalette(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
+          return a + b * cos(6.2831853 * (c * t + d));
+        }
+
+        // Deterministic screen-space hash for anti-banding dither & subtle star dust
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        // Subtle atmospheric backdrop per palette
+        vec3 getBackdrop(vec3 rd, vec2 uvNorm, float palIdx) {
+          float rad = length(uvNorm * vec2(0.75, 1.0));
+          float vGrad = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+
+          vec3 zenith;
+          vec3 horizon;
+          vec3 haloCol;
+
+          if (palIdx < 0.5) {
+            // 异星圣殿 (Alien Sanctuary: deep obsidian slate + faint warm relic mist)
+            zenith = vec3(0.006, 0.009, 0.017);
+            horizon = vec3(0.024, 0.028, 0.040);
+            haloCol = vec3(0.24, 0.17, 0.09);
+          } else if (palIdx < 1.5) {
+            // 深海珊瑚 (Abyssal Coral: deep midnight oceanic trench)
+            zenith = vec3(0.004, 0.014, 0.026);
+            horizon = vec3(0.012, 0.056, 0.072);
+            haloCol = vec3(0.10, 0.28, 0.32);
+          } else if (palIdx < 2.5) {
+            // 黑曜熔金 (Obsidian Magma: volcanic soot + ember glow)
+            zenith = vec3(0.006, 0.005, 0.007);
+            horizon = vec3(0.036, 0.016, 0.010);
+            haloCol = vec3(0.38, 0.12, 0.03);
+          } else {
+            // 星云琉璃 (Nebula Glass: deep cosmos indigo + violet haze)
+            zenith = vec3(0.006, 0.007, 0.022);
+            horizon = vec3(0.028, 0.022, 0.072);
+            haloCol = vec3(0.18, 0.14, 0.38);
+          }
+
+          vec3 bg = mix(horizon, zenith, pow(max(vGrad, 0.0001), 0.78));
+          float centerGlow = exp(-rad * rad * 2.2);
+          bg += haloCol * centerGlow * 0.24;
+
+          // Whisper-quiet pinpoint cosmic dust (isotropic direction-space hash, zero polar stretching)
+          vec3 sDir = rd * 135.0;
+          vec3 sCell = floor(sDir);
+          vec3 sFrac = fract(sDir) - 0.5;
+          float sHash = hash21(sCell.xy + sCell.z * vec2(17.13, 31.77));
+          if (sHash > 0.986) {
+            float dStar = length(sFrac);
+            float twinkle = 0.78 + 0.22 * sin(uTime * 1.15 + sHash * 90.0);
+            float spark = smoothstep(0.28, 0.0, dStar) * (sHash - 0.986) * 62.0;
+            bg += mix(vec3(0.86, 0.91, 1.0), haloCol * 2.2 + 0.45, 0.30) * spark * 0.46 * twinkle;
+          }
+
+          return bg;
+        }
+
+        // ACES Filmic Tone Mapping (Narkowicz 2015)
+        vec3 acesToneMap(vec3 x) {
+          const float a = 2.51;
+          const float b = 0.03;
+          const float c = 2.43;
+          const float d = 0.59;
+          const float e = 0.14;
+          return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+        }
+
+        void main() {
+          float minDim = min(uResolution.x, uResolution.y);
+          vec2 uvRaw = (2.0 * gl_FragCoord.xy - uResolution) / max(minDim, 1.0);
+          // Smooth horizontal framing shift when right-side glass drawer is visible on desktop
+          vec2 uv = uvRaw + vec2(uPanelShift, 0.0);
+
+          // Camera basis
+          vec3 ro = uCamPos;
+          vec3 ta = uCamTarget;
+          vec3 ww = ta - ro;
+          ww = ww / max(length(ww), 0.00001);
+          vec3 worldUp = (abs(ww.y) > 0.98) ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 1.0, 0.0);
+          vec3 uu = cross(ww, worldUp);
+          uu = uu / max(length(uu), 0.00001);
+          vec3 vv = cross(uu, ww);
+
+          float focal = 2.15;
+          vec3 rd = uu * uv.x + vv * uv.y + ww * focal;
+          rd = rd / max(length(rd), 0.00001);
+
+          // Ambient background
+          vec3 bg = getBackdrop(rd, uvRaw + vec2(uPanelShift * 0.6, 0.0), uPalette);
+          vec3 col = bg;
+
+          // Bounding sphere skip
+          vec2 sph = intersectSphere(ro, rd, BOUND_R);
+          if (sph.y > 0.0) {
+            float tStart = max(sph.x, 0.0);
+            float tMax = min(sph.y, 12.0);
+            float t = tStart;
+            float hit = -1.0;
+            float stepCount = 0.0;
+            float minDistSeen = 10.0;
+            float stepFactor = (uPower > 8.5) ? 0.68 : 0.80;
+            float lastEps = 0.0009;
+
+            for (int i = 0; i < HARD_MAX_STEPS; i++) {
+              if (i >= uMaxSteps) break;
+              vec3 pos = ro + rd * t;
+              float d = mapDE(pos);
+              minDistSeen = min(minDistSeen, d);
+              float eps = clamp(0.00072 * t, 0.00022, 0.0038);
+              lastEps = eps;
+              if (d < eps) {
+                hit = t;
+                stepCount = float(i);
+                break;
+              }
+              t += max(d * stepFactor, eps * 0.48);
+              if (t > tMax) {
+                stepCount = float(i);
+                break;
+              }
+              stepCount = float(i);
+            }
+
+            float stepGlow = stepCount / max(float(uMaxSteps), 1.0);
+            float rimAura = exp(-max(minDistSeen, 0.0) * 20.0) * 0.55 + pow(max(stepGlow, 0.0001), 2.8) * 0.42;
+
+            vec3 auraTint;
+            if (uPalette < 0.5) {
+              auraTint = vec3(0.92, 0.68, 0.34);
+            } else if (uPalette < 1.5) {
+              auraTint = vec3(0.92, 0.44, 0.34);
+            } else if (uPalette < 2.5) {
+              auraTint = vec3(1.00, 0.42, 0.12);
+            } else {
+              auraTint = vec3(0.56, 0.46, 1.00);
+            }
+
+            if (hit > 0.0) {
+              vec3 pos = ro + rd * hit;
+              vec3 nor = calcNormal(pos, max(lastEps * 0.92, 0.00032));
+
+              float outIter = 0.0;
+              float outShell = 0.0;
+              float outAxis = 0.0;
+              float outMinR2 = 0.0;
+              vec4 trapData = mapTrap(pos, outIter, outShell, outAxis, outMinR2);
+
+              float rDist = length(pos);
+              float trapR = clamp(trapData.y * 0.96, 0.0, 1.0);
+              float trapAxes = clamp(min(trapData.z, trapData.w) * 1.65, 0.0, 1.0);
+              float shellMask = clamp(exp(-outShell * 10.5), 0.0, 1.0);
+              float veinMask = clamp(exp(-outAxis * 7.2), 0.0, 1.0);
+              float ao = calcAO(pos, nor);
+              float crevice = clamp(1.0 - ao, 0.0, 1.0);
+
+              // Radial stratified fossil/temple bands
+              float strata = 0.5 + 0.5 * sin(rDist * 28.0 + log(max(outMinR2, 0.0002)) * 2.5 + outIter * 5.2);
+              float tGrad = clamp(0.08 + 0.46 * trapR + 0.30 * trapAxes + 0.22 * outIter + 0.09 * strata, 0.0, 1.0);
+
+              // Palette-specific alien sanctuary / coral / obsidian / nebula surface material
+              vec3 albedo;
+              vec3 veinCol;
+              vec3 rimTint;
+              vec3 keyColor;
+              vec3 skyColor;
+              vec3 bounceColor;
+              float specPower = 42.0;
+              float specStrength = 0.65;
+
+              if (uPalette < 0.5) {
+                // 异星圣殿 (Alien Sanctuary: carved bone limestone + antique bronze + opal-teal veins)
+                vec3 ivory = vec3(0.88, 0.78, 0.58);
+                vec3 bronze = vec3(0.38, 0.25, 0.15);
+                vec3 tealVein = vec3(0.08, 0.46, 0.50);
+                vec3 goldTrim = vec3(0.98, 0.72, 0.28);
+                vec3 cBase = cosPalette(tGrad, vec3(0.48, 0.37, 0.25), vec3(0.36, 0.28, 0.20), vec3(0.82, 0.80, 0.86), vec3(0.02, 0.10, 0.22));
+                albedo = mix(bronze, ivory, smoothstep(0.16, 0.80, trapR * 0.56 + ao * 0.52));
+                albedo = mix(albedo, cBase, 0.34);
+                albedo = mix(albedo, tealVein, veinMask * 0.66 * (0.28 + 0.72 * crevice));
+                albedo = mix(albedo, goldTrim, shellMask * 0.54 * smoothstep(0.35, 0.92, rDist) * (0.35 + 0.65 * ao));
+                veinCol = vec3(0.16, 0.78, 0.80);
+                rimTint = vec3(0.98, 0.76, 0.40);
+                keyColor = vec3(1.30, 1.09, 0.82);
+                skyColor = vec3(0.24, 0.44, 0.68);
+                bounceColor = vec3(0.18, 0.11, 0.06);
+                specPower = 48.0;
+                specStrength = 0.74;
+              } else if (uPalette < 1.5) {
+                // 深海珊瑚 (Calcified bone ivory + vermilion coral + bioluminescent cyan pockets)
+                vec3 bone = vec3(0.94, 0.86, 0.74);
+                vec3 coral = vec3(0.88, 0.26, 0.16);
+                vec3 reefTeal = vec3(0.05, 0.46, 0.52);
+                vec3 rose = vec3(0.96, 0.50, 0.36);
+                albedo = mix(coral, bone, smoothstep(0.34, 0.90, ao * 0.72 + trapR * 0.34));
+                albedo = mix(albedo, rose, shellMask * 0.52 * (0.4 + 0.6 * ao));
+                albedo = mix(albedo, reefTeal, veinMask * 0.44 * crevice);
+                veinCol = vec3(0.14, 0.92, 0.90);
+                rimTint = vec3(0.96, 0.56, 0.42);
+                keyColor = vec3(1.26, 1.02, 0.88);
+                skyColor = vec3(0.18, 0.50, 0.68);
+                bounceColor = vec3(0.32, 0.10, 0.08);
+                specPower = 34.0;
+                specStrength = 0.56;
+              } else if (uPalette < 2.5) {
+                // 黑曜熔金 (Glossy dark volcanic basalt + antique copper + molten amber fissures)
+                vec3 basalt = vec3(0.045, 0.040, 0.050);
+                vec3 bronze = vec3(0.46, 0.22, 0.09);
+                vec3 molten = vec3(1.00, 0.46, 0.06);
+                albedo = mix(basalt, bronze, smoothstep(0.32, 0.88, shellMask * 0.65 + strata * 0.35) * (0.28 + 0.72 * ao));
+                albedo = mix(albedo, vec3(0.95, 0.70, 0.28), shellMask * 0.42 * ao * smoothstep(0.45, 0.95, rDist));
+                albedo = mix(albedo, molten * 0.90, veinMask * crevice * 0.82);
+                veinCol = vec3(1.00, 0.44, 0.06);
+                rimTint = vec3(1.00, 0.58, 0.16);
+                keyColor = vec3(1.38, 0.96, 0.62);
+                skyColor = vec3(0.16, 0.15, 0.26);
+                bounceColor = vec3(0.46, 0.12, 0.02);
+                specPower = 64.0;
+                specStrength = 1.15;
+              } else {
+                // 星云琉璃 (Pearlescent glacier + amethyst + aurora magenta)
+                vec3 pearl = vec3(0.86, 0.90, 1.00);
+                vec3 amethyst = vec3(0.36, 0.18, 0.66);
+                vec3 glacier = vec3(0.14, 0.58, 0.90);
+                vec3 cBase = cosPalette(tGrad, vec3(0.42, 0.38, 0.66), vec3(0.40, 0.32, 0.32), vec3(0.86, 0.80, 0.76), vec3(0.12, 0.22, 0.44));
+                albedo = mix(amethyst, pearl, smoothstep(0.28, 0.86, ao * 0.58 + trapR * 0.50));
+                albedo = mix(albedo, glacier, veinMask * 0.60);
+                albedo = mix(albedo, cBase, 0.42);
+                veinCol = vec3(0.44, 0.84, 1.00);
+                rimTint = vec3(0.76, 0.60, 1.00);
+                keyColor = vec3(1.18, 1.08, 1.24);
+                skyColor = vec3(0.24, 0.38, 0.82);
+                bounceColor = vec3(0.22, 0.09, 0.34);
+                specPower = 54.0;
+                specStrength = 0.86;
+              }
+
+              // Deep carved relief contrast between exposed crests and recessed cavities
+              albedo *= mix(0.20, 1.04, ao);
+
+              // Three-point camera-linked museum lighting so shadows always sculpt form cleanly from any orbit angle
+              vec3 lightDir = uu * 0.58 + vv * 0.64 - ww * 0.50;
+              lightDir = lightDir / max(length(lightDir), 0.00001);
+              vec3 fillDir = -uu * 0.70 + vv * 0.16 - ww * 0.36;
+              fillDir = fillDir / max(length(fillDir), 0.00001);
+              vec3 rimDir = -uu * 0.26 + vv * 0.58 + ww * 0.76;
+              rimDir = rimDir / max(length(rimDir), 0.00001);
+
+              vec3 viewDir = -rd;
+              float nDotL = max(dot(nor, lightDir), 0.0);
+              float nDotFill = max(dot(nor, fillDir), 0.0);
+              float nDotRim = max(dot(nor, rimDir), 0.0);
+              float nDotV = max(dot(nor, viewDir), 0.0);
+              float fresnel = pow(max(1.0 - nDotV, 0.0001), 3.4);
+
+              float sha = 1.0;
+              if (nDotL > 0.01) {
+                sha = calcSoftShadow(pos + nor * max(lastEps * 3.0, 0.0026), lightDir, 0.014, 2.2, 8.5);
+              }
+              // Wrap light softly for coral/limestone translucency
+              float wrapDiff = clamp((dot(nor, lightDir) + 0.22) / 1.22, 0.0, 1.0);
+              float hemi = 0.5 + 0.5 * nor.y;
+
+              vec3 hVec = lightDir + viewDir;
+              hVec = hVec / max(length(hVec), 0.00001);
+              float specTight = pow(max(dot(nor, hVec), 0.0001), specPower);
+              float specBroad = pow(max(dot(nor, hVec), 0.0001), 12.0) * 0.18;
+              float specVis = mix(0.18, 1.0, ao) * (0.25 + 0.75 * sha);
+
+              vec3 lin = vec3(0.0);
+              // Key light + soft shadows
+              lin += albedo * keyColor * (nDotL * sha * 1.92 + wrapDiff * 0.11 * ao);
+              // Sky / ground hemisphere bounce (restrained to keep darks dramatic)
+              lin += albedo * mix(bounceColor, skyColor, hemi) * (0.22 + 0.78 * ao) * 0.48;
+              // Cool fill light sculpting the shadow hemisphere
+              lin += albedo * skyColor * nDotFill * 0.26 * (0.24 + 0.76 * ao);
+              // Specular ridge gleams (wet mineral / carved travertine / volcanic glass)
+              lin += keyColor * (specTight * specStrength + specBroad * specStrength * 0.40) * specVis;
+              // Back rim silhouette separation
+              lin += rimTint * (fresnel * (0.58 + 0.62 * nDotRim) * (0.20 + 0.80 * ao)) * 0.96;
+              // Subtle mineral bioluminescence localized tightly inside deep orbit-trap fissures
+              float innerGlow = crevice * (veinMask * veinMask) * (0.45 + 0.55 * shellMask);
+              if (uPalette > 1.5 && uPalette < 2.5) {
+                innerGlow *= 2.20;
+              } else if (uPalette > 0.5 && uPalette < 1.5) {
+                innerGlow *= 0.85;
+              } else {
+                innerGlow *= 0.68;
+              }
+              lin += veinCol * innerGlow * 0.48;
+
+              // Subtle atmospheric perspective inside deep canyons
+              float fogAmt = smoothstep(2.6, 8.8, hit);
+              col = mix(lin, bg + auraTint * 0.06, fogAmt * 0.42);
+
+              // Subtle warm edge corona bleed on outer silhouettes
+              col += auraTint * fresnel * stepGlow * 0.12;
+            } else {
+              // Missed fractal surface: draw delicate volumetric sanctuary corona around spires
+              col += auraTint * rimAura * 0.20;
+            }
+          }
+
+          // Subtle cinematic vignette
+          float vig = 1.0 - smoothstep(0.95, 2.35, length(uvRaw * vec2(0.82, 1.0)));
+          col *= mix(0.66, 1.02, vig);
+
+          // ACES Filmic tone mapping + gamma encoding + anti-banding dither
+          col = acesToneMap(col * 0.98);
+          col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+          float dither = (hash21(gl_FragCoord.xy) - 0.5) * 0.004;
+          col = clamp(col + dither, 0.0, 1.0);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+
+      function compileShader(type, source, label) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          const log = gl.getShaderInfoLog(shader) || 'Unknown shader compile error';
+          gl.deleteShader(shader);
+          throw new Error(label + ': ' + log);
+        }
+        return shader;
+      }
+
+      let program;
+      try {
+        const vs = compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC, 'Vertex Shader');
+        const fs = compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC, 'Fragment Shader');
+        program = gl.createProgram();
+        gl.attachShader(program, vs);
+        gl.attachShader(program, fs);
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+          throw new Error('Program link failed: ' + (gl.getProgramInfoLog(program) || 'unknown'));
+        }
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+      } catch (err) {
+        showFatalError(String(err.message || err));
+        return;
+      }
+
+      gl.useProgram(program);
+
+      // Fullscreen triangle (single draw call, zero diagonal seam)
+      const quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const aPosLoc = gl.getAttribLocation(program, 'aPos');
+      gl.enableVertexAttribArray(aPosLoc);
+      gl.vertexAttribPointer(aPosLoc, 2, gl.FLOAT, false, 0, 0);
+
+      const uniforms = {
+        resolution: gl.getUniformLocation(program, 'uResolution'),
+        power: gl.getUniformLocation(program, 'uPower'),
+        phase: gl.getUniformLocation(program, 'uPhase'),
+        time: gl.getUniformLocation(program, 'uTime'),
+        camPos: gl.getUniformLocation(program, 'uCamPos'),
+        camTarget: gl.getUniformLocation(program, 'uCamTarget'),
+        panelShift: gl.getUniformLocation(program, 'uPanelShift'),
+        palette: gl.getUniformLocation(program, 'uPalette'),
+        maxSteps: gl.getUniformLocation(program, 'uMaxSteps'),
+        maxIter: gl.getUniformLocation(program, 'uMaxIter'),
+        shadowSteps: gl.getUniformLocation(program, 'uShadowSteps'),
+        shadowsEnabled: gl.getUniformLocation(program, 'uShadowsEnabled')
+      };
+
+      const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const isNarrowViewport = () => window.innerWidth <= 720;
+
+      // Application state
+      const state = {
+        power: 8.0,
+        phase: 0.0,
+        palette: 0,
+        quality: 1,
+        shadows: true,
+        morphing: false,
+        morphSpeed: 0.58,
+        morphClock: Math.asin(Math.max(-1, Math.min(1, (8.0 - 7.0) / 4.4))),
+        autoOrbit: false,
+        panelOpen: !isNarrowViewport(),
+        activeView: 'hero',
+        // Camera spherical orbit
+        yaw: VIEWPOINTS.hero.yaw,
+        pitch: VIEWPOINTS.hero.pitch,
+        dist: VIEWPOINTS.hero.dist,
+        target: VIEWPOINTS.hero.target.slice(),
+        // Smooth camera destination for presets & inertia
+        goalYaw: VIEWPOINTS.hero.yaw,
+        goalPitch: VIEWPOINTS.hero.pitch,
+        goalDist: VIEWPOINTS.hero.dist,
+        goalTarget: VIEWPOINTS.hero.target.slice(),
+        velYaw: 0.0,
+        velPitch: 0.0,
+        panelShift: (!isNarrowViewport()) ? 0.34 : 0.0,
+        interacting: false,
+        lastInteractAt: 0,
+        dirty: true,
+        settledHQ: true,
+        elapsedTime: 0,
+        lastFrameTs: performance.now(),
+        lastDrawMs: 0,
+        settleTimer: 0
+      };
+
+      let width = 1;
+      let height = 1;
+      let renderW = 1;
+      let renderH = 1;
+
+      function applyAccentTheme(palIdx) {
+        const pal = PALETTES[palIdx] || PALETTES[0];
+        document.documentElement.style.setProperty('--accent', pal.accent);
+        document.documentElement.style.setProperty('--accent-soft', pal.accentSoft);
+        document.documentElement.style.setProperty('--accent-ink', pal.ink);
+      }
+
+      function computePanelShiftTarget() {
+        if (!state.panelOpen || isNarrowViewport()) return 0.0;
+        // Shift sculpture smoothly left to center in the uncovered canvas area (2.0 normalized UV)
+        const panelW = Math.min(286, window.innerWidth * 0.28);
+        return (panelW * 0.90) / Math.max(Math.min(window.innerWidth, window.innerHeight), 1);
+      }
+
+      function updateCanvasSize(interactiveScale) {
+        const rect = canvas.getBoundingClientRect();
+        width = Math.max(1, Math.round(rect.width || window.innerWidth));
+        height = Math.max(1, Math.round(rect.height || window.innerHeight));
+        const q = QUALITY_PRESETS[state.quality];
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        let scale = q.scale * Math.min(dpr, state.quality === 2 ? 1.35 : 1.0);
+        if (interactiveScale) {
+          scale = Math.min(scale, 0.72);
+        }
+        // Soft pixel budget cap so ultra-high-res screens stay responsive
+        const maxPixels = state.quality === 2 ? 1600000 : (state.quality === 1 ? 1050000 : 640000);
+        const estW = Math.max(160, Math.round(width * scale));
+        const estH = Math.max(120, Math.round(height * scale));
+        if (estW * estH > maxPixels) {
+          const clampRatio = Math.sqrt(maxPixels / (estW * estH));
+          scale *= clampRatio;
+        }
+        renderW = Math.max(160, Math.round(width * scale));
+        renderH = Math.max(120, Math.round(height * scale));
+        if (canvas.width !== renderW || canvas.height !== renderH) {
+          canvas.width = renderW;
+          canvas.height = renderH;
+        }
+        gl.viewport(0, 0, renderW, renderH);
+        hudRes.textContent = renderW + '×' + renderH;
+      }
+
+      function syncPowerUI() {
+        const formatted = state.power.toFixed(2);
+        powerValue.textContent = formatted;
+        mqPowerLabel.textContent = 'N ' + formatted;
+        hudPower.textContent = formatted;
+        powerSlider.value = String(state.power);
+        mqPowerSlider.value = String(state.power);
+        powerSlider.setAttribute('aria-valuetext', formatted + ' ' + describePower(state.power));
+        syncSliderStyle(powerSlider);
+        syncSliderStyle(mqPowerSlider);
+
+        powerChips.forEach(function (chip) {
+          const targetP = parseFloat(chip.dataset.power);
+          chip.classList.toggle('is-active', Math.abs(state.power - targetP) < 0.08);
+        });
+      }
+
+      function syncPanelUI() {
+        const open = state.panelOpen;
+        controlPanel.classList.toggle('is-collapsed', !open);
+        btnPanelToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        panelToggleText.textContent = open ? '收起面板' : '参数面板';
+        mobileQuickBar.classList.toggle('is-hidden', open);
+        state.dirty = true;
+      }
+
+      function syncMorphUI() {
+        const on = state.morphing;
+        btnMorph.classList.toggle('is-playing', on);
+        mqBtnMorph.classList.toggle('is-playing', on);
+        morphIconPlay.toggleAttribute('hidden', on);
+        morphIconPause.toggleAttribute('hidden', !on);
+        morphBtnLabel.textContent = on ? '暂停呼吸变形' : '开启自动呼吸变形';
+        mqBtnMorph.textContent = on ? '暂停' : '呼吸';
+        morphStatus.textContent = on ? '生长裂变中' : '已暂停';
+      }
+
+      function syncOrbitUI() {
+        btnOrbit.classList.toggle('is-active', state.autoOrbit);
+        orbitBtnLabel.textContent = state.autoOrbit ? '暂停环绕' : '开启环绕';
+      }
+
+      function syncShadowsUI() {
+        btnShadows.classList.toggle('is-active', state.shadows);
+        shadowsBtnLabel.textContent = state.shadows ? '柔和阴影' : '关闭阴影';
+      }
+
+      function syncPaletteUI() {
+        applyAccentTheme(state.palette);
+        paletteCards.forEach(function (card) {
+          card.classList.toggle('is-active', Number(card.dataset.palette) === state.palette);
+        });
+      }
+
+      function syncViewUI() {
+        viewBtns.forEach(function (btn) {
+          btn.classList.toggle('is-active', btn.dataset.view === state.activeView);
+        });
+      }
+
+      function syncQualityUI() {
+        qualityBtns.forEach(function (btn) {
+          btn.classList.toggle('is-active', Number(btn.dataset.quality) === state.quality);
+        });
+      }
+
+      function setPower(val, stopMorph) {
+        const clamped = Math.max(2.0, Math.min(12.0, Number(val)));
+        state.power = clamped;
+        if (stopMorph) {
+          state.phase = 0.0;
+          // Align morph clock so resuming breathing stays seamless
+          const norm = Math.max(-1.0, Math.min(1.0, (clamped - 7.0) / 4.4));
+          state.morphClock = Math.asin(norm);
+          if (state.morphing) {
+            state.morphing = false;
+            syncMorphUI();
+          }
+        }
+        syncPowerUI();
+        markInteractive();
+      }
+
+      function setViewpoint(name, instant) {
+        const vp = VIEWPOINTS[name];
+        if (!vp) return;
+        state.activeView = name;
+        state.velYaw = 0.0;
+        state.velPitch = 0.0;
+        state.goalYaw = vp.yaw;
+        state.goalPitch = vp.pitch;
+        state.goalDist = vp.dist;
+        state.goalTarget = vp.target.slice();
+        if (instant || prefersReducedMotion) {
+          state.yaw = vp.yaw;
+          state.pitch = vp.pitch;
+          state.dist = vp.dist;
+          state.target = vp.target.slice();
+        }
+        syncViewUI();
+        state.dirty = true;
+        state.settledHQ = false;
+        announce('已切换至' + vp.label + '视角');
+      }
+
+      function markInteractive() {
+        state.interacting = true;
+        state.settledHQ = false;
+        state.lastInteractAt = performance.now();
+        state.dirty = true;
+        clearTimeout(state.settleTimer);
+        state.settleTimer = setTimeout(function () {
+          state.interacting = false;
+          state.settledHQ = false;
+          state.dirty = true;
+        }, 180);
+      }
+
+      function computeCameraPos() {
+        const cosP = Math.cos(state.pitch);
+        const sinP = Math.sin(state.pitch);
+        const sinY = Math.sin(state.yaw);
+        const cosY = Math.cos(state.yaw);
+        return [
+          state.target[0] + state.dist * cosP * sinY,
+          state.target[1] + state.dist * sinP,
+          state.target[2] + state.dist * cosP * cosY
+        ];
+      }
+
+      function renderFrame(useInteractivePass) {
+        const t0 = performance.now();
+        updateCanvasSize(useInteractivePass);
+        const q = QUALITY_PRESETS[state.quality];
+        const maxSteps = useInteractivePass ? Math.min(q.maxSteps, 68) : q.maxSteps;
+        const maxIter = useInteractivePass ? Math.min(q.maxIter, 8) : q.maxIter;
+        const shadowSteps = useInteractivePass ? Math.min(q.shadowSteps, 8) : q.shadowSteps;
+        const camPos = computeCameraPos();
+
+        gl.uniform2f(uniforms.resolution, renderW, renderH);
+        gl.uniform1f(uniforms.power, state.power);
+        gl.uniform1f(uniforms.phase, state.phase);
+        gl.uniform1f(uniforms.time, state.elapsedTime);
+        gl.uniform3f(uniforms.camPos, camPos[0], camPos[1], camPos[2]);
+        gl.uniform3f(uniforms.camTarget, state.target[0], state.target[1], state.target[2]);
+        gl.uniform1f(uniforms.panelShift, state.panelShift);
+        gl.uniform1f(uniforms.palette, state.palette);
+        gl.uniform1i(uniforms.maxSteps, maxSteps);
+        gl.uniform1i(uniforms.maxIter, maxIter);
+        gl.uniform1i(uniforms.shadowSteps, shadowSteps);
+        gl.uniform1f(uniforms.shadowsEnabled, state.shadows ? 1.0 : 0.0);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const dt = performance.now() - t0;
+        state.lastDrawMs = dt;
+        hudZoom.textContent = 'D ' + state.dist.toFixed(2);
+        hudPerf.textContent = (dt < 10 ? dt.toFixed(1) : Math.round(dt)) + ' ms';
+      }
+
+      // Main animation loop (renders on demand when idle to save CPU/GPU)
+      function tick(now) {
+        const dt = Math.min(0.05, Math.max(0.001, (now - state.lastFrameTs) / 1000));
+        state.lastFrameTs = now;
+        let moving = false;
+
+        // Smooth panel framing shift
+        const targetShift = computePanelShiftTarget();
+        if (Math.abs(state.panelShift - targetShift) > 0.001) {
+          const k = prefersReducedMotion ? 1.0 : Math.min(1.0, dt * 10.0);
+          state.panelShift += (targetShift - state.panelShift) * k;
+          moving = true;
+        } else {
+          state.panelShift = targetShift;
+        }
+
+        // Breathing morph animation (Power smoothly grows & fissions)
+        if (state.morphing) {
+          state.morphClock += dt * state.morphSpeed;
+          // Sweep gracefully between ~2.6 and ~11.4 so growth & fission read unmistakably
+          const wave = Math.sin(state.morphClock);
+          const nextPower = 7.0 + 4.4 * wave;
+          state.power = Math.max(2.0, Math.min(12.0, nextPower));
+          state.phase = 0.16 * Math.sin(state.morphClock * 0.65);
+          state.elapsedTime += dt;
+          syncPowerUI();
+          moving = true;
+        } else if (Math.abs(state.phase) > 0.001) {
+          state.phase = 0.0;
+          moving = true;
+        }
+
+        // Gentle museum turntable orbit
+        if (state.autoOrbit && !activePointers.size) {
+          state.goalYaw += dt * 0.24;
+          state.elapsedTime += dt;
+          moving = true;
+        }
+
+        // Inertia coasting after mouse drag release
+        if (!activePointers.size && (Math.abs(state.velYaw) > 0.0004 || Math.abs(state.velPitch) > 0.0004)) {
+          state.goalYaw += state.velYaw;
+          state.goalPitch = Math.max(-1.46, Math.min(1.46, state.goalPitch + state.velPitch));
+          const damp = Math.pow(0.002, dt);
+          state.velYaw *= damp;
+          state.velPitch *= damp;
+          moving = true;
+        }
+
+        // Smooth camera interpolation toward goal
+        const camLerp = prefersReducedMotion ? 1.0 : Math.min(1.0, dt * 14.0);
+        const dYaw = state.goalYaw - state.yaw;
+        const dPitch = state.goalPitch - state.pitch;
+        const dDist = state.goalDist - state.dist;
+        const dTx = state.goalTarget[0] - state.target[0];
+        const dTy = state.goalTarget[1] - state.target[1];
+        const dTz = state.goalTarget[2] - state.target[2];
+
+        if (
+          Math.abs(dYaw) > 0.003 ||
+          Math.abs(dPitch) > 0.003 ||
+          Math.abs(dDist) > 0.004 ||
+          Math.abs(dTx) > 0.003 ||
+          Math.abs(dTy) > 0.003 ||
+          Math.abs(dTz) > 0.003
+        ) {
+          state.yaw += dYaw * camLerp;
+          state.pitch += dPitch * camLerp;
+          state.dist += dDist * camLerp;
+          state.target[0] += dTx * camLerp;
+          state.target[1] += dTy * camLerp;
+          state.target[2] += dTz * camLerp;
+          moving = true;
+        } else {
+          state.yaw = state.goalYaw;
+          state.pitch = state.goalPitch;
+          state.dist = state.goalDist;
+          state.target[0] = state.goalTarget[0];
+          state.target[1] = state.goalTarget[1];
+          state.target[2] = state.goalTarget[2];
+        }
+
+        const shouldRender = state.dirty || moving || !state.settledHQ;
+        if (shouldRender) {
+          const isSoftwareSlow = state.lastDrawMs > 45;
+          const interactivePass = state.interacting || activePointers.size > 0 || (moving && (!state.morphing || isSoftwareSlow));
+          renderFrame(interactivePass);
+          state.dirty = false;
+          if (!moving && !interactivePass) {
+            state.settledHQ = true;
+          } else {
+            state.settledHQ = false;
+          }
+        }
+
+        requestAnimationFrame(tick);
+      }
+
+      // Pointer / touch 360° orbit & pinch zoom
+      const activePointers = new Map();
+      let prevPinchDist = null;
+      let lastDragX = 0;
+      let lastDragY = 0;
+
+      function cancelViewHighlight() {
+        if (state.activeView !== '') {
+          state.activeView = '';
+          syncViewUI();
+        }
+      }
+
+      canvas.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        canvas.setPointerCapture(e.pointerId);
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activePointers.size === 1) {
+          lastDragX = e.clientX;
+          lastDragY = e.clientY;
+          state.velYaw = 0.0;
+          state.velPitch = 0.0;
+          prevPinchDist = null;
+          canvas.classList.add('is-dragging');
+        } else if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        }
+        markInteractive();
+      });
+
+      canvas.addEventListener('pointermove', function (e) {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (activePointers.size === 1) {
+          const dx = e.clientX - lastDragX;
+          const dy = e.clientY - lastDragY;
+          lastDragX = e.clientX;
+          lastDragY = e.clientY;
+
+          const sens = 0.0068 * Math.min(1.0, Math.max(0.32, state.dist / 3.0));
+          const deltaYaw = -dx * sens;
+          const deltaPitch = dy * sens;
+          state.goalYaw += deltaYaw;
+          state.goalPitch = Math.max(-1.46, Math.min(1.46, state.goalPitch + deltaPitch));
+          state.yaw = state.goalYaw;
+          state.pitch = state.goalPitch;
+          state.velYaw = deltaYaw * 0.45;
+          state.velPitch = deltaPitch * 0.45;
+          cancelViewHighlight();
+          markInteractive();
+        } else if (activePointers.size === 2) {
+          const pts = Array.from(activePointers.values());
+          const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          if (prevPinchDist && d > 10) {
+            const ratio = prevPinchDist / d;
+            state.goalDist = Math.max(1.08, Math.min(6.4, state.goalDist * ratio));
+            cancelViewHighlight();
+            markInteractive();
+          }
+          prevPinchDist = d;
+        }
+      });
+
+      function endPointer(e) {
+        if (activePointers.has(e.pointerId)) {
+          activePointers.delete(e.pointerId);
+        }
+        if (activePointers.size < 2) {
+          prevPinchDist = null;
+        }
+        if (activePointers.size === 0) {
+          canvas.classList.remove('is-dragging');
+        } else {
+          const rem = activePointers.values().next().value;
+          lastDragX = rem.x;
+          lastDragY = rem.y;
+        }
+      }
+
+      canvas.addEventListener('pointerup', endPointer);
+      canvas.addEventListener('pointercancel', endPointer);
+
+      // Wheel zoom deep inside fractal canyons
+      canvas.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        const factor = Math.exp(e.deltaY * 0.00125);
+        state.goalDist = Math.max(1.08, Math.min(6.4, state.goalDist * factor));
+        cancelViewHighlight();
+        markInteractive();
+      }, { passive: false });
+
+      // Double-click to reset view
+      canvas.addEventListener('dblclick', function () {
+        setViewpoint('hero', false);
+      });
+
+      // UI Control Bindings
+      powerSlider.addEventListener('input', function () {
+        setPower(this.value, true);
+      });
+
+      mqPowerSlider.addEventListener('input', function () {
+        setPower(this.value, true);
+      });
+
+      powerChips.forEach(function (chip) {
+        chip.addEventListener('click', function () {
+          setPower(this.dataset.power, true);
+          announce('分形幂次已设为 ' + state.power.toFixed(2));
+        });
+      });
+
+      function toggleMorph() {
+        state.morphing = !state.morphing;
+        if (state.morphing) {
+          const norm = Math.max(-1.0, Math.min(1.0, (state.power - 7.0) / 4.4));
+          state.morphClock = Math.asin(norm);
+        } else {
+          state.phase = 0.0;
+          state.interacting = false;
+          clearTimeout(state.settleTimer);
+        }
+        syncMorphUI();
+        state.dirty = true;
+        state.settledHQ = false;
+        announce(state.morphing ? '已开启自动呼吸变形动画' : '已暂停呼吸变形动画');
+      }
+
+      btnMorph.addEventListener('click', toggleMorph);
+      mqBtnMorph.addEventListener('click', toggleMorph);
+
+      speedBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.morphSpeed = parseFloat(this.dataset.speed);
+          speedBtns.forEach(function (b) {
+            b.classList.toggle('is-active', b === btn);
+          });
+          announce('变形节奏已切换为' + this.textContent);
+        });
+      });
+
+      paletteCards.forEach(function (card) {
+        card.addEventListener('click', function () {
+          state.palette = Number(this.dataset.palette);
+          syncPaletteUI();
+          state.dirty = true;
+          state.settledHQ = false;
+          announce('材质色谱已切换为' + PALETTES[state.palette].name);
+        });
+      });
+
+      viewBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setViewpoint(this.dataset.view, false);
+        });
+      });
+
+      qualityBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.quality = Number(this.dataset.quality);
+          syncQualityUI();
+          state.dirty = true;
+          state.settledHQ = false;
+          announce('渲染精度已切换为' + QUALITY_PRESETS[state.quality].name);
+        });
+      });
+
+      btnOrbit.addEventListener('click', function () {
+        state.autoOrbit = !state.autoOrbit;
+        syncOrbitUI();
+        state.dirty = true;
+        announce(state.autoOrbit ? '已开启自动环绕' : '已暂停自动环绕');
+      });
+
+      btnShadows.addEventListener('click', function () {
+        state.shadows = !state.shadows;
+        syncShadowsUI();
+        state.dirty = true;
+        state.settledHQ = false;
+        announce(state.shadows ? '已开启柔和阴影' : '已关闭阴影');
+      });
+
+      btnReset.addEventListener('click', function () {
+        setViewpoint('hero', false);
+      });
+
+      btnSnapshot.addEventListener('click', function () {
+        // Render one crisp HQ pass right before capture so preserveDrawingBuffer can stay false
+        renderFrame(false);
+        try {
+          const dataUrl = canvas.toDataURL('image/png');
+          const link = document.createElement('a');
+          link.download = 'mandelbulb-n' + state.power.toFixed(1) + '-' + Date.now() + '.png';
+          link.href = dataUrl;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          announce('已导出高清雕塑图像');
+        } catch (err) {
+          announce('导出图像失败');
+        }
+      });
+
+      btnPanelToggle.addEventListener('click', function () {
+        state.panelOpen = !state.panelOpen;
+        syncPanelUI();
+      });
+
+      // Keyboard shortcuts (ignored while typing or adjusting focused form inputs)
+      window.addEventListener('keydown', function (e) {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (e.code === 'Space' && tag !== 'button' && tag !== 'input') {
+          e.preventDefault();
+          toggleMorph();
+          return;
+        }
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (e.key === 'r' || e.key === 'R') {
+          setViewpoint('hero', false);
+        } else if (e.key >= '1' && e.key <= '4') {
+          state.palette = Number(e.key) - 1;
+          syncPaletteUI();
+          state.dirty = true;
+          state.settledHQ = false;
+        } else if (e.key === 'ArrowLeft') {
+          setPower(state.power - 0.25, true);
+        } else if (e.key === 'ArrowRight') {
+          setPower(state.power + 0.25, true);
+        } else if (e.key === '+' || e.key === '=') {
+          state.goalDist = Math.max(1.08, state.goalDist * 0.86);
+          markInteractive();
+        } else if (e.key === '-' || e.key === '_') {
+          state.goalDist = Math.min(6.4, state.goalDist * 1.16);
+          markInteractive();
+        }
+      });
+
+      // Resize observer for crisp responsiveness across desktop & mobile
+      let resizeRaf = 0;
+      window.addEventListener('resize', function () {
+        cancelAnimationFrame(resizeRaf);
+        resizeRaf = requestAnimationFrame(function () {
+          state.panelShift = computePanelShiftTarget();
+          state.dirty = true;
+          state.settledHQ = false;
+        });
+      });
+
+      // Context loss handler
+      canvas.addEventListener('webglcontextlost', function (e) {
+        e.preventDefault();
+        showFatalError('WebGL rendering context was lost.');
+      }, false);
+
+      // Expose read-only inspection helper for verification diagnostics
+      window.__MANDELBULB_STATE__ = function () {
+        return {
+          power: Number(state.power.toFixed(3)),
+          yaw: Number(state.yaw.toFixed(3)),
+          pitch: Number(state.pitch.toFixed(3)),
+          dist: Number(state.dist.toFixed(3)),
+          palette: state.palette,
+          quality: state.quality,
+          morphing: state.morphing,
+          autoOrbit: state.autoOrbit,
+          shadows: state.shadows,
+          panelOpen: state.panelOpen,
+          renderSize: [renderW, renderH],
+          drawMs: Number(state.lastDrawMs.toFixed(2))
+        };
+      };
+
+      // Boot UI & start first HQ render
+      syncPaletteUI();
+      syncPowerUI();
+      syncMorphUI();
+      syncOrbitUI();
+      syncShadowsUI();
+      syncViewUI();
+      syncQualityUI();
+      syncPanelUI();
+      state.panelShift = computePanelShiftTarget();
+      renderFrame(false);
+      state.dirty = false;
+      state.settledHQ = true;
+
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
