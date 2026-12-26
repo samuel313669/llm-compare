@@ -1,0 +1,2801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cornell Box Monte Carlo Path Tracer — WebGL 实时全局光照路径追踪渲染器</title>
+  <link rel="icon" href="data:," />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-void: #07080c;
+      --panel-bg: rgba(14, 16, 23, 0.84);
+      --panel-border: rgba(255, 255, 255, 0.11);
+      --panel-highlight: rgba(255, 255, 255, 0.05);
+      --text-primary: #f3f5f9;
+      --text-secondary: #a8b1c4;
+      --text-muted: #788299;
+      --brand-color: #f59e0b;
+      --brand-glow: rgba(245, 158, 11, 0.28);
+      --accent-cyan: #38bdf8;
+      --accent-emerald: #34d399;
+      --accent-danger: #f87171;
+      --control-bg: rgba(255, 255, 255, 0.06);
+      --control-bg-hover: rgba(255, 255, 255, 0.11);
+      --track-bg: #2a3040;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-void);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      accent-color: var(--brand-color);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection {
+      background: rgba(245, 158, 11, 0.35);
+      color: #ffffff;
+    }
+
+    #viewport-wrap {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 42% 48%, #131620 0%, #07080c 78%);
+    }
+
+    #gl-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #gl-canvas.dragging {
+      cursor: grabbing;
+    }
+
+    #gl-canvas.sphere-drag-mode {
+      cursor: ew-resize;
+    }
+
+    /* Top-left live telemetry HUD */
+    .hud-top-left {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: none;
+      max-width: min(440px, calc(100vw - 90px));
+    }
+
+    .hud-card {
+      pointer-events: auto;
+      background: var(--panel-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      padding: 12px 16px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 var(--panel-highlight);
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .app-title {
+      margin: 0;
+      font-size: 0.94rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent-emerald);
+      box-shadow: 0 0 10px var(--accent-emerald);
+      flex-shrink: 0;
+      transition: background-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .status-dot.converging {
+      background: var(--brand-color);
+      box-shadow: 0 0 10px var(--brand-color);
+    }
+
+    .status-dot.paused {
+      background: var(--accent-danger);
+      box-shadow: 0 0 8px var(--accent-danger);
+    }
+
+    .pipeline-badge {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      color: #7dd3fc;
+      white-space: nowrap;
+    }
+
+    .pipeline-badge.fallback {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(245, 158, 11, 0.42);
+      color: #fcd34d;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 9px;
+    }
+
+    .metric-box {
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 9px;
+      padding: 6px 9px;
+    }
+
+    .metric-label {
+      font-size: 0.67rem;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      display: block;
+      margin-bottom: 2px;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-val.highlight {
+      color: #fbbf24;
+    }
+
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.72rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.09);
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 2%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f59e0b 0%, #34d399 100%);
+      transition: width 0.12s linear;
+    }
+
+    .fallback-banner {
+      display: none;
+      font-size: 0.74rem;
+      line-height: 1.45;
+      color: #fde68a;
+      background: rgba(146, 64, 14, 0.35);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 10px;
+      padding: 8px 12px;
+    }
+
+    .fallback-banner.visible {
+      display: block;
+    }
+
+    /* Transient focus / notification toast */
+    .hud-toast {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-12px);
+      z-index: 35;
+      background: rgba(14, 17, 25, 0.92);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fef3c7;
+      padding: 7px 15px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+
+    .hud-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Bottom-left shortcut & quick-mode bar */
+    .hud-bottom-left {
+      position: fixed;
+      bottom: 16px;
+      left: 16px;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      background: rgba(14, 16, 23, 0.76);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--panel-border);
+      border-radius: 11px;
+      padding: 7px 12px;
+      font-size: 0.73rem;
+      color: var(--text-secondary);
+      max-width: calc(100vw - 380px);
+    }
+
+    .kbd-tag {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 5px;
+      padding: 1px 6px;
+      margin-right: 3px;
+    }
+
+    .sep-dot {
+      color: var(--text-muted);
+    }
+
+    /* Right collapsible control console */
+    .console-toggle-btn {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 32;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--panel-border);
+      background: var(--panel-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.25s ease;
+    }
+
+    .console-toggle-btn:hover {
+      background: rgba(28, 32, 46, 0.92);
+      border-color: rgba(255, 255, 255, 0.24);
+    }
+
+    .console-toggle-btn:focus-visible {
+      outline: 2px solid var(--brand-color);
+      outline-offset: 2px;
+    }
+
+    .render-console {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      bottom: 16px;
+      width: 332px;
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      background: var(--panel-bg);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), inset 0 1px 0 var(--panel-highlight);
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+      overflow: hidden;
+    }
+
+    .render-console.collapsed {
+      transform: translateX(calc(100% + 24px));
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .console-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 13px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      flex-shrink: 0;
+    }
+
+    .console-header-title {
+      font-size: 0.86rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .collapse-inline-btn {
+      background: var(--control-bg);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text-secondary);
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 0.73rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .collapse-inline-btn:hover {
+      background: var(--control-bg-hover);
+      color: var(--text-primary);
+    }
+
+    .collapse-inline-btn:focus-visible {
+      outline: 2px solid var(--brand-color);
+      outline-offset: 2px;
+    }
+
+    .console-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 15px 16px;
+      scrollbar-color: #46506b #141824;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+
+    .action-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: var(--control-bg);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 0.77rem;
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+    }
+
+    .btn:hover {
+      background: var(--control-bg-hover);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .btn:active {
+      transform: scale(0.985);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--brand-color);
+      outline-offset: 2px;
+    }
+
+    .btn.primary {
+      grid-column: span 2;
+      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+      border-color: rgba(253, 224, 71, 0.4);
+      color: #0b0d13;
+      font-weight: 700;
+      box-shadow: 0 6px 18px rgba(245, 158, 11, 0.26);
+    }
+
+    .btn.primary:hover {
+      background: linear-gradient(135deg, #fbbf24 0%, #ea580c 100%);
+    }
+
+    .btn.active-pause {
+      background: rgba(248, 113, 113, 0.18);
+      border-color: rgba(248, 113, 113, 0.52);
+      color: #fecaca;
+    }
+
+    .btn.active-mode {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #bae6fd;
+    }
+
+    .ctrl-section {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid rgba(255, 255, 255, 0.065);
+      border-radius: 12px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Preset cards */
+    .preset-group {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .preset-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-secondary);
+      border-radius: 9px;
+      padding: 7px 5px;
+      font-family: var(--font-sans);
+      font-size: 0.73rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.16s ease;
+    }
+
+    .preset-btn:hover {
+      background: rgba(255, 255, 255, 0.09);
+      color: var(--text-primary);
+    }
+
+    .preset-btn.active {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: var(--brand-color);
+      color: #fde68a;
+      box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.25);
+    }
+
+    .preset-btn:focus-visible {
+      outline: 2px solid var(--brand-color);
+      outline-offset: 2px;
+    }
+
+    .preset-swatches {
+      display: inline-flex;
+      gap: 3px;
+    }
+
+    .swatch-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+    }
+
+    /* Segmented resolution scale pills */
+    .seg-pills {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+    }
+
+    .seg-pill {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 5px 4px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .seg-pill:hover {
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.09);
+    }
+
+    .seg-pill.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.65);
+      color: #e0f2fe;
+    }
+
+    .seg-pill:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 2px;
+    }
+
+    /* Slider rows (Modern Web Guidance accessible range sliders) */
+    .slider-item {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .slider-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.76rem;
+    }
+
+    .slider-label-row label {
+      color: var(--text-primary);
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .slider-readout {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: #fbbf24;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kelvin-preview {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      background: #fff1e0;
+    }
+
+    input[type="range"] {
+      --slider-track-size: 0.36rem;
+      --slider-thumb-size: 1.02rem;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: #343c52;
+      --slider-fill-color: #f59e0b;
+      --slider-thumb-color: #fbbf24;
+      --slider-direction: to right;
+      --attr-min: 0;
+      --attr-max: 100;
+      --control-value: 50;
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) /
+        (var(--attr-max) - var(--attr-min)) * 100%
+      );
+
+      appearance: none;
+      -webkit-appearance: none;
+      inline-size: 100%;
+      block-size: 1.5rem;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    input[type="range"]:focus-visible {
+      outline: 2px solid var(--slider-fill-color);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid #0d1017;
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+      transition: transform 0.12s ease;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+
+    input[type="range"]::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid #0d1017;
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+    }
+
+    .micro-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 2px;
+    }
+
+    .chip-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.045);
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 0.69rem;
+      font-family: var(--font-sans);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .chip-btn:hover {
+      background: rgba(255, 255, 255, 0.11);
+      color: var(--text-primary);
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .chip-btn:focus-visible {
+      outline: 2px solid var(--brand-color);
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 820px) {
+      .render-console {
+        width: min(320px, calc(100vw - 24px));
+        top: 12px;
+        right: 12px;
+        bottom: 12px;
+      }
+      .hud-bottom-left {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport-wrap">
+    <canvas id="gl-canvas" aria-label="Cornell Box 蒙特卡洛全局光照实时路径追踪画布"></canvas>
+  </div>
+
+  <!-- Top-left Real-time Convergence & GPU Pipeline HUD -->
+  <div class="hud-top-left">
+    <div class="hud-card">
+      <div class="title-row">
+        <h1 class="app-title">
+          <span id="status-dot" class="status-dot converging"></span>
+          <span>Cornell Box 路径追踪器</span>
+        </h1>
+        <span id="pipeline-badge" class="pipeline-badge">WebGL2 · RGBA32F</span>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-box">
+          <span class="metric-label">累计采样 SPP</span>
+          <span id="hud-spp" class="metric-val highlight">0</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">渲染分辨率</span>
+          <span id="hud-res" class="metric-val">-- × --</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">实时帧率</span>
+          <span id="hud-fps" class="metric-val">-- FPS</span>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span id="hud-state-text">蒙特卡洛随机采样收敛中...</span>
+          <span id="hud-pct">0% (基准 256 SPP)</span>
+        </div>
+        <div class="progress-track">
+          <div id="hud-progress-bar" class="progress-bar"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="fallback-banner" class="fallback-banner" role="status"></div>
+  </div>
+
+  <!-- Notification Toast -->
+  <div id="hud-toast" class="hud-toast" role="status" aria-live="polite"></div>
+
+  <!-- Bottom-left Interaction Legend -->
+  <div class="hud-bottom-left">
+    <span><span class="kbd-tag">左键拖拽</span>360° 环绕观察</span>
+    <span class="sep-dot">·</span>
+    <span><span class="kbd-tag">滚轮</span>缩放镜头</span>
+    <span class="sep-dot">·</span>
+    <span><span class="kbd-tag">Shift+拖拽</span>水平移动主玻璃球</span>
+    <span class="sep-dot">·</span>
+    <span><span class="kbd-tag">双击物体</span>自动薄透镜对焦</span>
+    <span class="sep-dot">·</span>
+    <span><span class="kbd-tag">Space</span>暂停/继续</span>
+  </div>
+
+  <!-- Button shown when right console is collapsed -->
+  <button type="button" id="expand-console-btn" class="console-toggle-btn" style="display: none;" aria-expanded="false" aria-controls="render-console">
+    <span>展开渲染控制台</span>
+  </button>
+
+  <!-- Right Collapsible Professional Render Console -->
+  <aside id="render-console" class="render-console" aria-label="路径追踪专业渲染控制台">
+    <div class="console-header">
+      <div class="console-header-title">
+        <span>全局光照渲染控制台</span>
+      </div>
+      <button type="button" id="collapse-console-btn" class="collapse-inline-btn" aria-expanded="true" aria-controls="render-console">
+        收起面板 ▸
+      </button>
+    </div>
+
+    <div class="console-body">
+      <!-- Primary Actions -->
+      <div class="action-grid">
+        <button type="button" id="btn-pause" class="btn">暂停累积</button>
+        <button type="button" id="btn-reset-cam" class="btn">重置镜头</button>
+        <button type="button" id="btn-export-png" class="btn primary">导出高清渲染 PNG</button>
+      </div>
+
+      <!-- 3 Material & Lighting Presets -->
+      <section class="ctrl-section" aria-labelledby="sec-presets">
+        <h2 id="sec-presets" class="section-title">
+          <span>场景材质预设</span>
+          <span id="preset-tag" style="color: var(--brand-color); font-weight: 600;">Classic</span>
+        </h2>
+        <div class="preset-group">
+          <button type="button" class="preset-btn active" data-preset="classic">
+            <span class="preset-swatches">
+              <span class="swatch-dot" style="background: #c8231e;"></span>
+              <span class="swatch-dot" style="background: #eceae4;"></span>
+              <span class="swatch-dot" style="background: #239632;"></span>
+            </span>
+            <span>经典康奈尔盒</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="kaleidoscope">
+            <span class="preset-swatches">
+              <span class="swatch-dot" style="background: #d92668;"></span>
+              <span class="swatch-dot" style="background: #dbeafe;"></span>
+              <span class="swatch-dot" style="background: #14b8a6;"></span>
+            </span>
+            <span>镜面万花球</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="sunset">
+            <span class="preset-swatches">
+              <span class="swatch-dot" style="background: #ea580c;"></span>
+              <span class="swatch-dot" style="background: #fbbf24;"></span>
+              <span class="swatch-dot" style="background: #1d4ed8;"></span>
+            </span>
+            <span>日落金辉</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Path Tracer Kernel Settings -->
+      <section class="ctrl-section" aria-labelledby="sec-kernel">
+        <h2 id="sec-kernel" class="section-title">
+          <span>路径追踪内核</span>
+          <span style="font-family: var(--font-mono); font-size: 0.68rem;">ACES + sRGB</span>
+        </h2>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-bounces">最大弹射次数 (Max Bounces)</label>
+            <span id="val-bounces" class="slider-readout">6 次</span>
+          </div>
+          <input type="range" id="ctrl-bounces" min="2" max="8" step="1" value="6" />
+        </div>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <span>渲染分辨率倍率</span>
+            <span id="val-scale" class="slider-readout">1.00×</span>
+          </div>
+          <div class="seg-pills" role="group" aria-label="渲染分辨率倍率选择">
+            <button type="button" class="seg-pill" data-scale="0.5">0.5×</button>
+            <button type="button" class="seg-pill" data-scale="0.75">0.75×</button>
+            <button type="button" class="seg-pill active" data-scale="1.0">1.0×</button>
+            <button type="button" class="seg-pill" data-scale="1.25">1.25×</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Ceiling Area Light -->
+      <section class="ctrl-section" aria-labelledby="sec-light">
+        <h2 id="sec-light" class="section-title">
+          <span>顶部矩形面光源 (Area Light)</span>
+        </h2>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-intensity">面光源亮度 (Intensity)</label>
+            <span id="val-intensity" class="slider-readout">6.2</span>
+          </div>
+          <input type="range" id="ctrl-intensity" min="1.5" max="16.0" step="0.1" value="6.2" />
+        </div>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-kelvin">
+              <span>光源色温 (Kelvin)</span>
+              <span id="kelvin-swatch" class="kelvin-preview"></span>
+            </label>
+            <span id="val-kelvin" class="slider-readout">4700 K</span>
+          </div>
+          <input type="range" id="ctrl-kelvin" min="2200" max="9000" step="50" value="4700" />
+        </div>
+      </section>
+
+      <!-- Physical Materials & Hero Sphere Drag -->
+      <section class="ctrl-section" aria-labelledby="sec-materials">
+        <h2 id="sec-materials" class="section-title">
+          <span>物理材质与球体位置</span>
+        </h2>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-ior">玻璃球折射率 (Glass IOR)</label>
+            <span id="val-ior" class="slider-readout">1.52</span>
+          </div>
+          <input type="range" id="ctrl-ior" min="1.00" max="2.40" step="0.01" value="1.52" />
+          <div class="micro-chips">
+            <button type="button" class="chip-btn" data-set-ior="1.00">空气 1.00</button>
+            <button type="button" class="chip-btn" data-set-ior="1.33">纯水 1.33</button>
+            <button type="button" class="chip-btn" data-set-ior="1.52">光学玻璃 1.52</button>
+            <button type="button" class="chip-btn" data-set-ior="2.40">钻石 2.40</button>
+          </div>
+        </div>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-roughness">金属球粗糙度 (Roughness)</label>
+            <span id="val-roughness" class="slider-readout">0.04</span>
+          </div>
+          <input type="range" id="ctrl-roughness" min="0.00" max="0.80" step="0.01" value="0.04" />
+        </div>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-sphere-x">主玻璃球左右位置 (X)</label>
+            <span id="val-sphere-x" class="slider-readout">-0.12</span>
+          </div>
+          <input type="range" id="ctrl-sphere-x" min="-0.58" max="0.58" step="0.01" value="-0.12" />
+          <div class="micro-chips">
+            <button type="button" id="btn-drag-sphere-mode" class="chip-btn">画布直接拖动球体: 关</button>
+            <button type="button" class="chip-btn" data-set-sx="-0.48">靠红墙</button>
+            <button type="button" class="chip-btn" data-set-sx="0.00">居中</button>
+            <button type="button" class="chip-btn" data-set-sx="0.48">靠绿墙</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Thin-Lens Depth of Field -->
+      <section class="ctrl-section" aria-labelledby="sec-dof">
+        <h2 id="sec-dof" class="section-title">
+          <span>薄透镜景深 (Thin-Lens DOF)</span>
+        </h2>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-aperture">光圈半径 (Aperture)</label>
+            <span id="val-aperture" class="slider-readout">0.012</span>
+          </div>
+          <input type="range" id="ctrl-aperture" min="0.000" max="0.180" step="0.002" value="0.012" />
+        </div>
+
+        <div class="slider-item">
+          <div class="slider-label-row">
+            <label for="ctrl-focus">对焦距离 (Focus Dist)</label>
+            <span id="val-focus" class="slider-readout">2.76 m</span>
+          </div>
+          <input type="range" id="ctrl-focus" min="1.20" max="4.80" step="0.01" value="2.76" />
+          <div class="micro-chips">
+            <button type="button" class="chip-btn" data-focus-target="glass">对焦玻璃球</button>
+            <button type="button" class="chip-btn" data-focus-target="metal">对焦金属球</button>
+            <button type="button" class="chip-btn" data-focus-target="box">对焦磨砂方柱</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =========================================================================
+      // 1. UI Slider Progress Sync (Modern Web Guidance) & Helper Utilities
+      // =========================================================================
+      function syncSliderStyle(slider) {
+        const min = parseFloat(slider.min || '0');
+        const max = parseFloat(slider.max || '100');
+        const val = parseFloat(slider.value || '0');
+        slider.style.setProperty('--attr-min', String(min));
+        slider.style.setProperty('--attr-max', String(max));
+        slider.style.setProperty('--control-value', String(val));
+      }
+
+      document.querySelectorAll('input[type="range"]').forEach((el) => {
+        syncSliderStyle(el);
+        el.addEventListener('input', () => syncSliderStyle(el));
+      });
+
+      let toastTimer = 0;
+      function showToast(msg) {
+        const el = document.getElementById('hud-toast');
+        if (!el) return;
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => {
+          el.classList.remove('show');
+        }, 2100);
+      }
+
+      // Planckian Blackbody Kelvin (2000K..10000K) -> sRGB [0..1] & normalized Linear RGB
+      function kelvinToSRGB(kelvin) {
+        const temp = Math.max(1000, Math.min(40000, kelvin)) / 100.0;
+        let r, g, b;
+        if (temp <= 66.0) {
+          r = 255.0;
+          g = 99.4708025861 * Math.log(temp) - 161.1195681661;
+          b = temp <= 19.0 ? 0.0 : 138.5177312231 * Math.log(temp - 10.0) - 305.0447927307;
+        } else {
+          r = 329.698727446 * Math.pow(temp - 60.0, -0.1332047592);
+          g = 288.1221695283 * Math.pow(temp - 60.0, -0.0755148492);
+          b = 255.0;
+        }
+        return [
+          Math.max(0, Math.min(255, r)) / 255.0,
+          Math.max(0, Math.min(255, g)) / 255.0,
+          Math.max(0, Math.min(255, b)) / 255.0
+        ];
+      }
+
+      function kelvinToLinearNormalized(kelvin) {
+        const srgb = kelvinToSRGB(kelvin);
+        const lin = [
+          Math.pow(srgb[0], 2.2),
+          Math.pow(srgb[1], 2.2),
+          Math.pow(srgb[2], 2.2)
+        ];
+        // Normalize luminance so adjusting color temp doesn't wildly swing exposure
+        const lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+        const inv = lum > 1e-4 ? 1.0 / lum : 1.0;
+        return [lin[0] * inv, lin[1] * inv, lin[2] * inv];
+      }
+
+      // =========================================================================
+      // 2. Scene State, Presets & Camera Orbit Parameters
+      // =========================================================================
+      const PRESETS = {
+        classic: {
+          label: 'Classic',
+          name: '经典康奈尔盒',
+          leftWall: [0.72, 0.048, 0.038],
+          rightWall: [0.065, 0.54, 0.095],
+          neutralWall: [0.74, 0.73, 0.70],
+          metalF0: [0.92, 0.93, 0.95],
+          accentF0: [0.96, 0.74, 0.34],
+          glassSigmaA: [0.045, 0.015, 0.02],
+          kaleidoscope: 0.0,
+          bounces: 6,
+          intensity: 6.2,
+          kelvin: 4700,
+          ior: 1.52,
+          roughness: 0.04,
+          heroX: -0.12,
+          aperture: 0.012
+        },
+        kaleidoscope: {
+          label: 'Kaleido',
+          name: '镜面万花球',
+          leftWall: [0.76, 0.06, 0.26],
+          rightWall: [0.05, 0.56, 0.52],
+          neutralWall: [0.76, 0.77, 0.80],
+          metalF0: [0.96, 0.97, 0.99],
+          accentF0: [0.45, 0.84, 0.98],
+          glassSigmaA: [0.01, 0.01, 0.01],
+          kaleidoscope: 1.0,
+          bounces: 8,
+          intensity: 5.6,
+          kelvin: 6200,
+          ior: 2.18,
+          roughness: 0.00,
+          heroX: 0.02,
+          aperture: 0.006
+        },
+        sunset: {
+          label: 'Sunset',
+          name: '日落金辉',
+          leftWall: [0.78, 0.19, 0.055],
+          rightWall: [0.075, 0.25, 0.52],
+          neutralWall: [0.74, 0.70, 0.65],
+          metalF0: [1.00, 0.74, 0.29],
+          accentF0: [0.96, 0.50, 0.34],
+          glassSigmaA: [0.03, 0.22, 0.55],
+          kaleidoscope: 0.0,
+          bounces: 6,
+          intensity: 7.4,
+          kelvin: 2850,
+          ior: 1.64,
+          roughness: 0.15,
+          heroX: -0.16,
+          aperture: 0.038
+        }
+      };
+
+      const state = {
+        presetKey: 'classic',
+        leftWall: [...PRESETS.classic.leftWall],
+        rightWall: [...PRESETS.classic.rightWall],
+        neutralWall: [...PRESETS.classic.neutralWall],
+        metalF0: [...PRESETS.classic.metalF0],
+        accentF0: [...PRESETS.classic.accentF0],
+        glassSigmaA: [...PRESETS.classic.glassSigmaA],
+        kaleidoscope: 0.0,
+
+        maxBounces: 6,
+        resScale: 1.0,
+        lightIntensity: 6.2,
+        lightKelvin: 4700,
+        glassIOR: 1.52,
+        metalRoughness: 0.04,
+        heroX: -0.12,
+        aperture: 0.012,
+        focusDist: 2.76,
+
+        // Camera spherical orbit around target
+        camYaw: 0.03,
+        camPitch: 0.045,
+        camDist: 3.12,
+        camTarget: [0.0, -0.04, 0.0],
+        fovDeg: 50.0,
+
+        consoleCollapsed: false,
+        isPaused: false,
+        sphereDragMode: false,
+
+        frame: 0,
+        seedSalt: 1
+      };
+
+      // Fixed 3D scene geometry constants (matching GLSL exactly for JS auto-focus raycast)
+      const SCENE_GEO = {
+        heroRadius: 0.32,
+        heroY: -0.68,
+        heroZ: 0.34,
+        metalCenter: [0.44, -0.62, -0.38],
+        metalRadius: 0.38,
+        accentCenter: [-0.46, 0.25, -0.46],
+        accentRadius: 0.17,
+        tallBoxCenter: [-0.46, -0.46, -0.46],
+        tallBoxHalf: [0.24, 0.54, 0.24],
+        tallBoxAngle: 0.384, // ~22 deg
+        smallBoxCenter: [-0.04, -0.84, -0.78],
+        smallBoxHalf: [0.15, 0.16, 0.15],
+        smallBoxAngle: -0.488 // ~-28 deg
+      };
+
+      function getCameraVectors() {
+        const cp = Math.cos(state.camPitch);
+        const sp = Math.sin(state.camPitch);
+        const cy = Math.cos(state.camYaw);
+        const sy = Math.sin(state.camYaw);
+        const pos = [
+          state.camTarget[0] + state.camDist * cp * sy,
+          state.camTarget[1] + state.camDist * sp,
+          state.camTarget[2] + state.camDist * cp * cy
+        ];
+        const fx = state.camTarget[0] - pos[0];
+        const fy = state.camTarget[1] - pos[1];
+        const fz = state.camTarget[2] - pos[2];
+        const fLen = Math.hypot(fx, fy, fz) || 1.0;
+        const fwd = [fx / fLen, fy / fLen, fz / fLen];
+
+        // cross(fwd, [0, 1, 0]) = [-fwd.z, 0, fwd.x]
+        const rxRaw = -fwd[2];
+        const rzRaw = fwd[0];
+        const rLen = Math.hypot(rxRaw, rzRaw) || 1.0;
+        const right = [rxRaw / rLen, 0.0, rzRaw / rLen];
+
+        // cross(right, fwd)
+        const up = [
+          right[1] * fwd[2] - right[2] * fwd[1],
+          right[2] * fwd[0] - right[0] * fwd[2],
+          right[0] * fwd[1] - right[1] * fwd[0]
+        ];
+        return { pos, fwd, right, up };
+      }
+
+      function computeFocusDistanceToPoint(pt) {
+        const { pos, fwd } = getCameraVectors();
+        const dx = pt[0] - pos[0];
+        const dy = pt[1] - pos[1];
+        const dz = pt[2] - pos[2];
+        const proj = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+        return Math.max(1.20, Math.min(4.80, proj));
+      }
+
+      function getViewShiftX() {
+        if (state.consoleCollapsed || window.innerWidth <= 820) return 0.0;
+        // Shift optical center slightly left so the box centers in unobstructed workspace
+        const panelFraction = 336.0 / Math.max(640.0, window.innerWidth);
+        return panelFraction * 0.72;
+      }
+
+      // =========================================================================
+      // 3. GLSL Shaders (Shared Physics Core for WebGL2 & WebGL1 Graceful Fallback)
+      // =========================================================================
+      function buildPathTraceFragSource(isWebGL2, isRGBA8Fallback) {
+        const header = isWebGL2
+          ? `#version 300 es
+precision highp float;
+precision highp int;
+out vec4 outFragColor;
+#define TEX2D texture
+#define IS_WEBGL2 1
+`
+          : `precision highp float;
+precision highp int;
+#define outFragColor gl_FragColor
+#define TEX2D texture2D
+`;
+
+        const prngCode = isWebGL2
+          ? `
+// True 32-bit unsigned integer PCG Hash (Zero spatial/temporal correlation stripes)
+uint pcgNext(inout uint st) {
+  st = st * 747796405u + 2891336453u;
+  uint word = ((st >> ((st >> 28u) + 4u)) ^ st) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+
+float rand(inout uint st) {
+  return float(pcgNext(st)) * (1.0 / 4294967296.0);
+}
+#define SEED_T uint
+`
+          : `
+// Sin-free high-entropy Dave Hoskins hash for WebGL1 ES 1.00 fallback
+float rand(inout vec4 st) {
+  st.w += 1.61803398875;
+  vec4 p4 = fract(st * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+  p4 += dot(p4, p4.wzxy + 33.33);
+  float res = fract((p4.x + p4.y) * (p4.z + p4.w));
+  st.xyz = fract(p4.yzw + vec3(res));
+  return res;
+}
+#define SEED_T vec4
+`;
+
+        const encodingHelpers = isRGBA8Fallback
+          ? `
+// HDR range compression + stochastic dithered rounding for 8-bit RGBA8 fallback
+const float RGBA8_HDR_K = 0.24;
+vec3 decodeAccum(vec3 enc) {
+  vec3 c = clamp(enc, vec3(0.0), vec3(0.996));
+  return c / max(vec3(1e-4), (1.0 - c) * RGBA8_HDR_K);
+}
+vec3 encodeAccum(vec3 lin, inout SEED_T seed) {
+  vec3 mapped = (lin * RGBA8_HDR_K) / (1.0 + lin * RGBA8_HDR_K);
+  vec3 dither = (vec3(rand(seed), rand(seed), rand(seed)) - 0.5) / 255.0;
+  return clamp(mapped + dither, 0.0, 1.0);
+}
+`
+          : `
+vec3 decodeAccum(vec3 enc) { return enc; }
+vec3 encodeAccum(vec3 lin, inout SEED_T seed) { return lin; }
+`;
+
+        const body = `
+uniform sampler2D uPrevAccumTex;
+uniform vec2 uResolution;
+uniform int uFrame;
+uniform int uSeedSalt;
+uniform int uMaxBounces;
+
+uniform vec3 uCamPos;
+uniform vec3 uCamFwd;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform float uTanHalfFov;
+uniform float uViewShiftX;
+uniform float uAperture;
+uniform float uFocusDist;
+
+uniform vec3 uLightEmission;
+uniform vec3 uLeftWallColor;
+uniform vec3 uRightWallColor;
+uniform vec3 uNeutralWallColor;
+uniform vec3 uMetalF0;
+uniform vec3 uAccentF0;
+uniform vec3 uGlassSigmaA;
+uniform float uGlassIOR;
+uniform float uMetalRoughness;
+uniform float uHeroX;
+uniform float uKaleidoscope;
+
+const float PI = 3.14159265359;
+const float TWO_PI = 6.28318530718;
+const float INV_PI = 0.31830988618;
+const float T_MIN = 0.0012;
+const float T_MAX = 100.0;
+
+// Ceiling Rectangular Area Light geometry (y = +1.0)
+const float LIGHT_HX = 0.36;
+const float LIGHT_HZ = 0.34;
+const float LIGHT_AREA = (2.0 * LIGHT_HX) * (2.0 * LIGHT_HZ);
+const vec3 LIGHT_NORMAL = vec3(0.0, -1.0, 0.0);
+
+const int MAT_DIFFUSE = 0;
+const int MAT_LIGHT = 1;
+const int MAT_METAL = 2;
+const int MAT_DIELECTRIC = 3;
+
+struct HitInfo {
+  float t;
+  vec3 pos;
+  vec3 normal;
+  bool frontFace;
+  int matType;
+  vec3 albedo;
+  float roughness;
+  float ior;
+};
+
+// Pixar revised branch-safe Orthonormal Basis (Duff et al. 2017)
+void buildONB(vec3 n, out vec3 b1, out vec3 b2) {
+  float s = n.z >= 0.0 ? 1.0 : -1.0;
+  float a = -1.0 / (s + n.z);
+  float b = n.x * n.y * a;
+  b1 = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+  b2 = vec3(b, s + n.y * n.y * a, -n.y);
+}
+
+// Cosine-Weighted Hemisphere Importance Sampling (Malley's Method, pdf = cosTheta / PI)
+vec3 sampleCosineHemisphere(vec3 n, inout SEED_T seed, out float pdf) {
+  float u1 = rand(seed);
+  float u2 = rand(seed);
+  float r = sqrt(max(0.0, u1));
+  float phi = TWO_PI * u2;
+  float x = r * cos(phi);
+  float y = r * sin(phi);
+  float z = sqrt(max(0.0, 1.0 - u1));
+  pdf = max(1e-5, z * INV_PI);
+  vec3 t1, t2;
+  buildONB(n, t1, t2);
+  return normalize(t1 * x + t2 * y + n * z);
+}
+
+vec2 sampleApertureDisk(inout SEED_T seed) {
+  float r = sqrt(max(0.0, rand(seed)));
+  float phi = TWO_PI * rand(seed);
+  return vec2(r * cos(phi), r * sin(phi));
+}
+
+// GGX Trowbridge-Reitz Microfacet Distribution & Smith G
+float ggxD(float NoH, float alpha) {
+  float a2 = alpha * alpha;
+  float denom = NoH * NoH * (a2 - 1.0) + 1.0;
+  return a2 / max(1e-6, PI * denom * denom);
+}
+
+float ggxG1(float NoV, float alpha) {
+  float a2 = alpha * alpha;
+  return (2.0 * NoV) / max(1e-5, NoV + sqrt(max(0.0, a2 + (1.0 - a2) * NoV * NoV)));
+}
+
+float ggxG(float NoV, float NoL, float alpha) {
+  return ggxG1(NoV, alpha) * ggxG1(NoL, alpha);
+}
+
+vec3 schlickFresnelVec(float cosTheta, vec3 F0) {
+  float m = clamp(1.0 - cosTheta, 0.0, 1.0);
+  float m2 = m * m;
+  return F0 + (1.0 - F0) * (m2 * m2 * m);
+}
+
+float schlickFresnelDielectric(float cosTheta, float ior) {
+  float r0 = (1.0 - ior) / (1.0 + ior);
+  r0 = r0 * r0;
+  float m = clamp(1.0 - cosTheta, 0.0, 1.0);
+  float m2 = m * m;
+  return r0 + (1.0 - r0) * (m2 * m2 * m);
+}
+
+vec3 rotYLocal(vec3 v, float c, float s) {
+  return vec3(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
+}
+
+vec3 rotYWorld(vec3 v, float c, float s) {
+  return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+
+vec3 safeInvDir(vec3 d) {
+  return vec3(
+    1.0 / (abs(d.x) < 1e-6 ? (d.x >= 0.0 ? 1e-6 : -1e-6) : d.x),
+    1.0 / (abs(d.y) < 1e-6 ? (d.y >= 0.0 ? 1e-6 : -1e-6) : d.y),
+    1.0 / (abs(d.z) < 1e-6 ? (d.z >= 0.0 ? 1e-6 : -1e-6) : d.z)
+  );
+}
+
+bool hitSphere(
+  vec3 ro, vec3 rd, vec3 center, float radius,
+  int matType, vec3 albedo, float roughness, float ior,
+  inout HitInfo best
+) {
+  vec3 oc = ro - center;
+  float b = dot(oc, rd);
+  float c = dot(oc, oc) - radius * radius;
+  float disc = b * b - c;
+  if (disc < 0.0) return false;
+  float s = sqrt(disc);
+  float t = -b - s;
+  if (t < T_MIN) t = -b + s;
+  if (t < T_MIN || t >= best.t) return false;
+
+  best.t = t;
+  best.pos = ro + rd * t;
+  vec3 outward = normalize((best.pos - center) / radius);
+  best.frontFace = dot(rd, outward) < 0.0;
+  best.normal = best.frontFace ? outward : -outward;
+  best.matType = matType;
+  best.albedo = albedo;
+  best.roughness = roughness;
+  best.ior = ior;
+  return true;
+}
+
+bool hitSphereShadow(vec3 ro, vec3 rd, vec3 center, float radius, float maxDist) {
+  vec3 oc = ro - center;
+  float b = dot(oc, rd);
+  float c = dot(oc, oc) - radius * radius;
+  float disc = b * b - c;
+  if (disc < 0.0) return false;
+  float s = sqrt(disc);
+  float t = -b - s;
+  if (t > T_MIN && t < maxDist) return true;
+  t = -b + s;
+  return (t > T_MIN && t < maxDist);
+}
+
+bool hitOBB(
+  vec3 ro, vec3 rd, vec3 center, vec3 halfSize, float cosA, float sinA,
+  int matType, vec3 albedo, float roughness,
+  inout HitInfo best
+) {
+  vec3 roL = rotYLocal(ro - center, cosA, sinA);
+  vec3 rdL = rotYLocal(rd, cosA, sinA);
+  vec3 invD = safeInvDir(rdL);
+  vec3 t0 = (-halfSize - roL) * invD;
+  vec3 t1 = ( halfSize - roL) * invD;
+  vec3 tSm = min(t0, t1);
+  vec3 tBg = max(t0, t1);
+  float tNear = max(max(tSm.x, tSm.y), tSm.z);
+  float tFar  = min(min(tBg.x, tBg.y), tBg.z);
+  if (tNear > tFar || tFar < T_MIN) return false;
+  float tHit = tNear >= T_MIN ? tNear : tFar;
+  if (tHit >= best.t) return false;
+
+  vec3 nL = vec3(0.0);
+  if (tNear >= T_MIN) {
+    if (tSm.x >= tSm.y && tSm.x >= tSm.z) nL = vec3(rdL.x >= 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+    else if (tSm.y >= tSm.z) nL = vec3(0.0, rdL.y >= 0.0 ? -1.0 : 1.0, 0.0);
+    else nL = vec3(0.0, 0.0, rdL.z >= 0.0 ? -1.0 : 1.0);
+  } else {
+    if (tBg.x <= tBg.y && tBg.x <= tBg.z) nL = vec3(rdL.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+    else if (tBg.y <= tBg.z) nL = vec3(0.0, rdL.y >= 0.0 ? 1.0 : -1.0, 0.0);
+    else nL = vec3(0.0, 0.0, rdL.z >= 0.0 ? 1.0 : -1.0);
+  }
+  vec3 outward = rotYWorld(nL, cosA, sinA);
+  best.t = tHit;
+  best.pos = ro + rd * tHit;
+  best.frontFace = dot(rd, outward) < 0.0;
+  best.normal = best.frontFace ? outward : -outward;
+  best.matType = matType;
+  best.albedo = albedo;
+  best.roughness = roughness;
+  best.ior = 1.5;
+  return true;
+}
+
+bool hitOBBShadow(vec3 ro, vec3 rd, vec3 center, vec3 halfSize, float cosA, float sinA, float maxDist) {
+  vec3 roL = rotYLocal(ro - center, cosA, sinA);
+  vec3 rdL = rotYLocal(rd, cosA, sinA);
+  vec3 invD = safeInvDir(rdL);
+  vec3 t0 = (-halfSize - roL) * invD;
+  vec3 t1 = ( halfSize - roL) * invD;
+  vec3 tSm = min(t0, t1);
+  vec3 tBg = max(t0, t1);
+  float tNear = max(max(tSm.x, tSm.y), tSm.z);
+  float tFar  = min(min(tBg.x, tBg.y), tBg.z);
+  if (tNear > tFar || tFar < T_MIN) return false;
+  float tHit = tNear >= T_MIN ? tNear : tFar;
+  return tHit < maxDist;
+}
+
+// Closed 6-walled Cornell Box [-1, 1]^3 interior intersection (tFar always hits interior wall!)
+bool hitCornellBox(vec3 ro, vec3 rd, inout HitInfo best) {
+  vec3 invD = safeInvDir(rd);
+  vec3 t0 = (-1.0 - ro) * invD;
+  vec3 t1 = ( 1.0 - ro) * invD;
+  vec3 tMin3 = min(t0, t1);
+  vec3 tMax3 = max(t0, t1);
+  float tNear = max(max(tMin3.x, tMin3.y), tMin3.z);
+  float tFar  = min(min(tMax3.x, tMax3.y), tMax3.z);
+  if (tNear > tFar || tFar < T_MIN || tFar >= best.t) return false;
+
+  best.t = tFar;
+  best.pos = ro + rd * tFar;
+  best.frontFace = true;
+  best.roughness = 1.0;
+  best.ior = 1.5;
+
+  if (tMax3.x <= tMax3.y && tMax3.x <= tMax3.z) {
+    if (rd.x < 0.0) {
+      // Left Wall (x = -1): Iconic Crimson Red
+      best.normal = vec3(1.0, 0.0, 0.0);
+      best.matType = MAT_DIFFUSE;
+      best.albedo = uLeftWallColor;
+    } else {
+      // Right Wall (x = +1): Iconic Emerald Green
+      best.normal = vec3(-1.0, 0.0, 0.0);
+      best.matType = MAT_DIFFUSE;
+      best.albedo = uRightWallColor;
+    }
+  } else if (tMax3.y <= tMax3.z) {
+    if (rd.y < 0.0) {
+      // Floor (y = -1): White Matte Floor
+      best.normal = vec3(0.0, 1.0, 0.0);
+      best.matType = MAT_DIFFUSE;
+      best.albedo = uNeutralWallColor;
+    } else {
+      // Ceiling (y = +1): Central Warm Rectangular Area Light + Bezel + White Ceiling
+      best.normal = vec3(0.0, -1.0, 0.0);
+      if (abs(best.pos.x) <= LIGHT_HX && abs(best.pos.z) <= LIGHT_HZ) {
+        best.matType = MAT_LIGHT;
+        best.albedo = vec3(1.0);
+      } else if (abs(best.pos.x) <= LIGHT_HX + 0.028 && abs(best.pos.z) <= LIGHT_HZ + 0.028) {
+        best.matType = MAT_DIFFUSE;
+        best.albedo = vec3(0.08, 0.085, 0.095);
+      } else {
+        best.matType = MAT_DIFFUSE;
+        best.albedo = uNeutralWallColor;
+      }
+    }
+  } else {
+    if (rd.z < 0.0) {
+      // Back Wall (z = -1): Matte White (or Mirror Portal in Kaleidoscope Preset)
+      best.normal = vec3(0.0, 0.0, 1.0);
+      if (uKaleidoscope > 0.5 && abs(best.pos.x) < 0.78 && abs(best.pos.y) < 0.78) {
+        best.matType = MAT_METAL;
+        best.albedo = vec3(0.93, 0.95, 0.97);
+        best.roughness = 0.012;
+      } else {
+        best.matType = MAT_DIFFUSE;
+        best.albedo = uNeutralWallColor;
+      }
+    } else {
+      // Front Wall (z = +1): Closed box wall with dark studio aperture panel for crisp sphere reflections
+      best.normal = vec3(0.0, 0.0, -1.0);
+      best.matType = MAT_DIFFUSE;
+      if (abs(best.pos.x) < 0.54 && abs(best.pos.y) < 0.54) {
+        best.albedo = vec3(0.10, 0.105, 0.12);
+      } else {
+        best.albedo = uNeutralWallColor * 0.86;
+      }
+    }
+  }
+  return true;
+}
+
+bool occludedByObjects(vec3 ro, vec3 rd, float maxDist) {
+  // 1. Hero Dielectric Glass Sphere
+  if (hitSphereShadow(ro, rd, vec3(uHeroX, -0.68, 0.34), 0.32, maxDist)) return true;
+  // 2. Large Conductor Metal Sphere
+  if (hitSphereShadow(ro, rd, vec3(0.44, -0.62, -0.38), 0.38, maxDist)) return true;
+  // 3. Accent Conductor Sphere atop Tall Block
+  if (hitSphereShadow(ro, rd, vec3(-0.46, 0.25, -0.46), 0.17, maxDist)) return true;
+  // 4. Tall Rotated Matte/Mirror Block (angle = 0.384 rad: cos=0.92718, sin=0.37461)
+  if (hitOBBShadow(ro, rd, vec3(-0.46, -0.46, -0.46), vec3(0.24, 0.54, 0.24), 0.92718, 0.37461, maxDist)) return true;
+  // 5. Small Rotated Matte Cube (angle = -0.488 rad: cos=0.88328, sin=-0.46885)
+  if (hitOBBShadow(ro, rd, vec3(-0.04, -0.84, -0.78), vec3(0.15, 0.16, 0.15), 0.88328, -0.46885, maxDist)) return true;
+  return false;
+}
+
+bool intersectScene(vec3 ro, vec3 rd, inout HitInfo hit) {
+  hit.t = T_MAX;
+  bool anyHit = false;
+  if (hitCornellBox(ro, rd, hit)) anyHit = true;
+  if (!anyHit) return false; // Ray missed [-1, 1]^3 completely
+
+  // Test interior 3D objects
+  // 1. Hero Dielectric Glass Sphere (Snell + Schlick Fresnel + TIR)
+  hitSphere(ro, rd, vec3(uHeroX, -0.68, 0.34), 0.32, MAT_DIELECTRIC, uGlassSigmaA, 0.0, uGlassIOR, hit);
+
+  // 2. Large Conductor Metal Sphere (Adjustable GGX Roughness)
+  hitSphere(ro, rd, vec3(0.44, -0.62, -0.38), 0.38, MAT_METAL, uMetalF0, uMetalRoughness, 1.5, hit);
+
+  // 3. Accent Brushed Gold / Copper Sphere atop Tall Block
+  float accentRough = uKaleidoscope > 0.5 ? 0.02 : 0.13;
+  hitSphere(ro, rd, vec3(-0.46, 0.25, -0.46), 0.17, MAT_METAL, uAccentF0, accentRough, 1.5, hit);
+
+  // 4. Tall Rotated Cuboid (Matte White in Classic/Sunset, Polished Monolith in Kaleidoscope)
+  int tallMat = uKaleidoscope > 0.5 ? MAT_METAL : MAT_DIFFUSE;
+  vec3 tallAlb = uKaleidoscope > 0.5 ? vec3(0.91, 0.92, 0.95) : vec3(0.79, 0.78, 0.75);
+  hitOBB(ro, rd, vec3(-0.46, -0.46, -0.46), vec3(0.24, 0.54, 0.24), 0.92718, 0.37461, tallMat, tallAlb, 0.03, hit);
+
+  // 5. Small Rotated Matte White Cube
+  hitOBB(ro, rd, vec3(-0.04, -0.84, -0.78), vec3(0.15, 0.16, 0.15), 0.88328, -0.46885, MAT_DIFFUSE, vec3(0.80, 0.79, 0.76), 1.0, hit);
+
+  return hit.t < T_MAX;
+}
+
+vec3 tracePath(vec3 rayOrig, vec3 rayDir, inout SEED_T seed) {
+  vec3 radiance = vec3(0.0);
+  vec3 throughput = vec3(1.0);
+  vec3 ro = rayOrig;
+  vec3 rd = rayDir;
+
+  bool lastBounceSpecular = true;
+  float lastBsdfPdf = 1.0;
+
+  for (int bounce = 0; bounce < 8; bounce++) {
+    if (bounce >= uMaxBounces) break;
+
+    HitInfo hit;
+    if (!intersectScene(ro, rd, hit)) {
+      if (bounce == 0) {
+        // Subtle studio dark gradient outside the Cornell Box silhouette
+        radiance += vec3(0.008, 0.010, 0.015);
+      }
+      break;
+    }
+
+    // Beer-Lambert internal glass absorption when ray traveled inside dielectric
+    if (hit.matType == MAT_DIELECTRIC && !hit.frontFace) {
+      throughput *= exp(-hit.albedo * hit.t);
+    }
+
+    // 1. Hit Ceiling Area Light
+    if (hit.matType == MAT_LIGHT) {
+      float cosLight = dot(LIGHT_NORMAL, -rd);
+      if (cosLight > 0.0) {
+        if (bounce == 0 || lastBounceSpecular) {
+          radiance += throughput * uLightEmission;
+        } else {
+          float dist2 = hit.t * hit.t;
+          float pdfLight = dist2 / max(1e-6, LIGHT_AREA * cosLight);
+          float wBsdf = (lastBsdfPdf * lastBsdfPdf) / max(1e-8, pdfLight * pdfLight + lastBsdfPdf * lastBsdfPdf);
+          radiance += throughput * uLightEmission * wBsdf;
+        }
+      }
+      break;
+    }
+
+    // 2. Diffuse Surface (Next Event Estimation + MIS + Cosine-Weighted Hemisphere Sampling)
+    if (hit.matType == MAT_DIFFUSE) {
+      // Direct Light NEE on Rectangular Area Light
+      vec3 lightPt = vec3(
+        (rand(seed) * 2.0 - 1.0) * LIGHT_HX,
+        0.9994,
+        (rand(seed) * 2.0 - 1.0) * LIGHT_HZ
+      );
+      vec3 toLight = lightPt - hit.pos;
+      float dist2 = dot(toLight, toLight);
+      float dist = sqrt(max(1e-6, dist2));
+      vec3 wi = toLight / dist;
+      float cosSurf = dot(hit.normal, wi);
+      float cosLight = dot(LIGHT_NORMAL, -wi);
+
+      if (cosSurf > 1e-4 && cosLight > 1e-4) {
+        if (!occludedByObjects(hit.pos + hit.normal * 0.0016, wi, dist - 0.003)) {
+          float pdfLight = dist2 / max(1e-6, LIGHT_AREA * cosLight);
+          float pdfBsdf = cosSurf * INV_PI;
+          float wLight = (pdfLight * pdfLight) / max(1e-8, pdfLight * pdfLight + pdfBsdf * pdfBsdf);
+          radiance += throughput * (hit.albedo * INV_PI) * uLightEmission * (cosSurf / pdfLight) * wLight;
+        }
+      }
+
+      // Indirect Bounce: Cosine-Weighted Hemisphere Importance Sampling
+      float bsdfPdf;
+      vec3 nextDir = sampleCosineHemisphere(hit.normal, seed, bsdfPdf);
+      throughput *= hit.albedo;
+      ro = hit.pos + hit.normal * 0.0015;
+      rd = nextDir;
+      lastBounceSpecular = false;
+      lastBsdfPdf = bsdfPdf;
+    }
+    // 3. Conductor Metal (GGX Microfacet Importance Sampling + Schlick Fresnel + MIS for Rough Metal)
+    else if (hit.matType == MAT_METAL) {
+      float rough = clamp(hit.roughness, 0.0, 0.88);
+      if (rough < 0.025) {
+        vec3 reflDir = reflect(rd, hit.normal);
+        float VoN = max(0.0, dot(-rd, hit.normal));
+        throughput *= schlickFresnelVec(VoN, hit.albedo);
+        ro = hit.pos + hit.normal * 0.0015;
+        rd = normalize(reflDir);
+        lastBounceSpecular = true;
+        lastBsdfPdf = 1.0;
+      } else {
+        float alpha = max(0.002, rough * rough);
+        vec3 V = -rd;
+        float NoV = max(1e-4, dot(hit.normal, V));
+
+        // Direct Light NEE for rough GGX metal
+        vec3 lightPt = vec3(
+          (rand(seed) * 2.0 - 1.0) * LIGHT_HX,
+          0.9994,
+          (rand(seed) * 2.0 - 1.0) * LIGHT_HZ
+        );
+        vec3 toLight = lightPt - hit.pos;
+        float dist2 = dot(toLight, toLight);
+        float dist = sqrt(max(1e-6, dist2));
+        vec3 wi = toLight / dist;
+        float NoL_nee = dot(hit.normal, wi);
+        float cosLight = dot(LIGHT_NORMAL, -wi);
+        if (NoL_nee > 1e-4 && cosLight > 1e-4) {
+          if (!occludedByObjects(hit.pos + hit.normal * 0.0016, wi, dist - 0.003)) {
+            vec3 H_nee = normalize(V + wi);
+            float NoH_nee = max(1e-4, dot(hit.normal, H_nee));
+            float VoH_nee = max(1e-4, dot(V, H_nee));
+            float D_nee = ggxD(NoH_nee, alpha);
+            float G_nee = ggxG(NoV, NoL_nee, alpha);
+            vec3 F_nee = schlickFresnelVec(VoH_nee, hit.albedo);
+            vec3 brdf_nee = (D_nee * G_nee * F_nee) / max(1e-5, 4.0 * NoV * NoL_nee);
+            float pdfBsdf_nee = (D_nee * NoH_nee) / max(1e-5, 4.0 * VoH_nee);
+            float pdfLight = dist2 / max(1e-6, LIGHT_AREA * cosLight);
+            float wLight = (pdfLight * pdfLight) / max(1e-8, pdfLight * pdfLight + pdfBsdf_nee * pdfBsdf_nee);
+            radiance += throughput * brdf_nee * uLightEmission * (NoL_nee / pdfLight) * wLight;
+          }
+        }
+
+        // GGX Half-Vector Importance Sampling
+        float u1 = rand(seed);
+        float u2 = rand(seed);
+        float phi = TWO_PI * u1;
+        float cosThetaH = sqrt(max(0.0, (1.0 - u2) / max(1e-6, 1.0 + (alpha * alpha - 1.0) * u2)));
+        float sinThetaH = sqrt(max(0.0, 1.0 - cosThetaH * cosThetaH));
+        vec3 t1, t2;
+        buildONB(hit.normal, t1, t2);
+        vec3 H = normalize(t1 * (sinThetaH * cos(phi)) + t2 * (sinThetaH * sin(phi)) + hit.normal * cosThetaH);
+        vec3 L = reflect(-V, H);
+        float NoL = dot(hit.normal, L);
+        if (NoL <= 1e-5) break;
+
+        float NoH = max(1e-4, dot(hit.normal, H));
+        float VoH = max(1e-4, dot(V, H));
+        vec3 F = schlickFresnelVec(VoH, hit.albedo);
+        float G = ggxG(NoV, NoL, alpha);
+        float D = ggxD(NoH, alpha);
+        throughput *= F * (G * VoH / max(1e-5, NoV * NoH));
+        ro = hit.pos + hit.normal * 0.0015;
+        rd = normalize(L);
+        lastBounceSpecular = false;
+        lastBsdfPdf = (D * NoH) / max(1e-5, 4.0 * VoH);
+      }
+    }
+    // 4. Dielectric Glass (Exact Snell's Law + Schlick Fresnel + Internal/External Total Reflection)
+    else if (hit.matType == MAT_DIELECTRIC) {
+      float etaRatio = hit.frontFace ? (1.0 / max(1.0001, hit.ior)) : max(1.0001, hit.ior);
+      float cosThetaI = min(dot(-rd, hit.normal), 1.0);
+      float sinThetaI2 = max(0.0, 1.0 - cosThetaI * cosThetaI);
+      float sinThetaT2 = etaRatio * etaRatio * sinThetaI2;
+      bool totalInternalReflection = sinThetaT2 > 1.0;
+
+      float fresnel;
+      if (totalInternalReflection) {
+        fresnel = 1.0;
+      } else {
+        float cosForFresnel = hit.frontFace ? cosThetaI : sqrt(max(0.0, 1.0 - sinThetaT2));
+        fresnel = schlickFresnelDielectric(cosForFresnel, hit.ior);
+      }
+
+      if (totalInternalReflection || rand(seed) < fresnel) {
+        ro = hit.pos + hit.normal * 0.0015;
+        rd = normalize(reflect(rd, hit.normal));
+      } else {
+        vec3 rPerp = etaRatio * (rd + cosThetaI * hit.normal);
+        vec3 rPara = -sqrt(max(0.0, 1.0 - dot(rPerp, rPerp))) * hit.normal;
+        ro = hit.pos - hit.normal * 0.0015;
+        rd = normalize(rPerp + rPara);
+      }
+      lastBounceSpecular = true;
+      lastBsdfPdf = 1.0;
+    }
+
+    // Unbiased Russian Roulette Path Termination after bounce >= 3
+    if (bounce >= 3) {
+      float pSurvive = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+      if (rand(seed) > pSurvive) break;
+      throughput /= pSurvive;
+    }
+  }
+
+  return radiance;
+}
+
+void main() {
+  vec2 pix = gl_FragCoord.xy;
+  vec2 uv = pix / uResolution;
+
+#ifdef IS_WEBGL2
+  uvec2 upix = uvec2(max(vec2(0.0), pix));
+  uint seed = upix.x * 1973u + upix.y * 9277u + uint(uFrame) * 26699u + uint(uSeedSalt) * 104729u + 7919u;
+  pcgNext(seed);
+  pcgNext(seed);
+#else
+  vec4 seed = vec4(pix.x, pix.y, float(uFrame) * 1.37 + float(uSeedSalt) * 17.13, float(uFrame) * 0.73);
+  rand(seed);
+#endif
+
+  // Sub-pixel random jitter for unbiased stochastic anti-aliasing
+  vec2 jitter = vec2(rand(seed), rand(seed));
+  vec2 ndc = ((pix - 0.5 + jitter) / uResolution) * 2.0 - 1.0;
+  ndc.x += uViewShiftX;
+  ndc.x *= uResolution.x / max(1.0, uResolution.y);
+
+  vec3 pinholeDir = normalize(
+    uCamFwd +
+    (ndc.x * uTanHalfFov) * uCamRight +
+    (ndc.y * uTanHalfFov) * uCamUp
+  );
+
+  // Thin-Lens Depth of Field camera model
+  vec3 rayOrigin = uCamPos;
+  vec3 rayDir = pinholeDir;
+  if (uAperture > 0.0001) {
+    float ft = uFocusDist / max(0.05, dot(pinholeDir, uCamFwd));
+    vec3 focusPoint = uCamPos + pinholeDir * ft;
+    vec2 lensOffset = sampleApertureDisk(seed) * uAperture;
+    rayOrigin = uCamPos + uCamRight * lensOffset.x + uCamUp * lensOffset.y;
+    rayDir = normalize(focusPoint - rayOrigin);
+  }
+
+  vec3 sampleRad = tracePath(rayOrigin, rayDir, seed);
+
+#ifdef IS_WEBGL2
+  if (any(isnan(sampleRad)) || any(isinf(sampleRad))) {
+    sampleRad = vec3(0.0);
+  }
+#endif
+  sampleRad = clamp(sampleRad, vec3(0.0), vec3(64.0));
+
+  vec3 accumLinear = sampleRad;
+  if (uFrame > 0) {
+    vec3 prevEnc = TEX2D(uPrevAccumTex, uv).rgb;
+    vec3 prevLinear = decodeAccum(prevEnc);
+    float weight = 1.0 / float(uFrame + 1);
+    accumLinear = mix(prevLinear, sampleRad, weight);
+  }
+
+  outFragColor = vec4(encodeAccum(accumLinear, seed), 1.0);
+}
+`;
+        return header + prngCode + encodingHelpers + body;
+      }
+
+      function buildDisplayFragSource(isWebGL2, isRGBA8Fallback) {
+        const header = isWebGL2
+          ? `#version 300 es
+precision highp float;
+out vec4 outFragColor;
+#define TEX2D texture
+`
+          : `precision highp float;
+#define outFragColor gl_FragColor
+#define TEX2D texture2D
+`;
+        const decodeHelper = isRGBA8Fallback
+          ? `
+const float RGBA8_HDR_K = 0.24;
+vec3 decodeAccum(vec3 enc) {
+  vec3 c = clamp(enc, vec3(0.0), vec3(0.996));
+  return c / max(vec3(1e-4), (1.0 - c) * RGBA8_HDR_K);
+}
+`
+          : `vec3 decodeAccum(vec3 enc) { return enc; }`;
+
+        return header + decodeHelper + `
+uniform sampler2D uAccumTex;
+uniform vec2 uResolution;
+
+// ACES Filmic Tone Mapping (Stephen Hill RRT + ODT Fit — preserves warm highlights & red/green hue purity)
+vec3 acesFilmic(vec3 x) {
+  // sRGB/Rec.709 linear -> AP1/ACES input matrix
+  vec3 a = vec3(
+    0.59719 * x.r + 0.35458 * x.g + 0.04823 * x.b,
+    0.07600 * x.r + 0.90834 * x.g + 0.01566 * x.b,
+    0.02840 * x.r + 0.13383 * x.g + 0.83777 * x.b
+  );
+  // RRT and ODT curve fit
+  vec3 num = a * (a + 0.0245786) - 0.000090537;
+  vec3 den = a * (0.983729 * a + 0.4329510) + 0.238081;
+  vec3 c = num / max(vec3(1e-6), den);
+  // ACES -> sRGB linear output matrix
+  vec3 outLin = vec3(
+     1.60475 * c.r - 0.53108 * c.g - 0.07367 * c.b,
+    -0.10208 * c.r + 1.10813 * c.g - 0.00605 * c.b,
+    -0.00327 * c.r - 0.07276 * c.g + 1.07602 * c.b
+  );
+  return clamp(outLin, 0.0, 1.0);
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 linearRadiance = decodeAccum(TEX2D(uAccumTex, uv).rgb);
+
+  // Calibrated photographic exposure before ACES Filmic tone mapping
+  vec3 exposed = linearRadiance * 1.32;
+  vec3 mapped = acesFilmic(exposed);
+
+  // sRGB Gamma Correction: pow(color, 1 / 2.2)
+  vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
+
+  // Subtle 8-bit triangular gradient de-banding dither
+  float d = fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)));
+  d = fract(52.9829189 * d) - 0.5;
+  srgb = clamp(srgb + d / 255.0, 0.0, 1.0);
+
+  outFragColor = vec4(srgb, 1.0);
+}
+`;
+      }
+
+      function buildVertSource(isWebGL2) {
+        return isWebGL2
+          ? `#version 300 es
+in vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`
+          : `attribute vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+      }
+
+      // =========================================================================
+      // 4. WebGL2 / WebGL1 Context + Ping-Pong FBO Pipeline Initialization
+      // =========================================================================
+      const canvas = document.getElementById('gl-canvas');
+      const ctxOpts = {
+        antialias: false,
+        depth: false,
+        stencil: false,
+        alpha: false,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance'
+      };
+
+      let gl = canvas.getContext('webgl2', ctxOpts);
+      let isWebGL2 = Boolean(gl);
+      if (!gl) {
+        gl = canvas.getContext('webgl', ctxOpts) || canvas.getContext('experimental-webgl', ctxOpts);
+        isWebGL2 = false;
+      }
+
+      const fallbackBanner = document.getElementById('fallback-banner');
+      const pipelineBadge = document.getElementById('pipeline-badge');
+
+      if (!gl) {
+        fallbackBanner.textContent = '当前环境未启用 WebGL GPU 加速，无法创建渲染上下文。请在浏览器设置中开启硬件加速。';
+        fallbackBanner.classList.add('visible');
+        pipelineBadge.textContent = 'WebGL Unavailable';
+        pipelineBadge.classList.add('fallback');
+        return;
+      }
+
+      // Probe best available renderable texture format for Ping-Pong accumulation FBOs
+      function probeRenderTargetFormat() {
+        function testFormat(internalFormat, format, type) {
+          const tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          let ok = false;
+          try {
+            gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, 4, 4, 0, format, type, null);
+            const fbo = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+            ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE && gl.getError() === gl.NO_ERROR;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.deleteFramebuffer(fbo);
+          } catch (_) {
+            ok = false;
+          }
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          gl.deleteTexture(tex);
+          // Drain any residual GL error from probe
+          while (gl.getError() !== gl.NO_ERROR) { /* clear */ }
+          return ok;
+        }
+
+        if (isWebGL2) {
+          const extFloat = gl.getExtension('EXT_color_buffer_float');
+          if (extFloat) {
+            if (testFormat(gl.RGBA32F, gl.RGBA, gl.FLOAT)) {
+              return {
+                internalFormat: gl.RGBA32F,
+                format: gl.RGBA,
+                type: gl.FLOAT,
+                isRGBA8: false,
+                badge: 'WebGL2 · RGBA32F',
+                fallbackNote: ''
+              };
+            }
+            if (testFormat(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)) {
+              return {
+                internalFormat: gl.RGBA16F,
+                format: gl.RGBA,
+                type: gl.HALF_FLOAT,
+                isRGBA8: false,
+                badge: 'WebGL2 · RGBA16F',
+                fallbackNote: ''
+              };
+            }
+          }
+          const extHalf2 = gl.getExtension('EXT_color_buffer_half_float');
+          if (extHalf2 && testFormat(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT)) {
+            return {
+              internalFormat: gl.RGBA16F,
+              format: gl.RGBA,
+              type: gl.HALF_FLOAT,
+              isRGBA8: false,
+              badge: 'WebGL2 · RGBA16F',
+              fallbackNote: ''
+            };
+          }
+          return {
+            internalFormat: gl.RGBA8,
+            format: gl.RGBA,
+            type: gl.UNSIGNED_BYTE,
+            isRGBA8: true,
+            badge: 'WebGL2 · RGBA8 Fallback',
+            fallbackNote: '未检测到 EXT_color_buffer_float 浮点渲染缓冲扩展，已自动回退至带 HDR 压缩与随机抖动舍入的 RGBA8 近似累积管线。'
+          };
+        } else {
+          const extFloat1 = gl.getExtension('OES_texture_float');
+          gl.getExtension('WEBGL_color_buffer_float');
+          if (extFloat1 && testFormat(gl.RGBA, gl.RGBA, gl.FLOAT)) {
+            return {
+              internalFormat: gl.RGBA,
+              format: gl.RGBA,
+              type: gl.FLOAT,
+              isRGBA8: false,
+              badge: 'WebGL1 · Float32',
+              fallbackNote: ''
+            };
+          }
+          const extHalf1 = gl.getExtension('OES_texture_half_float');
+          gl.getExtension('EXT_color_buffer_half_float');
+          if (extHalf1 && testFormat(gl.RGBA, gl.RGBA, extHalf1.HALF_FLOAT_OES)) {
+            return {
+              internalFormat: gl.RGBA,
+              format: gl.RGBA,
+              type: extHalf1.HALF_FLOAT_OES,
+              isRGBA8: false,
+              badge: 'WebGL1 · Float16',
+              fallbackNote: ''
+            };
+          }
+          return {
+            internalFormat: gl.RGBA,
+            format: gl.RGBA,
+            type: gl.UNSIGNED_BYTE,
+            isRGBA8: true,
+            badge: 'WebGL1 · RGBA8 Fallback',
+            fallbackNote: '当前设备不支持浮点纹理渲染目标，已平滑回退至带 HDR 映射与随机抖动的 RGBA8 近似渐进累积模式。'
+          };
+        }
+      }
+
+      const rtFormat = probeRenderTargetFormat();
+      pipelineBadge.textContent = rtFormat.badge;
+      if (rtFormat.isRGBA8) {
+        pipelineBadge.classList.add('fallback');
+        fallbackBanner.textContent = rtFormat.fallbackNote;
+        fallbackBanner.classList.add('visible');
+      }
+
+      function compileShader(type, src) {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          const log = gl.getShaderInfoLog(sh);
+          gl.deleteShader(sh);
+          throw new Error('GLSL Compile Error: ' + log);
+        }
+        return sh;
+      }
+
+      function createProgram(vsSrc, fsSrc) {
+        const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+        const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.bindAttribLocation(prog, 0, 'aPos');
+        gl.linkProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          const log = gl.getProgramInfoLog(prog);
+          gl.deleteProgram(prog);
+          throw new Error('GLSL Link Error: ' + log);
+        }
+        return prog;
+      }
+
+      const vertSrc = buildVertSource(isWebGL2);
+      const traceProg = createProgram(vertSrc, buildPathTraceFragSource(isWebGL2, rtFormat.isRGBA8));
+      const displayProg = createProgram(vertSrc, buildDisplayFragSource(isWebGL2, rtFormat.isRGBA8));
+
+      // Fullscreen Quad Geometry ([-1, 1]^2)
+      const quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+        gl.STATIC_DRAW
+      );
+
+      if (isWebGL2) {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+      }
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+      // Uniform Location Cache
+      const traceLocs = {
+        uPrevAccumTex: gl.getUniformLocation(traceProg, 'uPrevAccumTex'),
+        uResolution: gl.getUniformLocation(traceProg, 'uResolution'),
+        uFrame: gl.getUniformLocation(traceProg, 'uFrame'),
+        uSeedSalt: gl.getUniformLocation(traceProg, 'uSeedSalt'),
+        uMaxBounces: gl.getUniformLocation(traceProg, 'uMaxBounces'),
+        uCamPos: gl.getUniformLocation(traceProg, 'uCamPos'),
+        uCamFwd: gl.getUniformLocation(traceProg, 'uCamFwd'),
+        uCamRight: gl.getUniformLocation(traceProg, 'uCamRight'),
+        uCamUp: gl.getUniformLocation(traceProg, 'uCamUp'),
+        uTanHalfFov: gl.getUniformLocation(traceProg, 'uTanHalfFov'),
+        uViewShiftX: gl.getUniformLocation(traceProg, 'uViewShiftX'),
+        uAperture: gl.getUniformLocation(traceProg, 'uAperture'),
+        uFocusDist: gl.getUniformLocation(traceProg, 'uFocusDist'),
+        uLightEmission: gl.getUniformLocation(traceProg, 'uLightEmission'),
+        uLeftWallColor: gl.getUniformLocation(traceProg, 'uLeftWallColor'),
+        uRightWallColor: gl.getUniformLocation(traceProg, 'uRightWallColor'),
+        uNeutralWallColor: gl.getUniformLocation(traceProg, 'uNeutralWallColor'),
+        uMetalF0: gl.getUniformLocation(traceProg, 'uMetalF0'),
+        uAccentF0: gl.getUniformLocation(traceProg, 'uAccentF0'),
+        uGlassSigmaA: gl.getUniformLocation(traceProg, 'uGlassSigmaA'),
+        uGlassIOR: gl.getUniformLocation(traceProg, 'uGlassIOR'),
+        uMetalRoughness: gl.getUniformLocation(traceProg, 'uMetalRoughness'),
+        uHeroX: gl.getUniformLocation(traceProg, 'uHeroX'),
+        uKaleidoscope: gl.getUniformLocation(traceProg, 'uKaleidoscope')
+      };
+
+      const displayLocs = {
+        uAccumTex: gl.getUniformLocation(displayProg, 'uAccumTex'),
+        uResolution: gl.getUniformLocation(displayProg, 'uResolution')
+      };
+
+      // Ping-Pong Double Framebuffers
+      const pingPong = [
+        { tex: null, fbo: null },
+        { tex: null, fbo: null }
+      ];
+      let readIdx = 0;
+      let renderW = 0;
+      let renderH = 0;
+
+      function createOrResizePingPong(width, height) {
+        renderW = Math.max(64, Math.floor(width));
+        renderH = Math.max(64, Math.floor(height));
+        canvas.width = renderW;
+        canvas.height = renderH;
+
+        for (let i = 0; i < 2; i++) {
+          if (pingPong[i].tex) gl.deleteTexture(pingPong[i].tex);
+          if (pingPong[i].fbo) gl.deleteFramebuffer(pingPong[i].fbo);
+
+          const tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            rtFormat.internalFormat,
+            renderW,
+            renderH,
+            0,
+            rtFormat.format,
+            rtFormat.type,
+            null
+          );
+
+          const fbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+
+          pingPong[i].tex = tex;
+          pingPong[i].fbo = fbo;
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        resetAccumulation(false);
+        document.getElementById('hud-res').textContent = `${renderW} × ${renderH}`;
+      }
+
+      function syncCanvasSize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        const targetW = Math.round(window.innerWidth * dpr * state.resScale);
+        const targetH = Math.round(window.innerHeight * dpr * state.resScale);
+        if (targetW !== renderW || targetH !== renderH) {
+          createOrResizePingPong(targetW, targetH);
+        }
+      }
+
+      function resetAccumulation(unpause = true) {
+        state.frame = 0;
+        state.seedSalt = (state.seedSalt + 1) % 65521;
+        if (unpause && state.isPaused) {
+          setPaused(false);
+        }
+      }
+
+      // =========================================================================
+      // 5. Render Loop: Ping-Pong Accumulation Pass + ACES Filmic Display Pass
+      // =========================================================================
+      function renderAccumulationStep() {
+        const writeIdx = 1 - readIdx;
+        const { pos, fwd, right, up } = getCameraVectors();
+        const tanHalfFov = Math.tan((state.fovDeg * 0.5 * Math.PI) / 180.0);
+        const linLight = kelvinToLinearNormalized(state.lightKelvin);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pingPong[writeIdx].fbo);
+        gl.viewport(0, 0, renderW, renderH);
+        gl.useProgram(traceProg);
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, pingPong[readIdx].tex);
+        gl.uniform1i(traceLocs.uPrevAccumTex, 0);
+
+        gl.uniform2f(traceLocs.uResolution, renderW, renderH);
+        gl.uniform1i(traceLocs.uFrame, state.frame);
+        gl.uniform1i(traceLocs.uSeedSalt, state.seedSalt);
+        gl.uniform1i(traceLocs.uMaxBounces, state.maxBounces);
+
+        gl.uniform3f(traceLocs.uCamPos, pos[0], pos[1], pos[2]);
+        gl.uniform3f(traceLocs.uCamFwd, fwd[0], fwd[1], fwd[2]);
+        gl.uniform3f(traceLocs.uCamRight, right[0], right[1], right[2]);
+        gl.uniform3f(traceLocs.uCamUp, up[0], up[1], up[2]);
+        gl.uniform1f(traceLocs.uTanHalfFov, tanHalfFov);
+        gl.uniform1f(traceLocs.uViewShiftX, getViewShiftX());
+        gl.uniform1f(traceLocs.uAperture, state.aperture);
+        gl.uniform1f(traceLocs.uFocusDist, state.focusDist);
+
+        gl.uniform3f(
+          traceLocs.uLightEmission,
+          linLight[0] * state.lightIntensity,
+          linLight[1] * state.lightIntensity,
+          linLight[2] * state.lightIntensity
+        );
+        gl.uniform3f(traceLocs.uLeftWallColor, state.leftWall[0], state.leftWall[1], state.leftWall[2]);
+        gl.uniform3f(traceLocs.uRightWallColor, state.rightWall[0], state.rightWall[1], state.rightWall[2]);
+        gl.uniform3f(traceLocs.uNeutralWallColor, state.neutralWall[0], state.neutralWall[1], state.neutralWall[2]);
+        gl.uniform3f(traceLocs.uMetalF0, state.metalF0[0], state.metalF0[1], state.metalF0[2]);
+        gl.uniform3f(traceLocs.uAccentF0, state.accentF0[0], state.accentF0[1], state.accentF0[2]);
+        gl.uniform3f(traceLocs.uGlassSigmaA, state.glassSigmaA[0], state.glassSigmaA[1], state.glassSigmaA[2]);
+        gl.uniform1f(traceLocs.uGlassIOR, state.glassIOR);
+        gl.uniform1f(traceLocs.uMetalRoughness, state.metalRoughness);
+        gl.uniform1f(traceLocs.uHeroX, state.heroX);
+        gl.uniform1f(traceLocs.uKaleidoscope, state.kaleidoscope);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        readIdx = writeIdx;
+        state.frame += 1;
+      }
+
+      function renderDisplayPass() {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, renderW, renderH);
+        gl.useProgram(displayProg);
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, pingPong[readIdx].tex);
+        gl.uniform1i(displayLocs.uAccumTex, 0);
+        gl.uniform2f(displayLocs.uResolution, renderW, renderH);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+
+      // HUD DOM References
+      const elHudSpp = document.getElementById('hud-spp');
+      const elHudFps = document.getElementById('hud-fps');
+      const elHudState = document.getElementById('hud-state-text');
+      const elHudPct = document.getElementById('hud-pct');
+      const elHudBar = document.getElementById('hud-progress-bar');
+      const elStatusDot = document.getElementById('status-dot');
+
+      let fpsFrames = 0;
+      let fpsLastTime = performance.now();
+      let currentFps = 60;
+
+      function updateTelemetryHUD() {
+        const spp = state.frame;
+        elHudSpp.textContent = spp.toLocaleString();
+
+        const refTarget = 256;
+        const pct = Math.min(100, Math.round((spp / refTarget) * 100));
+        elHudBar.style.width = `${Math.max(2, pct)}%`;
+        elHudPct.textContent = spp >= refTarget ? `${spp} SPP · 电影静帧级` : `${pct}% (基准 ${refTarget} SPP)`;
+
+        if (state.isPaused) {
+          elStatusDot.className = 'status-dot paused';
+          elHudState.textContent = '已暂停渐进累积 · 画面锁定';
+        } else if (spp < 96) {
+          elStatusDot.className = 'status-dot converging';
+          elHudState.textContent = '蒙特卡洛路径采样快速降噪中...';
+        } else {
+          elStatusDot.className = 'status-dot';
+          elHudState.textContent = '全局光照持续无偏精密收敛中';
+        }
+      }
+
+      function animate(now) {
+        syncCanvasSize();
+
+        if (!state.isPaused || state.frame === 0) {
+          renderAccumulationStep();
+          renderDisplayPass();
+        }
+
+        fpsFrames++;
+        const dt = now - fpsLastTime;
+        if (dt >= 400) {
+          currentFps = Math.round((fpsFrames * 1000) / dt);
+          elHudFps.textContent = state.isPaused ? 'PAUSED' : `${currentFps} FPS`;
+          fpsFrames = 0;
+          fpsLastTime = now;
+        }
+        updateTelemetryHUD();
+
+        requestAnimationFrame(animate);
+      }
+
+      // =========================================================================
+      // 6. Interactive Orbit, Zoom, Direct Sphere Drag & Auto-Focus Raycasting
+      // =========================================================================
+      let pointerDown = false;
+      let activePointerId = null;
+      let lastX = 0;
+      let lastY = 0;
+      let dragMode = 'orbit'; // 'orbit' | 'sphere'
+
+      function setHeroSphereX(val) {
+        const clamped = Math.max(-0.58, Math.min(0.58, val));
+        state.heroX = clamped;
+        const slider = document.getElementById('ctrl-sphere-x');
+        slider.value = clamped.toFixed(2);
+        syncSliderStyle(slider);
+        document.getElementById('val-sphere-x').textContent = (clamped >= 0 ? '+' : '') + clamped.toFixed(2);
+        resetAccumulation(true);
+      }
+
+      function setFocusDistance(val, label) {
+        const clamped = Math.max(1.20, Math.min(4.80, val));
+        state.focusDist = clamped;
+        const slider = document.getElementById('ctrl-focus');
+        slider.value = clamped.toFixed(2);
+        syncSliderStyle(slider);
+        document.getElementById('val-focus').textContent = `${clamped.toFixed(2)} m`;
+        resetAccumulation(true);
+        if (label) {
+          showToast(`已自动对焦: ${label} (${clamped.toFixed(2)} m)`);
+        }
+      }
+
+      canvas.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        pointerDown = true;
+        activePointerId = e.pointerId;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        dragMode = (e.shiftKey || state.sphereDragMode) ? 'sphere' : 'orbit';
+        canvas.classList.add('dragging');
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) { /* ignore */ }
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (!pointerDown || e.pointerId !== activePointerId) return;
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
+
+        if (dragMode === 'sphere' || e.shiftKey) {
+          // Project screen horizontal drag onto world X accounting for camera yaw
+          const cosYaw = Math.cos(state.camYaw);
+          const signFactor = cosYaw >= 0 ? 1 : -1;
+          const worldDelta = (dx / Math.max(320, window.innerWidth)) * 2.2 * signFactor;
+          setHeroSphereX(state.heroX + worldDelta);
+        } else {
+          // Free 360-degree horizontal orbit + smart elevation constraints preventing wall/floor obstruction
+          state.camYaw -= dx * 0.0068;
+          state.camPitch = Math.max(-0.38, Math.min(0.82, state.camPitch + dy * 0.0062));
+          resetAccumulation(true);
+        }
+      });
+
+      function endPointer(e) {
+        if (!pointerDown) return;
+        if (activePointerId !== null && e.pointerId !== activePointerId) return;
+        pointerDown = false;
+        activePointerId = null;
+        canvas.classList.remove('dragging');
+      }
+
+      canvas.addEventListener('pointerup', endPointer);
+      canvas.addEventListener('pointercancel', endPointer);
+
+      // Mouse Wheel Zoom (with smart bounds preventing clipping)
+      canvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const zoomStep = e.deltaY * 0.0024;
+        state.camDist = Math.max(1.48, Math.min(4.65, state.camDist + zoomStep));
+        resetAccumulation(true);
+      }, { passive: false });
+
+      // Double-click 3D Raycast Auto-Focus for Thin-Lens DOF
+      function jsRaySphere(ro, rd, center, radius) {
+        const ox = ro[0] - center[0];
+        const oy = ro[1] - center[1];
+        const oz = ro[2] - center[2];
+        const b = ox * rd[0] + oy * rd[1] + oz * rd[2];
+        const c = ox * ox + oy * oy + oz * oz - radius * radius;
+        const disc = b * b - c;
+        if (disc < 0) return Infinity;
+        const s = Math.sqrt(disc);
+        const t1 = -b - s;
+        if (t1 > 0.01) return t1;
+        const t2 = -b + s;
+        return t2 > 0.01 ? t2 : Infinity;
+      }
+
+      function jsRayOBB(ro, rd, center, half, angle) {
+        const c = Math.cos(angle);
+        const s = Math.sin(angle);
+        const dx = ro[0] - center[0];
+        const dy = ro[1] - center[1];
+        const dz = ro[2] - center[2];
+        const roL = [c * dx - s * dz, dy, s * dx + c * dz];
+        const rdL = [c * rd[0] - s * rd[2], rd[1], s * rd[0] + c * rd[2]];
+        let tNear = -Infinity;
+        let tFar = Infinity;
+        for (let i = 0; i < 3; i++) {
+          const d = Math.abs(rdL[i]) < 1e-6 ? 1e-6 : rdL[i];
+          const t0 = (-half[i] - roL[i]) / d;
+          const t1 = (half[i] - roL[i]) / d;
+          tNear = Math.max(tNear, Math.min(t0, t1));
+          tFar = Math.min(tFar, Math.max(t0, t1));
+        }
+        if (tNear > tFar || tFar < 0.01) return Infinity;
+        return tNear >= 0.01 ? tNear : tFar;
+      }
+
+      canvas.addEventListener('dblclick', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const px = (e.clientX - rect.left) / Math.max(1, rect.width);
+        const py = 1.0 - (e.clientY - rect.top) / Math.max(1, rect.height);
+        const aspect = renderW / Math.max(1, renderH);
+        const ndcX = (px * 2.0 - 1.0 + getViewShiftX()) * aspect;
+        const ndcY = py * 2.0 - 1.0;
+
+        const { pos, fwd, right, up } = getCameraVectors();
+        const tanHalf = Math.tan((state.fovDeg * 0.5 * Math.PI) / 180.0);
+        let rx = fwd[0] + ndcX * tanHalf * right[0] + ndcY * tanHalf * up[0];
+        let ry = fwd[1] + ndcX * tanHalf * right[1] + ndcY * tanHalf * up[1];
+        let rz = fwd[2] + ndcX * tanHalf * right[2] + ndcY * tanHalf * up[2];
+        const rLen = Math.hypot(rx, ry, rz) || 1.0;
+        const rd = [rx / rLen, ry / rLen, rz / rLen];
+
+        const candidates = [
+          { name: '透明玻璃折射球', t: jsRaySphere(pos, rd, [state.heroX, SCENE_GEO.heroY, SCENE_GEO.heroZ], SCENE_GEO.heroRadius) },
+          { name: '导体金属球', t: jsRaySphere(pos, rd, SCENE_GEO.metalCenter, SCENE_GEO.metalRadius) },
+          { name: '顶部金属小球', t: jsRaySphere(pos, rd, SCENE_GEO.accentCenter, SCENE_GEO.accentRadius) },
+          { name: '旋转磨砂白长方体', t: jsRayOBB(pos, rd, SCENE_GEO.tallBoxCenter, SCENE_GEO.tallBoxHalf, SCENE_GEO.tallBoxAngle) },
+          { name: '后景磨砂白立方体', t: jsRayOBB(pos, rd, SCENE_GEO.smallBoxCenter, SCENE_GEO.smallBoxHalf, SCENE_GEO.smallBoxAngle) }
+        ];
+        candidates.sort((a, b) => a.t - b.t);
+        if (candidates[0].t < 50.0) {
+          const hitT = candidates[0].t;
+          const cosAxis = rd[0] * fwd[0] + rd[1] * fwd[1] + rd[2] * fwd[2];
+          setFocusDistance(hitT * cosAxis, candidates[0].name);
+        }
+      });
+
+      // =========================================================================
+      // 7. Right Render Console Bindings, Presets, Pause & PNG Export
+      // =========================================================================
+      function updateKelvinSwatch() {
+        const srgb = kelvinToSRGB(state.lightKelvin);
+        const r = Math.round(srgb[0] * 255);
+        const g = Math.round(srgb[1] * 255);
+        const b = Math.round(srgb[2] * 255);
+        document.getElementById('kelvin-swatch').style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+      }
+
+      function syncAllControlsFromState() {
+        const setSlider = (id, val, textId, textStr) => {
+          const el = document.getElementById(id);
+          el.value = String(val);
+          syncSliderStyle(el);
+          document.getElementById(textId).textContent = textStr;
+        };
+
+        setSlider('ctrl-bounces', state.maxBounces, 'val-bounces', `${state.maxBounces} 次`);
+        setSlider('ctrl-intensity', state.lightIntensity.toFixed(1), 'val-intensity', state.lightIntensity.toFixed(1));
+        setSlider('ctrl-kelvin', state.lightKelvin, 'val-kelvin', `${state.lightKelvin} K`);
+        setSlider('ctrl-ior', state.glassIOR.toFixed(2), 'val-ior', state.glassIOR.toFixed(2));
+        setSlider('ctrl-roughness', state.metalRoughness.toFixed(2), 'val-roughness', state.metalRoughness.toFixed(2));
+        setSlider(
+          'ctrl-sphere-x',
+          state.heroX.toFixed(2),
+          'val-sphere-x',
+          (state.heroX >= 0 ? '+' : '') + state.heroX.toFixed(2)
+        );
+        setSlider('ctrl-aperture', state.aperture.toFixed(3), 'val-aperture', state.aperture.toFixed(3));
+        setSlider('ctrl-focus', state.focusDist.toFixed(2), 'val-focus', `${state.focusDist.toFixed(2)} m`);
+        updateKelvinSwatch();
+      }
+
+      function applyPreset(key) {
+        const p = PRESETS[key];
+        if (!p) return;
+        state.presetKey = key;
+        state.leftWall = [...p.leftWall];
+        state.rightWall = [...p.rightWall];
+        state.neutralWall = [...p.neutralWall];
+        state.metalF0 = [...p.metalF0];
+        state.accentF0 = [...p.accentF0];
+        state.glassSigmaA = [...p.glassSigmaA];
+        state.kaleidoscope = p.kaleidoscope;
+        state.maxBounces = p.bounces;
+        state.lightIntensity = p.intensity;
+        state.lightKelvin = p.kelvin;
+        state.glassIOR = p.ior;
+        state.metalRoughness = p.roughness;
+        state.heroX = p.heroX;
+        state.aperture = p.aperture;
+        state.focusDist = computeFocusDistanceToPoint([state.heroX, SCENE_GEO.heroY, SCENE_GEO.heroZ]);
+
+        document.getElementById('preset-tag').textContent = p.label;
+        document.querySelectorAll('.preset-btn').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.preset === key);
+        });
+
+        syncAllControlsFromState();
+        resetAccumulation(true);
+        showToast(`已切换场景预设: ${p.name}`);
+      }
+
+      document.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+      });
+
+      // Sliders live listeners (each resets frame = 0 immediately)
+      document.getElementById('ctrl-bounces').addEventListener('input', (e) => {
+        state.maxBounces = parseInt(e.target.value, 10);
+        document.getElementById('val-bounces').textContent = `${state.maxBounces} 次`;
+        resetAccumulation(true);
+      });
+
+      document.getElementById('ctrl-intensity').addEventListener('input', (e) => {
+        state.lightIntensity = parseFloat(e.target.value);
+        document.getElementById('val-intensity').textContent = state.lightIntensity.toFixed(1);
+        resetAccumulation(true);
+      });
+
+      document.getElementById('ctrl-kelvin').addEventListener('input', (e) => {
+        state.lightKelvin = parseInt(e.target.value, 10);
+        document.getElementById('val-kelvin').textContent = `${state.lightKelvin} K`;
+        updateKelvinSwatch();
+        resetAccumulation(true);
+      });
+
+      document.getElementById('ctrl-ior').addEventListener('input', (e) => {
+        state.glassIOR = parseFloat(e.target.value);
+        document.getElementById('val-ior').textContent = state.glassIOR.toFixed(2);
+        resetAccumulation(true);
+      });
+
+      document.querySelectorAll('[data-set-ior]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.glassIOR = parseFloat(btn.dataset.setIor);
+          const el = document.getElementById('ctrl-ior');
+          el.value = state.glassIOR.toFixed(2);
+          syncSliderStyle(el);
+          document.getElementById('val-ior').textContent = state.glassIOR.toFixed(2);
+          resetAccumulation(true);
+        });
+      });
+
+      document.getElementById('ctrl-roughness').addEventListener('input', (e) => {
+        state.metalRoughness = parseFloat(e.target.value);
+        document.getElementById('val-roughness').textContent = state.metalRoughness.toFixed(2);
+        resetAccumulation(true);
+      });
+
+      document.getElementById('ctrl-sphere-x').addEventListener('input', (e) => {
+        setHeroSphereX(parseFloat(e.target.value));
+      });
+
+      document.querySelectorAll('[data-set-sx]').forEach((btn) => {
+        btn.addEventListener('click', () => setHeroSphereX(parseFloat(btn.dataset.setSx)));
+      });
+
+      const btnDragSphereMode = document.getElementById('btn-drag-sphere-mode');
+      btnDragSphereMode.addEventListener('click', () => {
+        state.sphereDragMode = !state.sphereDragMode;
+        btnDragSphereMode.textContent = state.sphereDragMode ? '画布直接拖动球体: 开' : '画布直接拖动球体: 关';
+        btnDragSphereMode.classList.toggle('active-mode', state.sphereDragMode);
+        canvas.classList.toggle('sphere-drag-mode', state.sphereDragMode);
+        showToast(state.sphereDragMode ? '已开启画布拖球模式：左键左右拖拽移动玻璃球' : '已恢复画布 360° 镜头环绕模式');
+      });
+
+      document.getElementById('ctrl-aperture').addEventListener('input', (e) => {
+        state.aperture = parseFloat(e.target.value);
+        document.getElementById('val-aperture').textContent = state.aperture.toFixed(3);
+        resetAccumulation(true);
+      });
+
+      document.getElementById('ctrl-focus').addEventListener('input', (e) => {
+        state.focusDist = parseFloat(e.target.value);
+        document.getElementById('val-focus').textContent = `${state.focusDist.toFixed(2)} m`;
+        resetAccumulation(true);
+      });
+
+      document.querySelectorAll('[data-focus-target]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = btn.dataset.focusTarget;
+          if (t === 'glass') {
+            setFocusDistance(computeFocusDistanceToPoint([state.heroX, SCENE_GEO.heroY, SCENE_GEO.heroZ]), '透明玻璃折射球');
+          } else if (t === 'metal') {
+            setFocusDistance(computeFocusDistanceToPoint(SCENE_GEO.metalCenter), '导体金属球');
+          } else if (t === 'box') {
+            setFocusDistance(computeFocusDistanceToPoint(SCENE_GEO.tallBoxCenter), '旋转磨砂白长方体');
+          }
+        });
+      });
+
+      // Resolution Scale Segmented Pills
+      document.querySelectorAll('.seg-pill').forEach((pill) => {
+        pill.addEventListener('click', () => {
+          const sc = parseFloat(pill.dataset.scale);
+          if (!sc || sc === state.resScale) return;
+          state.resScale = sc;
+          document.getElementById('val-scale').textContent = `${sc.toFixed(2)}×`;
+          document.querySelectorAll('.seg-pill').forEach((p) => p.classList.toggle('active', p === pill));
+          syncCanvasSize();
+          resetAccumulation(true);
+        });
+      });
+
+      // Pause / Resume Accumulation
+      const btnPause = document.getElementById('btn-pause');
+      function setPaused(paused) {
+        state.isPaused = paused;
+        btnPause.textContent = paused ? '继续累积' : '暂停累积';
+        btnPause.classList.toggle('active-pause', paused);
+        if (paused) {
+          elHudFps.textContent = 'PAUSED';
+        }
+        updateTelemetryHUD();
+      }
+
+      btnPause.addEventListener('click', () => {
+        setPaused(!state.isPaused);
+      });
+
+      // Reset Camera
+      function resetCamera() {
+        state.camYaw = 0.03;
+        state.camPitch = 0.045;
+        state.camDist = 3.12;
+        state.focusDist = computeFocusDistanceToPoint([state.heroX, SCENE_GEO.heroY, SCENE_GEO.heroZ]);
+        syncAllControlsFromState();
+        resetAccumulation(true);
+        showToast('视角已重置至经典康奈尔盒机位');
+      }
+
+      document.getElementById('btn-reset-cam').addEventListener('click', resetCamera);
+
+      // Export High-Resolution PNG (re-blits ACES display shader immediately before capture)
+      document.getElementById('btn-export-png').addEventListener('click', () => {
+        renderDisplayPass();
+        gl.finish();
+        const spp = state.frame;
+        const filename = `cornell-box-${state.presetKey}-${spp}spp.png`;
+
+        const triggerDownload = (url) => {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          showToast(`已导出高清静帧: ${filename} (${renderW}×${renderH})`);
+        };
+
+        if (canvas.toBlob) {
+          canvas.toBlob((blob) => {
+            if (!blob) return;
+            const objUrl = URL.createObjectURL(blob);
+            triggerDownload(objUrl);
+            setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+          }, 'image/png');
+        } else {
+          triggerDownload(canvas.toDataURL('image/png'));
+        }
+      });
+
+      // Collapsible Right Console Toggle
+      const elConsole = document.getElementById('render-console');
+      const btnCollapse = document.getElementById('collapse-console-btn');
+      const btnExpand = document.getElementById('expand-console-btn');
+
+      function setConsoleCollapsed(collapsed) {
+        state.consoleCollapsed = collapsed;
+        elConsole.classList.toggle('collapsed', collapsed);
+        btnExpand.style.display = collapsed ? 'inline-flex' : 'none';
+        btnCollapse.setAttribute('aria-expanded', String(!collapsed));
+        btnExpand.setAttribute('aria-expanded', String(!collapsed));
+        resetAccumulation(false);
+      }
+
+      btnCollapse.addEventListener('click', () => setConsoleCollapsed(true));
+      btnExpand.addEventListener('click', () => setConsoleCollapsed(false));
+
+      // Keyboard Shortcuts
+      window.addEventListener('keydown', (e) => {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+          if (e.code !== 'Escape') return;
+        }
+        if (e.code === 'Space') {
+          e.preventDefault();
+          setPaused(!state.isPaused);
+        } else if (e.key === 'r' || e.key === 'R') {
+          resetCamera();
+        } else if (e.key === 'h' || e.key === 'H') {
+          setConsoleCollapsed(!state.consoleCollapsed);
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        syncCanvasSize();
+      });
+
+      // Initial camera focus calibration & kickoff
+      state.focusDist = computeFocusDistanceToPoint([state.heroX, SCENE_GEO.heroY, SCENE_GEO.heroZ]);
+      syncAllControlsFromState();
+      syncCanvasSize();
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>

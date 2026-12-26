@@ -1,0 +1,1987 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>双摆混沌与蝴蝶效应模拟器 · RK4 拉格朗日动力学</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-deep: #04060d;
+      --bg-panel: rgba(11, 16, 30, 0.84);
+      --bg-card: rgba(18, 25, 46, 0.72);
+      --bg-card-hover: rgba(26, 36, 64, 0.85);
+      --border-subtle: rgba(110, 145, 220, 0.18);
+      --border-glow: rgba(0, 240, 255, 0.38);
+      --text-primary: #eef4ff;
+      --text-secondary: #98abc9;
+      --text-muted: #647696;
+      --brand-cyan: #00f0ff;
+      --brand-pink: #ff2a85;
+      --brand-amber: #ffb800;
+      --brand-lime: #28f59c;
+      --brand-violet: #a855f7;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 38% 45%, #0b1226 0%, #050812 58%, #020308 100%);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      overflow: hidden;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-layout {
+      display: flex;
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+    }
+
+    /* Main Simulation Stage */
+    .stage-container {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    #simCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    #simCanvas.hover-bob {
+      cursor: grab;
+    }
+
+    #simCanvas.dragging-bob {
+      cursor: grabbing;
+    }
+
+    /* Floating Top-Left Telemetry Header */
+    .hud-top {
+      position: absolute;
+      top: 16px;
+      left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 10;
+      max-width: calc(100% - 36px);
+    }
+
+    .title-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 15px;
+      background: var(--bg-panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--brand-cyan);
+      box-shadow: 0 0 10px var(--brand-cyan), 0 0 20px var(--brand-cyan);
+      animation: pulseGlow 2.2s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+
+    .pulse-dot.paused {
+      background: var(--brand-amber);
+      box-shadow: 0 0 10px var(--brand-amber);
+      animation: none;
+    }
+
+    @keyframes pulseGlow {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.22); opacity: 0.72; }
+    }
+
+    .title-pill h1 {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: linear-gradient(90deg, #ffffff 0%, #9beeff 55%, #ff94c8 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .solver-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(0, 240, 255, 0.12);
+      border: 1px solid rgba(0, 240, 255, 0.3);
+      color: var(--brand-cyan);
+      font-weight: 600;
+    }
+
+    .metrics-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .metric-chip {
+      padding: 6px 11px;
+      background: rgba(9, 14, 27, 0.78);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .metric-chip strong {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .hint-banner {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: rgba(0, 240, 255, 0.08);
+      border: 1px solid rgba(0, 240, 255, 0.22);
+      color: #bdefff;
+      font-size: 12px;
+      width: fit-content;
+    }
+
+    /* Bottom-Left Energy Conservation Oscilloscope */
+    .hud-energy {
+      position: absolute;
+      left: 18px;
+      bottom: 16px;
+      width: 368px;
+      max-width: calc(100% - 36px);
+      padding: 12px 14px;
+      background: var(--bg-panel);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+      z-index: 10;
+    }
+
+    .energy-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .energy-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .drift-badge {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 99px;
+      background: rgba(40, 245, 156, 0.13);
+      border: 1px solid rgba(40, 245, 156, 0.35);
+      color: var(--brand-lime);
+    }
+
+    .energy-readouts {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+
+    .e-box {
+      background: rgba(6, 10, 20, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 8px;
+      padding: 5px 8px;
+    }
+
+    .e-label {
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-bottom: 2px;
+    }
+
+    .e-swatch {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .e-val {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    #energyCanvas {
+      display: block;
+      width: 100%;
+      height: 92px;
+      border-radius: 8px;
+      background: rgba(4, 7, 15, 0.78);
+      border: 1px solid rgba(120, 155, 230, 0.13);
+    }
+
+    /* Swatch legend strip for active pendulums */
+    .pendulum-swatches {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 11px;
+      background: rgba(9, 14, 27, 0.78);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .swatch-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-right: 3px;
+    }
+
+    .swatch-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      transition: transform 0.2s ease;
+    }
+
+    /* Right Control Sidebar */
+    .control-sidebar {
+      width: 356px;
+      flex-shrink: 0;
+      height: 100%;
+      background: rgba(9, 13, 25, 0.92);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-left: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 14px 16px 18px;
+      gap: 12px;
+      z-index: 20;
+    }
+
+    .control-sidebar::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .control-sidebar::-webkit-scrollbar-thumb {
+      background: rgba(130, 160, 220, 0.24);
+      border-radius: 99px;
+    }
+
+    .panel-section {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #d6e4ff;
+      letter-spacing: 0.02em;
+    }
+
+    .section-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    /* Action Buttons */
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 1fr;
+      gap: 7px;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--border-subtle);
+      background: rgba(24, 35, 64, 0.78);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background 0.16s ease, border-color 0.16s ease, transform 0.1s ease, box-shadow 0.16s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+    }
+
+    button:hover {
+      background: var(--bg-card-hover);
+      border-color: rgba(0, 240, 255, 0.45);
+    }
+
+    button:active {
+      transform: translateY(1px);
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--brand-cyan);
+      outline-offset: 2px;
+    }
+
+    button.btn-primary {
+      background: linear-gradient(135deg, rgba(0, 240, 255, 0.22), rgba(168, 85, 247, 0.24));
+      border-color: rgba(0, 240, 255, 0.48);
+      color: #ffffff;
+      box-shadow: 0 0 16px rgba(0, 240, 255, 0.14);
+    }
+
+    button.btn-primary:hover {
+      background: linear-gradient(135deg, rgba(0, 240, 255, 0.34), rgba(168, 85, 247, 0.34));
+      box-shadow: 0 0 20px rgba(0, 240, 255, 0.26);
+    }
+
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+    }
+
+    .preset-btn {
+      font-size: 11.5px;
+      padding: 6px 8px;
+      font-weight: 500;
+      color: #c8daff;
+      justify-content: flex-start;
+      text-align: left;
+    }
+
+    .preset-btn.active {
+      border-color: var(--brand-cyan);
+      background: rgba(0, 240, 255, 0.14);
+      color: #ffffff;
+    }
+
+    .preset-tag {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* Modern Accessible Range Sliders (per Modern Web Guidance) */
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .control-row-dual {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .label-line {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .label-line label {
+      cursor: pointer;
+    }
+
+    .val-readout {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--brand-cyan);
+      font-weight: 600;
+    }
+
+    input[type="range"] {
+      --slider-track-size: 0.36rem;
+      --slider-thumb-size: 0.95rem;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: rgba(120, 150, 215, 0.22);
+      --slider-fill-color: #00f0ff;
+      --slider-thumb-color: #ffffff;
+      --slider-direction: to right;
+      --attr-min: 0;
+      --attr-max: 100;
+      --control-value: 50;
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) /
+        (var(--attr-max) - var(--attr-min)) * 100%
+      );
+
+      appearance: none;
+      -webkit-appearance: none;
+      inline-size: 100%;
+      block-size: 1.55rem;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    input[type="range"].accent-pink {
+      --slider-fill-color: #ff2a85;
+    }
+
+    input[type="range"].accent-amber {
+      --slider-fill-color: #ffb800;
+    }
+
+    input[type="range"].accent-violet {
+      --slider-fill-color: #a855f7;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc(
+        (var(--slider-track-size) - var(--slider-thumb-size)) / 2
+      );
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 0 10px var(--slider-fill-color);
+      transition: transform 0.12s ease;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+
+    input[type="range"]::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 0 10px var(--slider-fill-color);
+    }
+
+    input[type="range"]:focus-visible {
+      outline: 2px solid var(--slider-fill-color);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+
+    /* Quick gravity chips & view toggles */
+    .mini-chips {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .mini-chip {
+      font-size: 10.5px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: rgba(15, 23, 44, 0.8);
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 2px;
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    .check-label input[type="checkbox"] {
+      accent-color: var(--brand-cyan);
+      width: 14px;
+      height: 14px;
+      cursor: pointer;
+    }
+
+    /* Science Explanation Card */
+    .science-card {
+      background: linear-gradient(160deg, rgba(16, 26, 52, 0.78), rgba(11, 16, 33, 0.88));
+      border: 1px solid rgba(0, 240, 255, 0.18);
+      border-radius: 12px;
+      padding: 11px 13px;
+      font-size: 11.5px;
+      line-height: 1.58;
+      color: var(--text-secondary);
+    }
+
+    .science-card h3 {
+      font-size: 12px;
+      color: #dff7ff;
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .formula-box {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #bceaff;
+      background: rgba(3, 6, 14, 0.65);
+      border: 1px solid rgba(0, 240, 255, 0.14);
+      border-radius: 7px;
+      padding: 6px 8px;
+      margin: 6px 0;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    /* Responsive adaptation */
+    @media (max-width: 920px) {
+      html, body {
+        overflow-y: auto;
+      }
+      .app-layout {
+        flex-direction: column;
+        height: auto;
+        min-height: 100vh;
+      }
+      .stage-container {
+        height: 64vh;
+        min-height: 440px;
+        flex: none;
+      }
+      .hud-energy {
+        width: 300px;
+        padding: 9px 11px;
+      }
+      #energyCanvas {
+        height: 68px;
+      }
+      .control-sidebar {
+        width: 100%;
+        height: auto;
+        border-left: none;
+        border-top: 1px solid var(--border-subtle);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Left / Main Simulation Canvas Stage -->
+    <main class="stage-container">
+      <canvas id="simCanvas" aria-label="双摆混沌与蝴蝶效应主模拟画布"></canvas>
+
+      <!-- Top-Left Telemetry HUD -->
+      <div class="hud-top">
+        <div class="title-pill">
+          <span class="pulse-dot" id="statusDot"></span>
+          <h1>双摆混沌与蝴蝶效应模拟器</h1>
+          <span class="solver-tag">RK4 · Δt ≤ 1ms</span>
+        </div>
+        <div class="metrics-strip">
+          <div class="metric-chip">
+            <span>演化时间</span>
+            <strong id="timeReadout">0.00 s</strong>
+          </div>
+          <div class="metric-chip">
+            <span>初始微差 Δθ₀</span>
+            <strong>0.001 rad (0.057°)</strong>
+          </div>
+          <div class="metric-chip">
+            <span>实时角发散 Δθ(t)</span>
+            <strong id="divergenceReadout">0.004 rad</strong>
+          </div>
+        </div>
+        <div class="hint-banner" id="dragHint">
+          <span>✦ 直接拖拽画布中的摆球设定初始角度 θ₁ / θ₂，松手即释放</span>
+        </div>
+      </div>
+
+      <!-- Top-Right Neon Spectrum Legend -->
+      <div class="pendulum-swatches" id="swatchBar" aria-label="激活双摆光谱图例"></div>
+
+      <!-- Bottom-Left Mechanical Energy Conservation Oscilloscope -->
+      <section class="hud-energy" aria-label="机械能守恒实时监测">
+        <div class="energy-header">
+          <div class="energy-title">
+            <span>⚡ 机械能守恒示波器（基准组 #1）</span>
+          </div>
+          <span class="drift-badge" id="driftReadout">误差 0.0000%</span>
+        </div>
+        <div class="energy-readouts">
+          <div class="e-box">
+            <div class="e-label"><span class="e-swatch" style="background:#00f0ff;box-shadow:0 0 6px #00f0ff"></span>动能 Eₖ</div>
+            <div class="e-val" id="ekReadout">0.00 J</div>
+          </div>
+          <div class="e-box">
+            <div class="e-label"><span class="e-swatch" style="background:#ff2a85;box-shadow:0 0 6px #ff2a85"></span>势能 Eₚ</div>
+            <div class="e-val" id="epReadout">0.00 J</div>
+          </div>
+          <div class="e-box">
+            <div class="e-label"><span class="e-swatch" style="background:#ffe66d;box-shadow:0 0 6px #ffe66d"></span>总能 E</div>
+            <div class="e-val" id="etReadout">0.00 J</div>
+          </div>
+        </div>
+        <canvas id="energyCanvas"></canvas>
+      </section>
+    </main>
+
+    <!-- Right Interactive Control & Science Panel -->
+    <aside class="control-sidebar" aria-label="双摆参数与科普控制面板">
+      <!-- Playback & Presets -->
+      <section class="panel-section">
+        <div class="section-header">
+          <span>运行控制与混沌预设</span>
+          <span class="section-sub">空格键暂停</span>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn-primary" id="btnPlayPause">⏸ 暂停演化</button>
+          <button type="button" id="btnReset">↺ 重新释放</button>
+          <button type="button" id="btnClearTrails">✧ 清轨迹</button>
+        </div>
+        <div class="preset-grid">
+          <button type="button" class="preset-btn active" data-preset="chaos">
+            <span class="preset-tag" style="background:#00f0ff;box-shadow:0 0 6px #00f0ff"></span>
+            高能蝴蝶混沌
+          </button>
+          <button type="button" class="preset-btn" data-preset="inverted">
+            <span class="preset-tag" style="background:#ff2a85;box-shadow:0 0 6px #ff2a85"></span>
+            倒置临界爆发
+          </button>
+          <button type="button" class="preset-btn" data-preset="harmonic">
+            <span class="preset-tag" style="background:#28f59c;box-shadow:0 0 6px #28f59c"></span>
+            微幅准周期态
+          </button>
+          <button type="button" class="preset-btn" data-preset="whip">
+            <span class="preset-tag" style="background:#ffb800;box-shadow:0 0 6px #ffb800"></span>
+            重锤甩鞭效应
+          </button>
+        </div>
+      </section>
+
+      <!-- Butterfly Effect & Trail Controls -->
+      <section class="panel-section">
+        <div class="section-header">
+          <span>蝴蝶效应与时间流速</span>
+          <span class="section-sub">Δθ₀ = 0.001 rad</span>
+        </div>
+
+        <div class="control-group">
+          <div class="label-line">
+            <label for="sliderCount">微差双摆组数 N</label>
+            <span class="val-readout" id="valCount">5 组</span>
+          </div>
+          <input type="range" id="sliderCount" class="accent-pink" min="1" max="10" step="1" value="5" />
+        </div>
+
+        <div class="control-group">
+          <div class="label-line">
+            <label for="sliderTrail">发光轨迹保留长度</label>
+            <span class="val-readout" id="valTrail">480 点</span>
+          </div>
+          <input type="range" id="sliderTrail" class="accent-violet" min="60" max="1000" step="20" value="480" />
+        </div>
+
+        <div class="control-group">
+          <div class="label-line">
+            <label for="sliderSpeed">播放速度（支持慢动作）</label>
+            <span class="val-readout" id="valSpeed">1.00×</span>
+          </div>
+          <input type="range" id="sliderSpeed" class="accent-amber" min="0.10" max="2.50" step="0.05" value="1.00" />
+          <div class="mini-chips">
+            <button type="button" class="mini-chip" data-speed="0.20">0.2× 极慢镜</button>
+            <button type="button" class="mini-chip" data-speed="0.50">0.5× 慢动作</button>
+            <button type="button" class="mini-chip" data-speed="1.00">1.0× 实时</button>
+            <button type="button" class="mini-chip" data-speed="2.00">2.0× 倍速</button>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <label class="check-label">
+            <input type="checkbox" id="chkGhostRods" checked />
+            <span>显示摆臂连杆</span>
+          </label>
+          <label class="check-label">
+            <input type="checkbox" id="chkPolarGrid" checked />
+            <span>极坐标参考盘</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Structural Physical Parameters -->
+      <section class="panel-section">
+        <div class="section-header">
+          <span>结构动力学参数</span>
+          <span class="section-sub">SI 国际单位制</span>
+        </div>
+
+        <div class="control-row-dual">
+          <div class="control-group">
+            <div class="label-line">
+              <label for="sliderL1">臂长 L₁</label>
+              <span class="val-readout" id="valL1">1.15 m</span>
+            </div>
+            <input type="range" id="sliderL1" min="0.40" max="2.00" step="0.05" value="1.15" />
+          </div>
+          <div class="control-group">
+            <div class="label-line">
+              <label for="sliderL2">臂长 L₂</label>
+              <span class="val-readout" id="valL2">0.95 m</span>
+            </div>
+            <input type="range" id="sliderL2" min="0.40" max="2.00" step="0.05" value="0.95" />
+          </div>
+        </div>
+
+        <div class="control-row-dual">
+          <div class="control-group">
+            <div class="label-line">
+              <label for="sliderM1">质量 m₁</label>
+              <span class="val-readout" id="valM1">1.40 kg</span>
+            </div>
+            <input type="range" id="sliderM1" min="0.20" max="5.00" step="0.10" value="1.40" />
+          </div>
+          <div class="control-group">
+            <div class="label-line">
+              <label for="sliderM2">质量 m₂</label>
+              <span class="val-readout" id="valM2">1.00 kg</span>
+            </div>
+            <input type="range" id="sliderM2" min="0.20" max="5.00" step="0.10" value="1.00" />
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="label-line">
+            <label for="sliderG">重力加速度 g</label>
+            <span class="val-readout" id="valG">9.81 m/s²</span>
+          </div>
+          <input type="range" id="sliderG" class="accent-amber" min="0.50" max="25.00" step="0.01" value="9.81" />
+          <div class="mini-chips">
+            <button type="button" class="mini-chip" data-g="1.62">月球 1.62</button>
+            <button type="button" class="mini-chip" data-g="3.72">火星 3.72</button>
+            <button type="button" class="mini-chip" data-g="9.81">地球 9.81</button>
+            <button type="button" class="mini-chip" data-g="24.79">木星 24.79</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Science Card -->
+      <section class="science-card">
+        <h3>🔬 拉格朗日方程与混沌蝴蝶效应</h3>
+        <p>
+          双摆是强非线性耦合保守系统。由拉格朗日量 <code>ℒ = T − V</code> 严格导出二阶耦合角加速度方程：
+        </p>
+        <div class="formula-box">
+          (m₁+m₂)L₁θ̈₁ + m₂L₂θ̈₂cosΔ + m₂L₂θ̇₂²sinΔ + (m₁+m₂)g·sinθ₁ = 0
+        </div>
+        <p>
+          本引擎采用 <strong>四阶龙格-库塔法 (RK4, h ≤ 1ms)</strong> 求解，截断误差达 <code>O(h⁴)</code>，避免欧拉法能量发散爆炸；仅 <code>0.001 rad</code> 的初始相差会以正李雅普诺夫指数 <code>δ(t) ~ δ₀e^(λt)</code> 指数级放大，直观呈现决定论混沌。
+        </p>
+      </section>
+    </aside>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      // 10 curated high-saturation neon gradient palettes (core -> glow -> tail)
+      const NEON_PALETTES = [
+        { name: "霓虹青", core: "#e0ffff", mid: "#00f5ff", tail: "#0066ff", rgb: [0, 245, 255], tailRgb: [0, 102, 255] },
+        { name: "电光粉", core: "#ffe3f1", mid: "#ff2a85", tail: "#9b00e8", rgb: [255, 42, 133], tailRgb: [155, 0, 232] },
+        { name: "极光绿", core: "#e6fff5", mid: "#1eff96", tail: "#00a896", rgb: [30, 255, 150], tailRgb: [0, 168, 150] },
+        { name: "日冕金", core: "#fff9db", mid: "#ffb800", tail: "#ff4800", rgb: [255, 184, 0], tailRgb: [255, 72, 0] },
+        { name: "星云紫", core: "#f4e8ff", mid: "#b94dff", tail: "#4834d4", rgb: [185, 77, 255], tailRgb: [72, 52, 212] },
+        { name: "珊瑚橙", core: "#ffe9df", mid: "#ff6b35", tail: "#d90429", rgb: [255, 107, 53], tailRgb: [217, 4, 41] },
+        { name: "冰川蓝", core: "#e3f6ff", mid: "#38b6ff", tail: "#1d4ed8", rgb: [56, 182, 255], tailRgb: [29, 78, 216] },
+        { name: "荧光柠", core: "#faffd8", mid: "#c7ff00", tail: "#16a34a", rgb: [199, 255, 0], tailRgb: [22, 163, 74] },
+        { name: "绯红晶", core: "#ffe0e9", mid: "#ff0055", tail: "#7b2cbf", rgb: [255, 0, 85], tailRgb: [123, 44, 191] },
+        { name: "碧玺青", core: "#e0fff9", mid: "#00ffd5", tail: "#0284c7", rgb: [0, 255, 213], tailRgb: [2, 132, 199] }
+      ];
+
+      const PRESETS = {
+        chaos: {
+          L1: 1.15, L2: 0.95, m1: 1.40, m2: 1.00, g: 9.81,
+          count: 5, th1: 132 * Math.PI / 180, th2: 108 * Math.PI / 180
+        },
+        inverted: {
+          L1: 1.05, L2: 1.05, m1: 1.20, m2: 1.20, g: 9.81,
+          count: 7, th1: 179.2 * Math.PI / 180, th2: 178.6 * Math.PI / 180
+        },
+        harmonic: {
+          L1: 1.15, L2: 0.95, m1: 1.50, m2: 1.00, g: 9.81,
+          count: 5, th1: 22 * Math.PI / 180, th2: 26 * Math.PI / 180
+        },
+        whip: {
+          L1: 1.25, L2: 0.85, m1: 3.80, m2: 0.45, g: 9.81,
+          count: 6, th1: 125 * Math.PI / 180, th2: -55 * Math.PI / 180
+        }
+      };
+
+      const DELTA_THETA_INIT = 0.001; // Exact 0.001 rad initial angle difference per spec
+      const RK4_MAX_H = 0.0008;       // <= 0.8 ms integration step for strict energy conservation
+      const TRAIL_SAMPLE_DT = 0.0035; // Physics-time interval between trail vertices
+
+      // Simulation state
+      const state = {
+        L1: 1.15,
+        L2: 0.95,
+        m1: 1.40,
+        m2: 1.00,
+        g: 9.81,
+        count: 5,
+        maxTrail: 480,
+        speed: 1.00,
+        showRods: true,
+        showGrid: true,
+        paused: false,
+        simTime: 0,
+        trailAccum: 0,
+        baseTh1: 132 * Math.PI / 180,
+        baseTh2: 108 * Math.PI / 180,
+        initialEnergy: 0,
+        pendulums: [],
+        energyHistory: [], // { ek, ep, et }
+        energySampleAccum: 0
+      };
+
+      // Drag interaction state
+      const drag = {
+        active: false,
+        targetBob: 0, // 1 or 2
+        hoverBob: 0,
+        hoverIndex: 0,
+        wasPaused: false
+      };
+
+      // DOM elements
+      const simCanvas = document.getElementById("simCanvas");
+      const simCtx = simCanvas.getContext("2d");
+      const energyCanvas = document.getElementById("energyCanvas");
+      const energyCtx = energyCanvas.getContext("2d");
+
+      const statusDot = document.getElementById("statusDot");
+      const timeReadout = document.getElementById("timeReadout");
+      const divergenceReadout = document.getElementById("divergenceReadout");
+      const swatchBar = document.getElementById("swatchBar");
+      const ekReadout = document.getElementById("ekReadout");
+      const epReadout = document.getElementById("epReadout");
+      const etReadout = document.getElementById("etReadout");
+      const driftReadout = document.getElementById("driftReadout");
+
+      const btnPlayPause = document.getElementById("btnPlayPause");
+      const btnReset = document.getElementById("btnReset");
+      const btnClearTrails = document.getElementById("btnClearTrails");
+
+      const sliderCount = document.getElementById("sliderCount");
+      const sliderTrail = document.getElementById("sliderTrail");
+      const sliderSpeed = document.getElementById("sliderSpeed");
+      const sliderL1 = document.getElementById("sliderL1");
+      const sliderL2 = document.getElementById("sliderL2");
+      const sliderM1 = document.getElementById("sliderM1");
+      const sliderM2 = document.getElementById("sliderM2");
+      const sliderG = document.getElementById("sliderG");
+
+      const valCount = document.getElementById("valCount");
+      const valTrail = document.getElementById("valTrail");
+      const valSpeed = document.getElementById("valSpeed");
+      const valL1 = document.getElementById("valL1");
+      const valL2 = document.getElementById("valL2");
+      const valM1 = document.getElementById("valM1");
+      const valM2 = document.getElementById("valM2");
+      const valG = document.getElementById("valG");
+
+      const chkGhostRods = document.getElementById("chkGhostRods");
+      const chkPolarGrid = document.getElementById("chkPolarGrid");
+
+      // Viewport metrics
+      let viewW = 800;
+      let viewH = 600;
+      let dpr = 1;
+      let pivotX = 400;
+      let pivotY = 280;
+      let pxPerMeter = 120;
+
+      let eViewW = 340;
+      let eViewH = 92;
+
+      function syncSliderStyle(slider, formattedText) {
+        slider.style.setProperty("--attr-min", slider.min || "0");
+        slider.style.setProperty("--attr-max", slider.max || "100");
+        slider.style.setProperty("--control-value", slider.value);
+        if (formattedText) {
+          slider.setAttribute("aria-valuetext", formattedText);
+        }
+      }
+
+      /**
+       * Exact Lagrangian Equations of Motion for a Planar Double Pendulum:
+       *   (m1 + m2) L1 ddth1 + m2 L2 ddth2 cos(th1 - th2) + m2 L2 w2^2 sin(th1 - th2) + (m1 + m2) g sin(th1) = 0
+       *   L2 ddth2 + L1 ddth1 cos(th1 - th2) - L1 w1^2 sin(th1 - th2) + g sin(th2) = 0
+       */
+      function derivatives(th1, w1, th2, w2, L1, L2, m1, m2, g, out) {
+        const delta = th1 - th2;
+        const sinD = Math.sin(delta);
+        const cosD = Math.cos(delta);
+        const M = m1 + m2;
+        const denom = m1 + m2 * sinD * sinD;
+
+        const f1 = -m2 * L2 * w2 * w2 * sinD - M * g * Math.sin(th1);
+        const f2 = L1 * w1 * w1 * sinD - g * Math.sin(th2);
+
+        out[0] = w1;
+        out[1] = (f1 - m2 * cosD * f2) / (L1 * denom);
+        out[2] = w2;
+        out[3] = (M * f2 - cosD * f1) / (L2 * denom);
+      }
+
+      // Reusable scratch arrays for zero-GC RK4 integration
+      const k1 = new Float64Array(4);
+      const k2 = new Float64Array(4);
+      const k3 = new Float64Array(4);
+      const k4 = new Float64Array(4);
+
+      function stepRK4(p, h, L1, L2, m1, m2, g) {
+        const th1 = p.th1;
+        const w1 = p.w1;
+        const th2 = p.th2;
+        const w2 = p.w2;
+        const halfH = 0.5 * h;
+        const sixthH = h / 6.0;
+
+        derivatives(th1, w1, th2, w2, L1, L2, m1, m2, g, k1);
+
+        derivatives(
+          th1 + halfH * k1[0],
+          w1 + halfH * k1[1],
+          th2 + halfH * k1[2],
+          w2 + halfH * k1[3],
+          L1, L2, m1, m2, g, k2
+        );
+
+        derivatives(
+          th1 + halfH * k2[0],
+          w1 + halfH * k2[1],
+          th2 + halfH * k2[2],
+          w2 + halfH * k2[3],
+          L1, L2, m1, m2, g, k3
+        );
+
+        derivatives(
+          th1 + h * k3[0],
+          w1 + h * k3[1],
+          th2 + h * k3[2],
+          w2 + h * k3[3],
+          L1, L2, m1, m2, g, k4
+        );
+
+        p.th1 = th1 + sixthH * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]);
+        p.w1  = w1  + sixthH * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]);
+        p.th2 = th2 + sixthH * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]);
+        p.w2  = w2  + sixthH * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3]);
+      }
+
+      /**
+       * Compute exact Kinetic, Potential (shifted so V = 0 at lowest stable equilibrium th1 = th2 = 0),
+       * and Total Mechanical Energy in Joules.
+       */
+      function computeEnergy(p) {
+        const { L1, L2, m1, m2, g } = state;
+        const { th1, w1, th2, w2 } = p;
+        const ek =
+          0.5 * (m1 + m2) * L1 * L1 * w1 * w1 +
+          0.5 * m2 * L2 * L2 * w2 * w2 +
+          m2 * L1 * L2 * w1 * w2 * Math.cos(th1 - th2);
+
+        const ep =
+          (m1 + m2) * g * L1 * (1 - Math.cos(th1)) +
+          m2 * g * L2 * (1 - Math.cos(th2));
+
+        return { ek, ep, et: ek + ep };
+      }
+
+      function worldCoords(p) {
+        const x1 = state.L1 * Math.sin(p.th1);
+        const y1 = state.L1 * Math.cos(p.th1); // +y downward in screen space
+        const x2 = x1 + state.L2 * Math.sin(p.th2);
+        const y2 = y1 + state.L2 * Math.cos(p.th2);
+        return { x1, y1, x2, y2 };
+      }
+
+      function updateSwatchLegend() {
+        swatchBar.innerHTML = "";
+        const lbl = document.createElement("span");
+        lbl.className = "swatch-label";
+        lbl.textContent = `光谱 (${state.count}组):`;
+        swatchBar.appendChild(lbl);
+
+        for (let i = 0; i < state.count; i++) {
+          const pal = NEON_PALETTES[i % NEON_PALETTES.length];
+          const dot = document.createElement("span");
+          dot.className = "swatch-dot";
+          dot.title = `#${i + 1} ${pal.name} (Δθ₀ = +${(i * DELTA_THETA_INIT).toFixed(3)} rad)`;
+          dot.style.background = pal.mid;
+          dot.style.boxShadow = `0 0 8px ${pal.mid}`;
+          swatchBar.appendChild(dot);
+        }
+      }
+
+      function initPendulums() {
+        state.pendulums = [];
+        state.simTime = 0;
+        state.trailAccum = 0;
+        state.energySampleAccum = 0;
+
+        for (let i = 0; i < state.count; i++) {
+          const offset = i * DELTA_THETA_INIT;
+          const p = {
+            th1: state.baseTh1 + offset,
+            w1: 0,
+            th2: state.baseTh2,
+            w2: 0,
+            palette: NEON_PALETTES[i % NEON_PALETTES.length],
+            trailX: [],
+            trailY: []
+          };
+          const c = worldCoords(p);
+          p.trailX.push(c.x2);
+          p.trailY.push(c.y2);
+          state.pendulums.push(p);
+        }
+
+        const e0 = computeEnergy(state.pendulums[0]);
+        state.initialEnergy = e0.et;
+        state.energyHistory = [e0];
+        updateSwatchLegend();
+        updateTelemetryDOM(e0);
+      }
+
+      function refreshEnergyBaseline() {
+        if (!state.pendulums.length) return;
+        const e0 = computeEnergy(state.pendulums[0]);
+        state.initialEnergy = e0.et;
+        state.energyHistory = [e0];
+        updateTelemetryDOM(e0);
+      }
+
+      function clearTrails() {
+        for (const p of state.pendulums) {
+          const c = worldCoords(p);
+          p.trailX = [c.x2];
+          p.trailY = [c.y2];
+        }
+      }
+
+      function trimTrails() {
+        const limit = state.maxTrail;
+        for (const p of state.pendulums) {
+          if (p.trailX.length > limit) {
+            p.trailX.splice(0, p.trailX.length - limit);
+            p.trailY.splice(0, p.trailY.length - limit);
+          }
+        }
+      }
+
+      function updateLayoutMetrics() {
+        const totalArm = Math.max(2.15, state.L1 + state.L2);
+        const minDim = Math.min(viewW, viewH);
+        // Reserve generous room around the pivot so full 360-degree swings never clip
+        pxPerMeter = (minDim * 0.41) / totalArm;
+        pivotX = viewW * 0.52;
+        pivotY = viewH * 0.46;
+      }
+
+      function resizeCanvases() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        const rect = simCanvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          viewW = rect.width;
+          viewH = rect.height;
+          simCanvas.width = Math.round(viewW * dpr);
+          simCanvas.height = Math.round(viewH * dpr);
+          updateLayoutMetrics();
+        }
+
+        const eRect = energyCanvas.getBoundingClientRect();
+        if (eRect.width > 0 && eRect.height > 0) {
+          eViewW = eRect.width;
+          eViewH = eRect.height;
+          energyCanvas.width = Math.round(eViewW * dpr);
+          energyCanvas.height = Math.round(eViewH * dpr);
+        }
+      }
+
+      // Compute shortest wrapped angular distance in [0, PI]
+      function angularDistance(a, b) {
+        let diff = (a - b) % (2 * Math.PI);
+        if (diff > Math.PI) diff -= 2 * Math.PI;
+        if (diff < -Math.PI) diff += 2 * Math.PI;
+        return Math.abs(diff);
+      }
+
+      function computeMaxDivergence() {
+        const n = state.pendulums.length;
+        if (n <= 1) return 0;
+        let maxDiv = 0;
+        const p0 = state.pendulums[0];
+        for (let i = 1; i < n; i++) {
+          const pi = state.pendulums[i];
+          const d = Math.hypot(
+            angularDistance(pi.th1, p0.th1),
+            angularDistance(pi.th2, p0.th2)
+          );
+          if (d > maxDiv) maxDiv = d;
+        }
+        return maxDiv;
+      }
+
+      function updateTelemetryDOM(energyNow) {
+        timeReadout.textContent = `${state.simTime.toFixed(2)} s`;
+
+        const div = computeMaxDivergence();
+        divergenceReadout.textContent = state.count > 1
+          ? `${div.toFixed(4)} rad`
+          : "单摆模式";
+        divergenceReadout.style.color = div > 0.5 ? "#ff5c9e" : div > 0.05 ? "#ffb800" : "#eef4ff";
+
+        ekReadout.textContent = `${energyNow.ek.toFixed(2)} J`;
+        epReadout.textContent = `${energyNow.ep.toFixed(2)} J`;
+        etReadout.textContent = `${energyNow.et.toFixed(2)} J`;
+
+        if (state.initialEnergy > 1e-5) {
+          const relErrPct = (Math.abs(energyNow.et - state.initialEnergy) / state.initialEnergy) * 100;
+          driftReadout.textContent = `误差 ${relErrPct < 0.0001 ? "<0.0001" : relErrPct.toFixed(4)}%`;
+        } else {
+          const absErr = Math.abs(energyNow.et - state.initialEnergy);
+          driftReadout.textContent = `ΔE ${absErr.toFixed(5)} J`;
+        }
+      }
+
+      // Advance simulation by real frame delta
+      function advancePhysics(realDt) {
+        if (state.paused || drag.active) return;
+
+        const simDt = Math.min(realDt, 0.033) * state.speed;
+        if (simDt <= 0) return;
+
+        const steps = Math.max(4, Math.ceil(simDt / RK4_MAX_H));
+        const h = simDt / steps;
+        const { L1, L2, m1, m2, g, pendulums, maxTrail } = state;
+        const pLen = pendulums.length;
+
+        for (let s = 0; s < steps; s++) {
+          for (let i = 0; i < pLen; i++) {
+            stepRK4(pendulums[i], h, L1, L2, m1, m2, g);
+          }
+          state.simTime += h;
+          state.trailAccum += h;
+
+          if (state.trailAccum >= TRAIL_SAMPLE_DT) {
+            state.trailAccum -= TRAIL_SAMPLE_DT;
+            for (let i = 0; i < pLen; i++) {
+              const p = pendulums[i];
+              const x1 = L1 * Math.sin(p.th1);
+              const y1 = L1 * Math.cos(p.th1);
+              const x2 = x1 + L2 * Math.sin(p.th2);
+              const y2 = y1 + L2 * Math.cos(p.th2);
+              p.trailX.push(x2);
+              p.trailY.push(y2);
+              if (p.trailX.length > maxTrail) {
+                p.trailX.shift();
+                p.trailY.shift();
+              }
+            }
+          }
+        }
+
+        state.energySampleAccum += simDt;
+        const eNow = computeEnergy(pendulums[0]);
+        if (state.energySampleAccum >= 0.025) {
+          state.energySampleAccum = 0;
+          state.energyHistory.push(eNow);
+          if (state.energyHistory.length > 220) {
+            state.energyHistory.shift();
+          }
+        }
+        updateTelemetryDOM(eNow);
+      }
+
+      // Draw subtle scientific polar coordinate reference dial around pivot
+      function drawPolarBackground(ctx) {
+        if (!state.showGrid) return;
+
+        const maxR = (state.L1 + state.L2) * pxPerMeter;
+        const r1 = state.L1 * pxPerMeter;
+
+        ctx.save();
+        ctx.translate(pivotX, pivotY);
+
+        // Outer reach boundary & L1 circle
+        ctx.strokeStyle = "rgba(110, 155, 240, 0.09)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(0, 0, maxR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.setLineDash([4, 6]);
+        ctx.strokeStyle = "rgba(110, 155, 240, 0.07)";
+        ctx.beginPath();
+        ctx.arc(0, 0, r1, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Radial spokes every 30 degrees
+        ctx.strokeStyle = "rgba(110, 155, 240, 0.06)";
+        for (let deg = 0; deg < 360; deg += 30) {
+          const rad = (deg * Math.PI) / 180;
+          const inner = deg % 90 === 0 ? 0 : r1 * 0.35;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(rad) * inner, Math.sin(rad) * inner);
+          ctx.lineTo(Math.cos(rad) * (maxR + 12), Math.sin(rad) * (maxR + 12));
+          ctx.stroke();
+        }
+
+        // Degree ticks on outer ring
+        ctx.fillStyle = "rgba(140, 175, 235, 0.28)";
+        ctx.font = `10px ${getComputedStyle(document.documentElement).getPropertyValue("--font-mono")}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const labels = [
+          { angle: Math.PI * 0.5, text: "0°" },
+          { angle: 0, text: "+90°" },
+          { angle: -Math.PI * 0.5, text: "±180°" },
+          { angle: Math.PI, text: "-90°" }
+        ];
+        for (const lb of labels) {
+          const lx = Math.cos(lb.angle) * (maxR + 24);
+          const ly = Math.sin(lb.angle) * (maxR + 24);
+          ctx.fillText(lb.text, lx, ly);
+        }
+
+        ctx.restore();
+      }
+
+      // Render smooth decaying neon trails with multi-band additive bloom
+      function drawTrails(ctx) {
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        // Chunked gradient bands give smooth width & alpha decay + color gradient at locked 60 FPS
+        const BANDS = 14;
+
+        for (let i = state.pendulums.length - 1; i >= 0; i--) {
+          const p = state.pendulums[i];
+          const tx = p.trailX;
+          const ty = p.trailY;
+          const cNow = worldCoords(p);
+          const n = tx.length;
+          if (n < 2) continue;
+
+          const [rMid, gMid, bMid] = p.palette.rgb;
+          const [rTail, gTail, bTail] = p.palette.tailRgb;
+
+          for (let b = 0; b < BANDS; b++) {
+            const idxStart = Math.floor((b / BANDS) * (n - 1));
+            const idxEnd = Math.floor(((b + 1) / BANDS) * (n - 1));
+            if (idxEnd <= idxStart && b < BANDS - 1) continue;
+
+            const tNorm = (b + 0.65) / BANDS; // 0 (oldest tail) -> 1 (newest tip)
+            const fade = Math.pow(tNorm, 1.85);
+            const cr = Math.round(rTail + (rMid - rTail) * tNorm);
+            const cg = Math.round(gTail + (gMid - gTail) * tNorm);
+            const cb = Math.round(bTail + (bMid - bTail) * tNorm);
+
+            ctx.beginPath();
+            const sx0 = pivotX + tx[idxStart] * pxPerMeter;
+            const sy0 = pivotY + ty[idxStart] * pxPerMeter;
+            ctx.moveTo(sx0, sy0);
+
+            for (let k = idxStart + 1; k <= idxEnd; k++) {
+              const sx = pivotX + tx[k] * pxPerMeter;
+              const sy = pivotY + ty[k] * pxPerMeter;
+              ctx.lineTo(sx, sy);
+            }
+            if (b === BANDS - 1) {
+              ctx.lineTo(pivotX + cNow.x2 * pxPerMeter, pivotY + cNow.y2 * pxPerMeter);
+            }
+
+            // Pass 1: Soft outer neon aura
+            ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${(fade * 0.24).toFixed(3)})`;
+            ctx.lineWidth = 2.5 + 6.5 * tNorm;
+            ctx.stroke();
+
+            // Pass 2: Bright luminous core
+            const coreR = Math.round(cr + (255 - cr) * (tNorm * 0.45));
+            const coreG = Math.round(cg + (255 - cg) * (tNorm * 0.45));
+            const coreB = Math.round(cb + (255 - cb) * (tNorm * 0.45));
+            ctx.strokeStyle = `rgba(${coreR}, ${coreG}, ${coreB}, ${(fade * 0.88).toFixed(3)})`;
+            ctx.lineWidth = 0.8 + 2.0 * tNorm;
+            ctx.stroke();
+          }
+        }
+
+        ctx.restore();
+      }
+
+      // Render rods, pivot bearing, glowing bobs, and interactive drag guides
+      function drawPendulumBodies(ctx) {
+        const rBob1 = Math.max(6.5, Math.min(15, 7.8 * Math.cbrt(state.m1)));
+        const rBob2 = Math.max(6.5, Math.min(15, 7.8 * Math.cbrt(state.m2)));
+
+        // Draw back-to-front so pendulum #0 (reference) sits cleanly on top
+        for (let i = state.pendulums.length - 1; i >= 0; i--) {
+          const p = state.pendulums[i];
+          const c = worldCoords(p);
+          const x1 = pivotX + c.x1 * pxPerMeter;
+          const y1 = pivotY + c.y1 * pxPerMeter;
+          const x2 = pivotX + c.x2 * pxPerMeter;
+          const y2 = pivotY + c.y2 * pxPerMeter;
+          const [r, g, b] = p.palette.rgb;
+          const isPrimary = i === 0;
+          const rodAlpha = isPrimary ? 0.88 : Math.max(0.28, 0.65 - state.count * 0.03);
+
+          if (state.showRods) {
+            ctx.save();
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+
+            const grad1 = ctx.createLinearGradient(pivotX, pivotY, x1, y1);
+            grad1.addColorStop(0, `rgba(200, 225, 255, ${(rodAlpha * 0.55).toFixed(2)})`);
+            grad1.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${rodAlpha.toFixed(2)})`);
+
+            ctx.strokeStyle = grad1;
+            ctx.lineWidth = isPrimary ? 2.8 : 1.7;
+            ctx.beginPath();
+            ctx.moveTo(pivotX, pivotY);
+            ctx.lineTo(x1, y1);
+            ctx.stroke();
+
+            const grad2 = ctx.createLinearGradient(x1, y1, x2, y2);
+            grad2.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(rodAlpha * 0.85).toFixed(2)})`);
+            grad2.addColorStop(1, p.palette.core);
+
+            ctx.strokeStyle = grad2;
+            ctx.lineWidth = isPrimary ? 2.5 : 1.5;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.restore();
+
+            // Joint 1 orb
+            ctx.save();
+            const gJoint = ctx.createRadialGradient(x1, y1, 0, x1, y1, rBob1 * 1.9);
+            gJoint.addColorStop(0, p.palette.core);
+            gJoint.addColorStop(0.42, `rgba(${r}, ${g}, ${b}, ${isPrimary ? 0.92 : 0.6})`);
+            gJoint.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+            ctx.fillStyle = gJoint;
+            ctx.beginPath();
+            ctx.arc(x1, y1, rBob1 * 1.9, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = p.palette.core;
+            ctx.beginPath();
+            ctx.arc(x1, y1, isPrimary ? rBob1 * 0.58 : rBob1 * 0.44, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // End Bob 2 plasma glow orb (always visible)
+          ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          const haloR = rBob2 * (isPrimary ? 2.8 : 2.2);
+          const gEnd = ctx.createRadialGradient(x2, y2, 0, x2, y2, haloR);
+          gEnd.addColorStop(0, "#ffffff");
+          gEnd.addColorStop(0.28, p.palette.mid);
+          gEnd.addColorStop(0.65, `rgba(${r}, ${g}, ${b}, 0.25)`);
+          gEnd.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = gEnd;
+          ctx.beginPath();
+          ctx.arc(x2, y2, haloR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Fixed Pivot Bearing
+        ctx.save();
+        const pivGlow = ctx.createRadialGradient(pivotX, pivotY, 1, pivotX, pivotY, 18);
+        pivGlow.addColorStop(0, "rgba(0, 240, 255, 0.45)");
+        pivGlow.addColorStop(1, "rgba(0, 240, 255, 0)");
+        ctx.fillStyle = pivGlow;
+        ctx.beginPath();
+        ctx.arc(pivotX, pivotY, 18, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#0b1328";
+        ctx.strokeStyle = "#88d8ff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pivotX, pivotY, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(pivotX, pivotY, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Hover or active drag visual reticle + live angle readout
+        const activeBob = drag.active ? drag.targetBob : drag.hoverBob;
+        if (activeBob > 0 && state.pendulums.length > 0) {
+          const p0 = state.pendulums[drag.active ? 0 : drag.hoverIndex];
+          const c0 = worldCoords(p0);
+          const bx = pivotX + (activeBob === 1 ? c0.x1 : c0.x2) * pxPerMeter;
+          const by = pivotY + (activeBob === 1 ? c0.y1 : c0.y2) * pxPerMeter;
+          const ringR = (activeBob === 1 ? rBob1 : rBob2) + 11;
+
+          ctx.save();
+          ctx.strokeStyle = drag.active ? "#00f0ff" : "rgba(255, 255, 255, 0.72)";
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(bx, by, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          if (drag.active) {
+            const deg1 = ((state.baseTh1 * 180) / Math.PI).toFixed(1);
+            const deg2 = ((state.baseTh2 * 180) / Math.PI).toFixed(1);
+            const label = `θ₁ = ${deg1}°  |  θ₂ = ${deg2}° (松手释放)`;
+            ctx.font = `600 12px ${getComputedStyle(document.documentElement).getPropertyValue("--font-mono")}`;
+            const tw = ctx.measureText(label).width;
+            const lx = Math.min(Math.max(bx - tw / 2 - 10, 14), viewW - tw - 30);
+            const ly = by > 80 ? by - ringR - 32 : by + ringR + 12;
+
+            ctx.fillStyle = "rgba(8, 14, 28, 0.9)";
+            ctx.strokeStyle = "rgba(0, 240, 255, 0.55)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(lx, ly, tw + 20, 24, 7);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = "#e8fbff";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(label, lx + 10, ly + 12);
+          }
+          ctx.restore();
+        }
+      }
+
+      function renderSimulation() {
+        if (simCanvas.width === 0 || simCanvas.height === 0) return;
+        simCtx.save();
+        simCtx.scale(dpr, dpr);
+        simCtx.clearRect(0, 0, viewW, viewH);
+
+        drawPolarBackground(simCtx);
+        drawTrails(simCtx);
+        drawPendulumBodies(simCtx);
+
+        simCtx.restore();
+      }
+
+      // Render Live Mechanical Energy Oscilloscope (Ek, Ep, Etotal)
+      function renderEnergyChart() {
+        if (energyCanvas.width === 0 || energyCanvas.height === 0) return;
+        const ctx = energyCtx;
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, eViewW, eViewH);
+
+        // Subtle horizontal grid lines
+        ctx.strokeStyle = "rgba(130, 165, 235, 0.1)";
+        ctx.lineWidth = 1;
+        for (let i = 1; i <= 3; i++) {
+          const gy = (eViewH / 4) * i;
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(eViewW, gy);
+          ctx.stroke();
+        }
+
+        const hist = state.energyHistory;
+        if (hist.length < 1) {
+          ctx.restore();
+          return;
+        }
+
+        let maxE = Math.max(state.initialEnergy * 1.18, 1.0);
+        for (let i = 0; i < hist.length; i++) {
+          if (hist[i].et * 1.15 > maxE) maxE = hist[i].et * 1.15;
+        }
+
+        const padX = 8;
+        const padTop = 9;
+        const padBot = 9;
+        const plotW = eViewW - padX * 2;
+        const plotH = eViewH - padTop - padBot;
+
+        const mapY = (val) => padTop + plotH * (1 - Math.max(0, Math.min(val / maxE, 1.05)));
+
+        // Baseline E0 reference dashed line
+        const yBase = mapY(state.initialEnergy);
+        ctx.save();
+        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = "rgba(255, 230, 109, 0.28)";
+        ctx.beginPath();
+        ctx.moveTo(padX, yBase);
+        ctx.lineTo(padX + plotW, yBase);
+        ctx.stroke();
+        ctx.restore();
+
+        const drawSeries = (key, color, lineWidth) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lineWidth;
+          ctx.lineJoin = "round";
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          const len = hist.length;
+          for (let i = 0; i < len; i++) {
+            const x = len === 1 ? padX : padX + (i / (len - 1)) * plotW;
+            const y = mapY(hist[i][key]);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          if (len === 1) {
+            ctx.lineTo(padX + plotW, mapY(hist[0][key]));
+          }
+          ctx.stroke();
+        };
+
+        drawSeries("ep", "#ff2a85", 1.5);
+        drawSeries("ek", "#00f0ff", 1.5);
+        drawSeries("et", "#ffe66d", 2.1);
+
+        ctx.restore();
+      }
+
+      // Pointer / Mouse Dragging to configure initial angles
+      function getCanvasPointer(evt) {
+        const rect = simCanvas.getBoundingClientRect();
+        return {
+          x: evt.clientX - rect.left,
+          y: evt.clientY - rect.top
+        };
+      }
+
+      function hitTestBobs(px, py) {
+        const hitRadius = 32;
+        let bestDist = hitRadius;
+        let bestBob = 0;
+        let bestIdx = 0;
+
+        // Prioritize primary pendulum #0, then allow grabbing any diverged bob
+        for (let i = 0; i < state.pendulums.length; i++) {
+          const c = worldCoords(state.pendulums[i]);
+          const x2 = pivotX + c.x2 * pxPerMeter;
+          const y2 = pivotY + c.y2 * pxPerMeter;
+          const d2 = Math.hypot(px - x2, py - y2);
+          if (d2 < bestDist) {
+            bestDist = d2;
+            bestBob = 2;
+            bestIdx = i;
+          }
+
+          if (state.showRods) {
+            const x1 = pivotX + c.x1 * pxPerMeter;
+            const y1 = pivotY + c.y1 * pxPerMeter;
+            const d1 = Math.hypot(px - x1, py - y1);
+            if (d1 < bestDist) {
+              bestDist = d1;
+              bestBob = 1;
+              bestIdx = i;
+            }
+          }
+        }
+        return { bob: bestBob, index: bestIdx };
+      }
+
+      function applyDragAngle(px, py) {
+        if (drag.targetBob === 1) {
+          // Angle from downward vertical (+y)
+          state.baseTh1 = Math.atan2(px - pivotX, py - pivotY);
+        } else if (drag.targetBob === 2) {
+          const x1 = pivotX + state.L1 * Math.sin(state.baseTh1) * pxPerMeter;
+          const y1 = pivotY + state.L1 * Math.cos(state.baseTh1) * pxPerMeter;
+          const distFromPivot = Math.hypot(px - pivotX, py - pivotY);
+          const maxL1Px = state.L1 * pxPerMeter;
+          // If pointer pulls beyond L1 + L2, gently orient L1 toward pointer as well for natural feel
+          if (distFromPivot > (state.L1 + state.L2) * pxPerMeter * 1.08) {
+            const targetAngle = Math.atan2(px - pivotX, py - pivotY);
+            const diff = Math.atan2(Math.sin(targetAngle - state.baseTh1), Math.cos(targetAngle - state.baseTh1));
+            state.baseTh1 += diff * 0.22;
+          }
+          const nx1 = pivotX + maxL1Px * Math.sin(state.baseTh1);
+          const ny1 = pivotY + maxL1Px * Math.cos(state.baseTh1);
+          state.baseTh2 = Math.atan2(px - nx1, py - ny1);
+        }
+        initPendulums();
+      }
+
+      simCanvas.addEventListener("pointerdown", (evt) => {
+        const pt = getCanvasPointer(evt);
+        const hit = hitTestBobs(pt.x, pt.y);
+        if (hit.bob > 0) {
+          const picked = state.pendulums[hit.index];
+          state.baseTh1 = picked.th1;
+          state.baseTh2 = picked.th2;
+
+          drag.active = true;
+          drag.targetBob = hit.bob;
+          drag.wasPaused = state.paused;
+          simCanvas.setPointerCapture(evt.pointerId);
+          simCanvas.classList.remove("hover-bob");
+          simCanvas.classList.add("dragging-bob");
+
+          clearActivePresetHighlight();
+          applyDragAngle(pt.x, pt.y);
+        }
+      });
+
+      simCanvas.addEventListener("pointermove", (evt) => {
+        const pt = getCanvasPointer(evt);
+        if (drag.active) {
+          applyDragAngle(pt.x, pt.y);
+          return;
+        }
+        const hit = hitTestBobs(pt.x, pt.y);
+        drag.hoverBob = hit.bob;
+        drag.hoverIndex = hit.index;
+        simCanvas.classList.toggle("hover-bob", hit.bob > 0);
+      });
+
+      function endPointerDrag(evt) {
+        if (!drag.active) return;
+        drag.active = false;
+        drag.targetBob = 0;
+        if (simCanvas.hasPointerCapture(evt.pointerId)) {
+          simCanvas.releasePointerCapture(evt.pointerId);
+        }
+        simCanvas.classList.remove("dragging-bob");
+        // Release immediately upon mouseup!
+        setPaused(false);
+      }
+
+      simCanvas.addEventListener("pointerup", endPointerDrag);
+      simCanvas.addEventListener("pointercancel", endPointerDrag);
+      simCanvas.addEventListener("pointerleave", () => {
+        if (!drag.active) {
+          drag.hoverBob = 0;
+          simCanvas.classList.remove("hover-bob");
+        }
+      });
+
+      // UI Controls Wiring
+      function setPaused(pausedState) {
+        state.paused = pausedState;
+        btnPlayPause.textContent = state.paused ? "▶ 继续演化" : "⏸ 暂停演化";
+        statusDot.classList.toggle("paused", state.paused);
+      }
+
+      function clearActivePresetHighlight() {
+        document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+      }
+
+      function syncAllSlidersUI() {
+        sliderCount.value = String(state.count);
+        valCount.textContent = `${state.count} 组`;
+        syncSliderStyle(sliderCount, `${state.count} 组`);
+
+        sliderTrail.value = String(state.maxTrail);
+        valTrail.textContent = `${state.maxTrail} 点`;
+        syncSliderStyle(sliderTrail, `${state.maxTrail} 点`);
+
+        sliderSpeed.value = state.speed.toFixed(2);
+        valSpeed.textContent = `${state.speed.toFixed(2)}×`;
+        syncSliderStyle(sliderSpeed, `${state.speed.toFixed(2)} 倍速`);
+
+        sliderL1.value = state.L1.toFixed(2);
+        valL1.textContent = `${state.L1.toFixed(2)} m`;
+        syncSliderStyle(sliderL1, `${state.L1.toFixed(2)} 米`);
+
+        sliderL2.value = state.L2.toFixed(2);
+        valL2.textContent = `${state.L2.toFixed(2)} m`;
+        syncSliderStyle(sliderL2, `${state.L2.toFixed(2)} 米`);
+
+        sliderM1.value = state.m1.toFixed(2);
+        valM1.textContent = `${state.m1.toFixed(2)} kg`;
+        syncSliderStyle(sliderM1, `${state.m1.toFixed(2)} 千克`);
+
+        sliderM2.value = state.m2.toFixed(2);
+        valM2.textContent = `${state.m2.toFixed(2)} kg`;
+        syncSliderStyle(sliderM2, `${state.m2.toFixed(2)} 千克`);
+
+        sliderG.value = state.g.toFixed(2);
+        valG.textContent = `${state.g.toFixed(2)} m/s²`;
+        syncSliderStyle(sliderG, `${state.g.toFixed(2)} 米每二次方秒`);
+      }
+
+      btnPlayPause.addEventListener("click", () => setPaused(!state.paused));
+
+      btnReset.addEventListener("click", () => {
+        initPendulums();
+        setPaused(false);
+      });
+
+      btnClearTrails.addEventListener("click", () => {
+        clearTrails();
+      });
+
+      window.addEventListener("keydown", (evt) => {
+        if (evt.code === "Space" && evt.target.tagName !== "INPUT" && evt.target.tagName !== "BUTTON") {
+          evt.preventDefault();
+          setPaused(!state.paused);
+        }
+      });
+
+      // Presets
+      document.querySelectorAll(".preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.preset;
+          const p = PRESETS[key];
+          if (!p) return;
+          clearActivePresetHighlight();
+          btn.classList.add("active");
+
+          state.L1 = p.L1;
+          state.L2 = p.L2;
+          state.m1 = p.m1;
+          state.m2 = p.m2;
+          state.g = p.g;
+          state.count = p.count;
+          state.baseTh1 = p.th1;
+          state.baseTh2 = p.th2;
+
+          updateLayoutMetrics();
+          syncAllSlidersUI();
+          initPendulums();
+          setPaused(false);
+        });
+      });
+
+      // Sliders
+      sliderCount.addEventListener("input", () => {
+        state.count = parseInt(sliderCount.value, 10);
+        valCount.textContent = `${state.count} 组`;
+        syncSliderStyle(sliderCount, `${state.count} 组`);
+        initPendulums();
+      });
+
+      sliderTrail.addEventListener("input", () => {
+        state.maxTrail = parseInt(sliderTrail.value, 10);
+        valTrail.textContent = `${state.maxTrail} 点`;
+        syncSliderStyle(sliderTrail, `${state.maxTrail} 点`);
+        trimTrails();
+      });
+
+      sliderSpeed.addEventListener("input", () => {
+        state.speed = parseFloat(sliderSpeed.value);
+        valSpeed.textContent = `${state.speed.toFixed(2)}×`;
+        syncSliderStyle(sliderSpeed, `${state.speed.toFixed(2)} 倍速`);
+      });
+
+      document.querySelectorAll("[data-speed]").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          state.speed = parseFloat(chip.dataset.speed);
+          sliderSpeed.value = state.speed.toFixed(2);
+          valSpeed.textContent = `${state.speed.toFixed(2)}×`;
+          syncSliderStyle(sliderSpeed, `${state.speed.toFixed(2)} 倍速`);
+        });
+      });
+
+      sliderL1.addEventListener("input", () => {
+        state.L1 = parseFloat(sliderL1.value);
+        valL1.textContent = `${state.L1.toFixed(2)} m`;
+        syncSliderStyle(sliderL1, `${state.L1.toFixed(2)} 米`);
+        updateLayoutMetrics();
+        clearTrails();
+        refreshEnergyBaseline();
+      });
+
+      sliderL2.addEventListener("input", () => {
+        state.L2 = parseFloat(sliderL2.value);
+        valL2.textContent = `${state.L2.toFixed(2)} m`;
+        syncSliderStyle(sliderL2, `${state.L2.toFixed(2)} 米`);
+        updateLayoutMetrics();
+        clearTrails();
+        refreshEnergyBaseline();
+      });
+
+      sliderM1.addEventListener("input", () => {
+        state.m1 = parseFloat(sliderM1.value);
+        valM1.textContent = `${state.m1.toFixed(2)} kg`;
+        syncSliderStyle(sliderM1, `${state.m1.toFixed(2)} 千克`);
+        refreshEnergyBaseline();
+      });
+
+      sliderM2.addEventListener("input", () => {
+        state.m2 = parseFloat(sliderM2.value);
+        valM2.textContent = `${state.m2.toFixed(2)} kg`;
+        syncSliderStyle(sliderM2, `${state.m2.toFixed(2)} 千克`);
+        refreshEnergyBaseline();
+      });
+
+      sliderG.addEventListener("input", () => {
+        state.g = parseFloat(sliderG.value);
+        valG.textContent = `${state.g.toFixed(2)} m/s²`;
+        syncSliderStyle(sliderG, `${state.g.toFixed(2)} 米每二次方秒`);
+        refreshEnergyBaseline();
+      });
+
+      document.querySelectorAll("[data-g]").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          state.g = parseFloat(chip.dataset.g);
+          sliderG.value = state.g.toFixed(2);
+          valG.textContent = `${state.g.toFixed(2)} m/s²`;
+          syncSliderStyle(sliderG, `${state.g.toFixed(2)} 米每二次方秒`);
+          refreshEnergyBaseline();
+        });
+      });
+
+      chkGhostRods.addEventListener("change", () => {
+        state.showRods = chkGhostRods.checked;
+      });
+
+      chkPolarGrid.addEventListener("change", () => {
+        state.showGrid = chkPolarGrid.checked;
+      });
+
+      // Resize observer for crisp HiDPI rendering
+      const ro = new ResizeObserver(() => {
+        resizeCanvases();
+        renderSimulation();
+        renderEnergyChart();
+      });
+      ro.observe(simCanvas);
+      ro.observe(energyCanvas);
+
+      // Boot
+      resizeCanvases();
+      syncAllSlidersUI();
+      initPendulums();
+
+      let lastTs = performance.now();
+      function frameLoop(now) {
+        const dt = Math.max(0, (now - lastTs) / 1000);
+        lastTs = now;
+
+        advancePhysics(dt);
+        renderSimulation();
+        renderEnergyChart();
+
+        requestAnimationFrame(frameLoop);
+      }
+      requestAnimationFrame(frameLoop);
+    })();
+  </script>
+</body>
+</html>
