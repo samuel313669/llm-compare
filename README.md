@@ -12,6 +12,7 @@ test-md/
 ├── src/                      # 评测与展示台源码（纯 Python 3 标准库）
 │   ├── paths.py              # 统一路径定义
 │   ├── server.py             # 展示台 Web 服务
+│   ├── cursorbench.py        # CursorBench 4.1 官网数据抓取与规范化（纯标准库）
 │   ├── run_benchmark.py      # 批量运行脚本（本机 CLI / 云端 API）
 │   └── auto_judge.py         # 多裁判 AI 自动打分模块
 ├── prompts/                  # 题库目录
@@ -20,8 +21,8 @@ test-md/
 ├── presets/                  # 本机 CLI 批跑预设脚本（136 个 .bat）及 dsh-patches/
 │   └── dsh-patches/
 ├── workspaces/               # 各模型 CLI 批跑产出的独立项目目录（<preset>-<题号>-<题目>）
-├── results/                  # 单文件结果（HTML/SVG、meta.json）与 scores.json
-├── web/                      # 展示台前端静态页面（index.html）
+├── results/                  # 单文件结果（HTML/SVG、meta.json）、scores.json 与 cursorbench.json
+├── web/                      # 展示台前端静态页面（index.html、cursorbench.html 及 assets/）
 ├── config/                   # 模型配置文件
 │   ├── models.json           # 本地配置（已在 .gitignore 中忽略）
 │   └── models.example.json   # 配置示例
@@ -36,6 +37,9 @@ test-md/
 ```powershell
 # 启动统一评测展示台（或直接双击 00-启动展示台.bat）
 python src/server.py
+
+# 抓取并更新 CursorBench 4.1 官网评测数据（启动展示台后访问 /cursorbench）
+python -B src/cursorbench.py
 
 # 查看本机 CLI 预设列表及完成进度
 python src/run_benchmark.py --cli --list

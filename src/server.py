@@ -26,9 +26,11 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import auto_judge as aj
+import cursorbench as cb
 import run_benchmark as rb
 
 from paths import (
+    CURSORBENCH_PATH,
     PRESETS_DIR,
     PROMPTS_DIR,
     RESULTS_DIR,
@@ -1813,6 +1815,26 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_bytes(data, "text/html; charset=utf-8")
             return
 
+        if path in ("/cursorbench", "/cursorbench.html"):
+            cb_html = os.path.join(WEB_DIR, "cursorbench.html")
+            if not os.path.exists(cb_html):
+                self._send_bytes(b"web/cursorbench.html not found", "text/plain; charset=utf-8", HTTPStatus.NOT_FOUND)
+                return
+            data = open(cb_html, "rb").read()
+            self._send_bytes(data, "text/html; charset=utf-8")
+            return
+
+        if path == "/api/cursorbench":
+            data = cb.load_cursorbench(CURSORBENCH_PATH)
+            if data is None:
+                try:
+                    data = cb.fetch_and_save_cursorbench(path=CURSORBENCH_PATH)
+                except Exception as exc:
+                    self._send_json({"error": f"CursorBench 数据读取与抓取失败: {exc}"}, HTTPStatus.BAD_GATEWAY)
+                    return
+            self._send_json(data)
+            return
+
         if path.startswith("/assets/"):
             rel = path[len("/assets/") :]
             parts = [urllib.parse.unquote(p) for p in rel.split("/") if p]
@@ -1965,6 +1987,14 @@ class ArenaHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
         except Exception as exc:
             self._send_json({"error": f"JSON 解析失败: {exc}"}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/cursorbench/refresh":
+            try:
+                data = cb.fetch_and_save_cursorbench(path=CURSORBENCH_PATH)
+                self._send_json({"ok": True, "data": data})
+            except Exception as exc:
+                self._send_json({"error": f"CursorBench 同步失败: {exc}"}, HTTPStatus.BAD_GATEWAY)
             return
 
         if path == "/api/save-result":
