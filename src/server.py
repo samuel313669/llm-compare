@@ -25,11 +25,13 @@ from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import artificialanalysis as aa
 import auto_judge as aj
 import cursorbench as cb
 import run_benchmark as rb
 
 from paths import (
+    ARTIFICIAL_ANALYSIS_PATH,
     CURSORBENCH_PATH,
     PRESETS_DIR,
     PROMPTS_DIR,
@@ -1835,6 +1837,26 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_json(data)
             return
 
+        if path in ("/artificialanalysis", "/artificialanalysis.html"):
+            aa_html = os.path.join(WEB_DIR, "artificialanalysis.html")
+            if not os.path.exists(aa_html):
+                self._send_bytes(b"web/artificialanalysis.html not found", "text/plain; charset=utf-8", HTTPStatus.NOT_FOUND)
+                return
+            data = open(aa_html, "rb").read()
+            self._send_bytes(data, "text/html; charset=utf-8")
+            return
+
+        if path == "/api/artificialanalysis":
+            data = aa.load_artificialanalysis(ARTIFICIAL_ANALYSIS_PATH)
+            if data is None:
+                try:
+                    data = aa.fetch_and_save_artificialanalysis(path=ARTIFICIAL_ANALYSIS_PATH)
+                except Exception as exc:
+                    self._send_json({"error": f"Artificial Analysis 数据读取与抓取失败: {exc}"}, HTTPStatus.BAD_GATEWAY)
+                    return
+            self._send_json(data)
+            return
+
         if path.startswith("/assets/"):
             rel = path[len("/assets/") :]
             parts = [urllib.parse.unquote(p) for p in rel.split("/") if p]
@@ -1995,6 +2017,14 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "data": data})
             except Exception as exc:
                 self._send_json({"error": f"CursorBench 同步失败: {exc}"}, HTTPStatus.BAD_GATEWAY)
+            return
+
+        if path == "/api/artificialanalysis/refresh":
+            try:
+                data = aa.fetch_and_save_artificialanalysis(path=ARTIFICIAL_ANALYSIS_PATH)
+                self._send_json({"ok": True, "data": data})
+            except Exception as exc:
+                self._send_json({"error": f"Artificial Analysis 同步失败: {exc}"}, HTTPStatus.BAD_GATEWAY)
             return
 
         if path == "/api/save-result":
