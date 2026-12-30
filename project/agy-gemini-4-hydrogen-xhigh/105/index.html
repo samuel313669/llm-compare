@@ -1,0 +1,4259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CRDT Sync Lab — 双端本地 CRDT 实时协同文档编辑器与冲突收敛透视台</title>
+  <meta name="description" content="纯原生手写字符级 RGA CRDT 实时协同文档编辑器，支持 Lamport 时钟、Tombstone 墓碑、断网并发分叉与乱序重复投递收敛验证、因果树与操作日志白盒透视。">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const savedScheme = localStorage.getItem("crdt-sync-lab-color-scheme");
+      if (savedScheme === "light" || savedScheme === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = savedScheme;
+      }
+    } catch (_) {}
+  </script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ccircle cx='10' cy='16' r='4.5' fill='%236366f1'/%3E%3Ccircle cx='22' cy='16' r='4.5' fill='%2310b981'/%3E%3Cpath d='M14.5 16h3' stroke='%23e2e8f0' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+    @property --fade-start {
+      syntax: "<length>";
+      inherits: false;
+      initial-value: 0px;
+    }
+
+    @property --fade-end {
+      syntax: "<length>";
+      inherits: false;
+      initial-value: 0px;
+    }
+
+    :root {
+      color-scheme: light dark;
+
+      /* Adaptive Surface & Text Palette */
+      --bg-canvas-light: #f3f5f9;
+      --bg-canvas-dark: #0a0e16;
+      --bg-surface-light: #ffffff;
+      --bg-surface-dark: #111827;
+      --bg-subtle-light: #f8fafc;
+      --bg-subtle-dark: #172033;
+      --bg-elevated-light: #eef2f7;
+      --bg-elevated-dark: #1e293b;
+
+      --text-primary-light: #0f172a;
+      --text-primary-dark: #f1f5f9;
+      --text-secondary-light: #475569;
+      --text-secondary-dark: #94a3b8;
+      --text-muted-light: #64748b;
+      --text-muted-dark: #64748b;
+
+      --border-light: #dce3ee;
+      --border-dark: #253248;
+      --border-strong-light: #cbd5e1;
+      --border-strong-dark: #334155;
+
+      /* Alice (Indigo) & Bob (Emerald) */
+      --alice-light: #4f46e5;
+      --alice-dark: #818cf8;
+      --alice-bg-light: rgba(79, 70, 229, 0.11);
+      --alice-bg-dark: rgba(129, 140, 248, 0.16);
+      --alice-border-light: rgba(79, 70, 229, 0.32);
+      --alice-border-dark: rgba(129, 140, 248, 0.36);
+
+      --bob-light: #059669;
+      --bob-dark: #34d399;
+      --bob-bg-light: rgba(5, 150, 105, 0.11);
+      --bob-bg-dark: rgba(52, 211, 153, 0.15);
+      --bob-border-light: rgba(5, 150, 105, 0.32);
+      --bob-border-dark: rgba(52, 211, 153, 0.36);
+
+      /* Semantic Status */
+      --ok-light: #047857;
+      --ok-dark: #34d399;
+      --ok-bg-light: #ecfdf5;
+      --ok-bg-dark: rgba(16, 185, 129, 0.14);
+
+      --warn-light: #b45309;
+      --warn-dark: #fbbf24;
+      --warn-bg-light: #fffbeb;
+      --warn-bg-dark: rgba(245, 158, 11, 0.14);
+
+      --danger-light: #be123c;
+      --danger-dark: #fb7185;
+      --danger-bg-light: #fff1f2;
+      --danger-bg-dark: rgba(244, 63, 94, 0.15);
+
+      --info-light: #0369a1;
+      --info-dark: #38bdf8;
+      --info-bg-light: #f0f9ff;
+      --info-bg-dark: rgba(56, 189, 248, 0.14);
+
+      --scrollbar-thumb-light: #94a3b8;
+      --scrollbar-thumb-dark: #475569;
+      --scrollbar-track-light: #e2e8f0;
+      --scrollbar-track-dark: #131c2e;
+
+      /* Fallback defaults (light) */
+      --bg-canvas: var(--bg-canvas-light);
+      --bg-surface: var(--bg-surface-light);
+      --bg-subtle: var(--bg-subtle-light);
+      --bg-elevated: var(--bg-elevated-light);
+      --text-primary: var(--text-primary-light);
+      --text-secondary: var(--text-secondary-light);
+      --text-muted: var(--text-muted-light);
+      --border: var(--border-light);
+      --border-strong: var(--border-strong-light);
+      --alice: var(--alice-light);
+      --alice-bg: var(--alice-bg-light);
+      --alice-border: var(--alice-border-light);
+      --bob: var(--bob-light);
+      --bob-bg: var(--bob-bg-light);
+      --bob-border: var(--bob-border-light);
+      --ok: var(--ok-light);
+      --ok-bg: var(--ok-bg-light);
+      --warn: var(--warn-light);
+      --warn-bg: var(--warn-bg-light);
+      --danger: var(--danger-light);
+      --danger-bg: var(--danger-bg-light);
+      --info: var(--info-light);
+      --info-bg: var(--info-bg-light);
+      --scrollbar-thumb: var(--scrollbar-thumb-light);
+      --scrollbar-track: var(--scrollbar-track-light);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.08);
+
+      --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-canvas: var(--bg-canvas-dark);
+        --bg-surface: var(--bg-surface-dark);
+        --bg-subtle: var(--bg-subtle-dark);
+        --bg-elevated: var(--bg-elevated-dark);
+        --text-primary: var(--text-primary-dark);
+        --text-secondary: var(--text-secondary-dark);
+        --text-muted: var(--text-muted-dark);
+        --border: var(--border-dark);
+        --border-strong: var(--border-strong-dark);
+        --alice: var(--alice-dark);
+        --alice-bg: var(--alice-bg-dark);
+        --alice-border: var(--alice-border-dark);
+        --bob: var(--bob-dark);
+        --bob-bg: var(--bob-bg-dark);
+        --bob-border: var(--bob-border-dark);
+        --ok: var(--ok-dark);
+        --ok-bg: var(--ok-bg-dark);
+        --warn: var(--warn-dark);
+        --warn-bg: var(--warn-bg-dark);
+        --danger: var(--danger-dark);
+        --danger-bg: var(--danger-bg-dark);
+        --info: var(--info-dark);
+        --info-bg: var(--info-bg-dark);
+        --scrollbar-thumb: var(--scrollbar-thumb-dark);
+        --scrollbar-track: var(--scrollbar-track-dark);
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --shadow-md: 0 10px 28px -6px rgba(0, 0, 0, 0.5);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+        --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+        --bg-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
+        --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+        --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+        --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+        --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+        --alice: light-dark(var(--alice-light), var(--alice-dark));
+        --alice-bg: light-dark(var(--alice-bg-light), var(--alice-bg-dark));
+        --alice-border: light-dark(var(--alice-border-light), var(--alice-border-dark));
+        --bob: light-dark(var(--bob-light), var(--bob-dark));
+        --bob-bg: light-dark(var(--bob-bg-light), var(--bob-bg-dark));
+        --bob-border: light-dark(var(--bob-border-light), var(--bob-border-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+        --danger: light-dark(var(--danger-light), var(--danger-dark));
+        --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
+        --info: light-dark(var(--info-light), var(--info-dark));
+        --info-bg: light-dark(var(--info-bg-light), var(--info-bg-dark));
+        --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+        --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+      }
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+
+    /* Fallbacks when :has + light-dark not supported */
+    :root.theme-dark {
+      color-scheme: dark;
+      --bg-canvas: var(--bg-canvas-dark);
+      --bg-surface: var(--bg-surface-dark);
+      --bg-subtle: var(--bg-subtle-dark);
+      --bg-elevated: var(--bg-elevated-dark);
+      --text-primary: var(--text-primary-dark);
+      --text-secondary: var(--text-secondary-dark);
+      --text-muted: var(--text-muted-dark);
+      --border: var(--border-dark);
+      --border-strong: var(--border-strong-dark);
+      --alice: var(--alice-dark);
+      --alice-bg: var(--alice-bg-dark);
+      --alice-border: var(--alice-border-dark);
+      --bob: var(--bob-dark);
+      --bob-bg: var(--bob-bg-dark);
+      --bob-border: var(--bob-border-dark);
+      --ok: var(--ok-dark);
+      --ok-bg: var(--ok-bg-dark);
+      --warn: var(--warn-dark);
+      --warn-bg: var(--warn-bg-dark);
+      --danger: var(--danger-dark);
+      --danger-bg: var(--danger-bg-dark);
+      --info: var(--info-dark);
+      --info-bg: var(--info-bg-dark);
+      --scrollbar-thumb: var(--scrollbar-thumb-dark);
+      --scrollbar-track: var(--scrollbar-track-dark);
+    }
+
+    :root.theme-light {
+      color-scheme: light;
+      --bg-canvas: var(--bg-canvas-light);
+      --bg-surface: var(--bg-surface-light);
+      --bg-subtle: var(--bg-subtle-light);
+      --bg-elevated: var(--bg-elevated-light);
+      --text-primary: var(--text-primary-light);
+      --text-secondary: var(--text-secondary-light);
+      --text-muted: var(--text-muted-light);
+      --border: var(--border-light);
+      --border-strong: var(--border-strong-light);
+      --alice: var(--alice-light);
+      --alice-bg: var(--alice-bg-light);
+      --alice-border: var(--alice-border-light);
+      --bob: var(--bob-light);
+      --bob-bg: var(--bob-bg-light);
+      --bob-border: var(--bob-border-light);
+      --ok: var(--ok-light);
+      --ok-bg: var(--ok-bg-light);
+      --warn: var(--warn-light);
+      --warn-bg: var(--warn-bg-light);
+      --danger: var(--danger-light);
+      --danger-bg: var(--danger-bg-light);
+      --info: var(--info-light);
+      --info-bg: var(--info-bg-light);
+      --scrollbar-thumb: var(--scrollbar-thumb-light);
+      --scrollbar-track: var(--scrollbar-track-light);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    html {
+      accent-color: var(--alice);
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--text-primary);
+      background: var(--bg-canvas);
+      display: flex;
+      flex-direction: column;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body:has(dialog[open]) {
+      overflow: hidden;
+    }
+
+    /* Scrollbars */
+    .scroller {
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      scrollbar-width: thin;
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .scroller {
+        scrollbar-width: auto;
+      }
+      .scroller::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      .scroller::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 4px;
+      }
+      .scroller::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+    }
+
+    /* Focus rings */
+    :focus-visible {
+      outline: 2px solid var(--alice);
+      outline-offset: 2px;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    /* Header */
+    .app-header {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      box-shadow: var(--shadow-sm);
+      position: relative;
+      z-index: 20;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-titles h1 {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-sub {
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      margin-top: 1px;
+    }
+
+    /* Central Convergence Badge */
+    .convergence-panel {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 10px 3px 5px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .conv-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+    }
+
+    .conv-badge[data-state="converged"] {
+      background: var(--ok-bg);
+      color: var(--ok);
+      border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+    }
+
+    .conv-badge[data-state="diverged"] {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+    }
+
+    .conv-badge[data-state="offline-diverged"] {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+    }
+
+    .conv-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .hash-pair {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hash-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+    }
+
+    .hash-chip.site-a {
+      color: var(--alice);
+      border-color: var(--alice-border);
+    }
+
+    .hash-chip.site-b {
+      color: var(--bob);
+      border-color: var(--bob-border);
+    }
+
+    .hash-eq {
+      font-weight: 700;
+      color: var(--ok);
+    }
+
+    .hash-eq.neq {
+      color: var(--danger);
+    }
+
+    .tree-check-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+
+    /* Header Actions */
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1.25;
+      transition: background-color 0.15s, border-color 0.15s, transform 0.1s;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-elevated);
+      border-color: var(--text-muted);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(0.5px);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--alice);
+      border-color: var(--alice);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--alice) 88%, black);
+      border-color: color-mix(in srgb, var(--alice) 88%, black);
+    }
+
+    .btn-merge {
+      background: var(--ok);
+      border-color: var(--ok);
+      color: #ffffff;
+      font-weight: 600;
+      width: 100%;
+      padding: 8px 12px;
+    }
+
+    .btn-merge:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ok) 88%, black);
+      border-color: color-mix(in srgb, var(--ok) 88%, black);
+    }
+
+    .btn-sm {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+
+    .btn-icon {
+      padding: 5px 8px;
+    }
+
+    /* Partition / Status Alert Banner */
+    .partition-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 5px 16px;
+      font-size: 12px;
+      font-weight: 500;
+      border-bottom: 1px solid var(--border);
+      transition: background-color 0.2s, color 0.2s;
+    }
+
+    .partition-banner[data-mode="online"] {
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+
+    .partition-banner[data-mode="slow"] {
+      background: var(--info-bg);
+      color: var(--info);
+    }
+
+    .partition-banner[data-mode="offline"] {
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .partition-banner[data-mode="offline-diverged"] {
+      background: var(--danger-bg);
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .banner-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .banner-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    /* Main Layout */
+    .lab-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 10px 16px 12px;
+      max-width: 1920px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    /* Dual Editor + Center Network Console Grid */
+    .workbench-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 264px minmax(0, 1fr);
+      gap: 12px;
+      align-items: stretch;
+      min-height: 330px;
+    }
+
+    @media (max-width: 1080px) {
+      .workbench-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Replica Pane */
+    .replica-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .replica-card.site-a {
+      border-top: 3px solid var(--alice);
+    }
+
+    .replica-card.site-b {
+      border-top: 3px solid var(--bob);
+    }
+
+    .replica-header {
+      padding: 9px 12px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .replica-identity {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .site-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .site-a .site-avatar {
+      background: var(--alice);
+    }
+
+    .site-b .site-avatar {
+      background: var(--bob);
+    }
+
+    .site-title {
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    .site-id-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      background: var(--bg-surface);
+    }
+
+    .replica-metrics {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .metric-pill {
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-pill.has-queue {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+      font-weight: 700;
+    }
+
+    .replica-toolbar {
+      padding: 5px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg-surface);
+    }
+
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .toggle-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      user-select: none;
+      cursor: pointer;
+    }
+
+    .toggle-inline input {
+      margin: 0;
+    }
+
+    /* Synchronized Editor Mirror + Remote Caret + Native Textarea */
+    .editor-shell {
+      position: relative;
+      flex: 1;
+      min-height: 205px;
+      background: var(--bg-surface);
+      overflow: hidden;
+    }
+
+    .editor-layer {
+      position: absolute;
+      inset: 0;
+      padding: 20px 14px 12px;
+      margin: 0;
+      border: 0;
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      line-height: 1.65;
+      letter-spacing: 0.01em;
+      white-space: pre-wrap;
+      overflow-wrap: break-word;
+      word-break: break-word;
+      tab-size: 2;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .editor-highlights {
+      pointer-events: none;
+      color: transparent;
+      z-index: 1;
+      user-select: none;
+    }
+
+    .editor-highlights .hl-a {
+      background: var(--alice-bg);
+      border-radius: 2px;
+    }
+
+    .editor-highlights .hl-b {
+      background: var(--bob-bg);
+      border-radius: 2px;
+    }
+
+    .editor-highlights .hl-pulse {
+      background: color-mix(in srgb, var(--warn) 32%, transparent);
+      border-radius: 2px;
+    }
+
+    .editor-highlights .hl-focus-node {
+      outline: 1.5px solid var(--warn);
+      background: color-mix(in srgb, var(--warn) 24%, transparent);
+      border-radius: 2px;
+    }
+
+    .editor-caret-layer {
+      pointer-events: none;
+      color: transparent;
+      z-index: 3;
+      user-select: none;
+    }
+
+    .remote-caret-anchor {
+      position: relative;
+      display: inline-block;
+      width: 0;
+      height: 1.2em;
+      vertical-align: text-bottom;
+    }
+
+    .remote-caret-bar {
+      position: absolute;
+      left: -1px;
+      top: 0;
+      bottom: -2px;
+      width: 2px;
+      border-radius: 1px;
+    }
+
+    .remote-caret-tag {
+      position: absolute;
+      left: -1px;
+      bottom: calc(100% + 1px);
+      padding: 0 5px;
+      border-radius: 4px 4px 4px 0;
+      font-family: var(--font-sans);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 15px;
+      color: #ffffff;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+    }
+
+    .remote-caret-anchor.peer-a .remote-caret-bar,
+    .remote-caret-anchor.peer-a .remote-caret-tag {
+      background: var(--alice);
+    }
+
+    .remote-caret-anchor.peer-b .remote-caret-bar,
+    .remote-caret-anchor.peer-b .remote-caret-tag {
+      background: var(--bob);
+    }
+
+    .remote-caret-anchor.is-stale {
+      opacity: 0.68;
+    }
+
+    .editor-input {
+      width: 100%;
+      height: 100%;
+      resize: none;
+      background: transparent;
+      color: var(--text-primary);
+      z-index: 2;
+      outline: none;
+    }
+
+    .site-a .editor-input {
+      caret-color: var(--alice);
+    }
+
+    .site-b .editor-input {
+      caret-color: var(--bob);
+    }
+
+    .editor-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .replica-footer {
+      padding: 6px 12px;
+      background: var(--bg-subtle);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Center Virtual Network Console */
+    .network-console {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .console-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .console-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+    }
+
+    /* Topology Packet Flight SVG Box */
+    .packet-stage {
+      position: relative;
+      height: 92px;
+      border-radius: var(--radius-md);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .packet-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .mode-group {
+      display: grid;
+      gap: 5px;
+    }
+
+    .mode-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      transition: border-color 0.15s, background-color 0.15s;
+    }
+
+    .mode-btn:hover {
+      background: var(--bg-elevated);
+    }
+
+    .mode-btn[aria-pressed="true"][data-net="online"] {
+      background: var(--ok-bg);
+      border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+      color: var(--ok);
+      font-weight: 600;
+    }
+
+    .mode-btn[aria-pressed="true"][data-net="slow"] {
+      background: var(--info-bg);
+      border-color: color-mix(in srgb, var(--info) 45%, transparent);
+      color: var(--info);
+      font-weight: 600;
+    }
+
+    .mode-btn[aria-pressed="true"][data-net="offline"] {
+      background: var(--danger-bg);
+      border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .mode-sub {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      opacity: 0.85;
+    }
+
+    .chaos-card {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .switch-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--warn);
+      cursor: pointer;
+    }
+
+    .queue-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .queue-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--text-secondary);
+    }
+
+    .queue-val {
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    /* Bottom White-Box CRDT Inspector */
+    .inspector-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-height: 245px;
+    }
+
+    .inspector-header {
+      padding: 0 14px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      min-height: 44px;
+    }
+
+    /* Anchor Positioning Tab Underline (Modern Web Guidance) */
+    .tab-nav ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      position: relative;
+    }
+
+    .tab-nav ul::before {
+      content: "";
+      position: absolute;
+      position-anchor: --active-inspector-tab;
+      inset-block-start: calc(anchor(self-end) - 2px);
+      inset-inline-start: anchor(self-start);
+      inset-inline-end: anchor(self-end);
+      block-size: 2.5px;
+      border-radius: 2px;
+      background: var(--alice);
+    }
+
+    @media (forced-colors: active) {
+      .tab-nav ul::before {
+        background: CanvasText;
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .tab-nav ul::before {
+        transition: inset 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+    }
+
+    @supports not (position-anchor: --active-inspector-tab) {
+      .tab-nav ul::before {
+        content: none;
+      }
+      .tab-nav li.active {
+        border-block-end: 2.5px solid var(--alice);
+      }
+    }
+
+    .tab-nav li {
+      position: relative;
+    }
+
+    .tab-nav li.active {
+      anchor-name: --active-inspector-tab;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: 0;
+      padding: 11px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-primary);
+    }
+
+    li.active .tab-btn {
+      color: var(--alice);
+    }
+
+    .tab-count {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .inspector-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 0;
+    }
+
+    .segmented-mini {
+      display: inline-flex;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .segmented-mini button {
+      border: 0;
+      background: transparent;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .segmented-mini button[aria-pressed="true"] {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+
+    .inspector-body {
+      padding: 12px 14px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .tab-panel[hidden] {
+      display: none;
+    }
+
+    /* Node Chain Scroller + Scrollability Affordance Fade */
+    .tombstone-explainer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 7px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .legend-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    .node-chain-scroller {
+      display: flex;
+      align-items: stretch;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 6px 4px 10px;
+      --fade-size: 2rem;
+      scroll-padding-inline: var(--fade-size);
+    }
+
+    @supports (animation-timeline: scroll(self inline)) {
+      .node-chain-scroller {
+        mask:
+          linear-gradient(black, black) no-clip subtract,
+          linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+          linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+        animation: reveal-fade-start linear both, hide-fade-end linear both;
+        animation-timeline: scroll(self inline);
+        animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+      }
+      @keyframes reveal-fade-start {
+        to { --fade-start: var(--fade-size); }
+      }
+      @keyframes hide-fade-end {
+        from { --fade-end: var(--fade-size); }
+      }
+    }
+
+    .crdt-node-box {
+      flex: 0 0 auto;
+      min-width: 68px;
+      max-width: 98px;
+      padding: 5px 7px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      font-family: var(--font-mono);
+      cursor: pointer;
+      transition: transform 0.12s, border-color 0.12s, box-shadow 0.12s;
+      text-align: center;
+    }
+
+    .crdt-node-box:hover {
+      transform: translateY(-1px);
+      border-color: var(--text-muted);
+    }
+
+    .crdt-node-box.is-selected {
+      outline: 2px solid var(--warn);
+      outline-offset: 1px;
+    }
+
+    .crdt-node-box.is-parent {
+      border-color: var(--info);
+      background: var(--info-bg);
+    }
+
+    .crdt-node-box.site-a {
+      border-color: var(--alice-border);
+      background: var(--alice-bg);
+    }
+
+    .crdt-node-box.site-b {
+      border-color: var(--bob-border);
+      background: var(--bob-bg);
+    }
+
+    .crdt-node-box.is-tombstone {
+      background: var(--bg-elevated);
+      border-style: dashed;
+      border-color: var(--border-strong);
+      opacity: 0.78;
+    }
+
+    .crdt-node-box.is-root {
+      min-width: 60px;
+      background: var(--bg-elevated);
+      justify-content: center;
+    }
+
+    .node-id-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+    }
+
+    .site-a .node-id-badge { color: var(--alice); }
+    .site-b .node-id-badge { color: var(--bob); }
+
+    .node-char {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 22px;
+      min-height: 22px;
+      color: var(--text-primary);
+    }
+
+    .is-tombstone .node-char {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .node-origin {
+      font-size: 9.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+
+    .tomb-tag {
+      font-size: 8.5px;
+      padding: 0 4px;
+      border-radius: 3px;
+      background: var(--bg-surface);
+      color: var(--danger);
+      border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+      white-space: nowrap;
+    }
+
+    .node-detail-bar {
+      padding: 7px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Op Log Table */
+    .oplog-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .filter-chips {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .chip-btn {
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .chip-btn[aria-pressed="true"] {
+      background: var(--alice);
+      border-color: var(--alice);
+      color: #ffffff;
+    }
+
+    .table-scroll {
+      max-height: 230px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      container-type: scroll-state;
+    }
+
+    .oplog-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .oplog-table th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-weight: 600;
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .oplog-table td {
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .oplog-table tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .oplog-table tr:hover td {
+      background: var(--bg-subtle);
+    }
+
+    .op-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    .op-ins { background: var(--ok-bg); color: var(--ok); }
+    .op-del { background: var(--danger-bg); color: var(--danger); }
+    .op-gc { background: var(--info-bg); color: var(--info); }
+
+    .status-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    .st-applied { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+    .st-wait { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+    .st-queued { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
+    .st-dup { background: var(--info-bg); color: var(--info); border-color: transparent; }
+
+    /* Causal Tree & Timeline SVG Container */
+    .tree-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .tree-canvas-wrap {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      overflow: auto;
+      max-height: 260px;
+      min-height: 190px;
+      position: relative;
+    }
+
+    .tree-svg {
+      display: block;
+      min-width: 100%;
+    }
+
+    .tree-node-g {
+      cursor: pointer;
+    }
+
+    .tree-node-g:hover rect {
+      stroke-width: 2;
+    }
+
+    /* Native Modal Dialog */
+    dialog.guide-dialog {
+      width: min(680px, calc(100vw - 28px));
+      max-height: calc(100dvh - 40px);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      padding: 0;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
+
+    dialog.guide-dialog::backdrop {
+      background: rgba(10, 14, 22, 0.56);
+      backdrop-filter: blur(3px);
+    }
+
+    .dialog-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .dialog-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .dialog-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      max-height: 70dvh;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--text-secondary);
+    }
+
+    .dialog-body h3 {
+      margin: 12px 0 4px;
+      font-size: 13px;
+      color: var(--text-primary);
+    }
+
+    .dialog-body code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+
+    /* Toast */
+    .toast-host {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .toast-item {
+      pointer-events: auto;
+      padding: 9px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-md);
+      font-size: 12px;
+      font-weight: 500;
+      max-width: 380px;
+    }
+
+    .toast-item.warn {
+      border-left: 3px solid var(--warn);
+    }
+
+    .toast-item.ok {
+      border-left: 3px solid var(--ok);
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand-group">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <circle cx="6.5" cy="12" r="3.5" fill="var(--alice)"/>
+          <circle cx="17.5" cy="12" r="3.5" fill="var(--bob)"/>
+          <path d="M10 12h4" stroke="var(--text-primary)" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M6.5 6.5V8.5M17.5 15.5V17.5" stroke="var(--text-muted)" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="brand-titles">
+        <h1>CRDT Sync Lab</h1>
+        <div class="brand-sub">RGA · Lamport · SiteID · Tombstone</div>
+      </div>
+    </div>
+
+    <div class="convergence-panel" aria-live="polite">
+      <span id="conv-badge" class="conv-badge" data-state="converged">
+        <span class="conv-dot" aria-hidden="true"></span>
+        <span id="conv-text">CONVERGED ✓</span>
+      </span>
+      <div class="hash-pair">
+        <span class="hash-chip site-a" title="Alice 副本文本 FNV-1a 哈希">A: <strong id="hash-a">#00000000</strong></span>
+        <span id="hash-eq" class="hash-eq">==</span>
+        <span class="hash-chip site-b" title="Bob 副本文本 FNV-1a 哈希">B: <strong id="hash-b">#00000000</strong></span>
+        <span id="tree-hash-badge" class="tree-check-tag" title="底层 CRDT 节点数组结构一致性">Tree ✓</span>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button id="btn-classic-demo" class="btn btn-primary" type="button" title="自动演绎 Hello World 断网并发冲突与乱序重复合流">
+        ▶ 经典并发冲突自动演示
+      </button>
+      <button id="btn-reset-starter" class="btn" type="button" title="重置为协作初稿示例">
+        ↺ 重置初稿
+      </button>
+      <button id="btn-export-md" class="btn" type="button" title="导出 Markdown 文档">
+        ↓ 导出 Markdown
+      </button>
+      <button id="btn-export-json" class="btn" type="button" title="导出完整因果操作日志与副本状态 JSON">
+        ↓ 导出 JSON 日志
+      </button>
+      <button id="btn-open-guide" class="btn btn-icon" type="button" aria-label="打开 CRDT 算法原理说明" title="RGA 原理说明">
+        ?
+      </button>
+      <button id="btn-theme-toggle" class="btn btn-icon" type="button" aria-label="切换明暗主题" title="切换明/暗色主题">
+        ◐
+      </button>
+    </div>
+  </header>
+
+  <div id="partition-banner" class="partition-banner" data-mode="online" role="status" aria-live="polite">
+    <div class="banner-left">
+      <span id="banner-icon">●</span>
+      <span id="banner-msg">双端链路实时在线 · 所有字符级编辑通过 RGA 因果操作实时无冲突同步</span>
+    </div>
+    <div class="banner-right">
+      <span id="banner-ops-summary">已应用 0 ops · 在途 0 ops</span>
+      <button id="btn-banner-merge" class="btn btn-sm btn-primary" type="button" hidden>
+        立即恢复联网并合并
+      </button>
+    </div>
+  </div>
+
+  <main class="lab-main">
+    <section class="workbench-grid" aria-label="双端协同编辑与网络控制区">
+      <!-- Alice Pane -->
+      <article class="replica-card site-a" aria-label="Alice 本地节点编辑器">
+        <div class="replica-header">
+          <div class="replica-identity">
+            <span class="site-avatar" aria-hidden="true">A</span>
+            <div>
+              <span class="site-title">Alice 节点</span>
+              <span class="site-id-tag">site: "A"</span>
+            </div>
+          </div>
+          <div class="replica-metrics">
+            <span class="metric-pill" id="clk-a" title="Alice 本地 Lamport 逻辑时钟">CLK: 0</span>
+            <span class="metric-pill" id="queue-pill-a" title="Alice 待发送至 Bob 的队列操作数">待发: 0</span>
+          </div>
+        </div>
+        <div class="replica-toolbar">
+          <div class="toolbar-left">
+            <button id="btn-undo-a" class="btn btn-sm" type="button" disabled title="撤销 Alice 上一步操作 (Ctrl+Z)">↶ 撤销 (0)</button>
+            <button id="btn-redo-a" class="btn btn-sm" type="button" disabled title="重做 Alice 操作 (Ctrl+Y)">↷ 重做</button>
+          </div>
+          <div class="toolbar-right">
+            <label class="toggle-inline">
+              <input id="hl-toggle-a" type="checkbox" checked>
+              <span>作者颜色高亮</span>
+            </label>
+          </div>
+        </div>
+        <div class="editor-shell">
+          <div id="highlights-a" class="editor-layer editor-highlights" aria-hidden="true"></div>
+          <div id="caret-a" class="editor-layer editor-caret-layer" aria-hidden="true"></div>
+          <textarea
+            id="editor-a"
+            class="editor-layer editor-input scroller"
+            spellcheck="false"
+            aria-label="Alice 协同文档编辑器"
+            placeholder="在此作为 Alice 输入、插入或删除文本..."
+          ></textarea>
+        </div>
+        <div class="replica-footer">
+          <span id="cursor-pos-a">Ln 1, Col 1 · Pos 0</span>
+          <span id="stats-a">0 字符 · 0 墓碑</span>
+        </div>
+      </article>
+
+      <!-- Center Virtual Network Console -->
+      <aside class="network-console" aria-label="虚拟网络模拟器控制台">
+        <div class="console-title">
+          <span>虚拟网络控制台</span>
+          <span id="net-state-chip" class="console-tag">ONLINE</span>
+        </div>
+
+        <div class="packet-stage" aria-label="实时数据包传输动画">
+          <svg id="packet-svg" class="packet-svg" viewBox="0 0 244 92">
+            <!-- Alice & Bob nodes -->
+            <rect x="8" y="18" width="44" height="56" rx="8" fill="var(--alice-bg)" stroke="var(--alice-border)"/>
+            <text x="30" y="44" text-anchor="middle" fill="var(--alice)" font-family="var(--font-mono)" font-size="11" font-weight="700">A</text>
+            <text x="30" y="60" text-anchor="middle" fill="var(--text-secondary)" font-family="var(--font-mono)" font-size="8.5">Alice</text>
+
+            <rect x="192" y="18" width="44" height="56" rx="8" fill="var(--bob-bg)" stroke="var(--bob-border)"/>
+            <text x="214" y="44" text-anchor="middle" fill="var(--bob)" font-family="var(--font-mono)" font-size="11" font-weight="700">B</text>
+            <text x="214" y="60" text-anchor="middle" fill="var(--text-secondary)" font-family="var(--font-mono)" font-size="8.5">Bob</text>
+
+            <!-- Lanes -->
+            <line id="lane-ab" x1="54" y1="34" x2="190" y2="34" stroke="var(--border-strong)" stroke-width="1.8" stroke-dasharray="4 3"/>
+            <line id="lane-ba" x1="54" y1="58" x2="190" y2="58" stroke="var(--border-strong)" stroke-width="1.8" stroke-dasharray="4 3"/>
+
+            <!-- Partition Gate -->
+            <g id="svg-partition-gate" opacity="0">
+              <rect x="108" y="16" width="28" height="60" rx="5" fill="var(--danger-bg)" stroke="var(--danger)" stroke-width="1.5"/>
+              <path d="M115 39l14 14M129 39l-14 14" stroke="var(--danger)" stroke-width="2" stroke-linecap="round"/>
+            </g>
+
+            <!-- Dynamic animated packets -->
+            <g id="packet-layer"></g>
+          </svg>
+        </div>
+
+        <div class="mode-group" role="group" aria-label="网络模式选择">
+          <button id="mode-online" class="mode-btn" type="button" data-net="online" aria-pressed="true">
+            <span>● 在线实时同步</span>
+            <span class="mode-sub">~40ms</span>
+          </button>
+          <button id="mode-slow" class="mode-btn" type="button" data-net="slow" aria-pressed="false">
+            <span>◔ 高延迟慢网</span>
+            <span class="mode-sub">800ms</span>
+          </button>
+          <button id="mode-offline" class="mode-btn" type="button" data-net="offline" aria-pressed="false">
+            <span>✕ 断网离线编辑</span>
+            <span class="mode-sub">Disconnect</span>
+          </button>
+        </div>
+
+        <button id="btn-sync-merge" class="btn btn-merge" type="button" disabled>
+          ⇄ 恢复联网一键合并 (0)
+        </button>
+
+        <div class="chaos-card">
+          <label class="switch-row" for="toggle-chaos">
+            <span>随机乱序 &amp; 重复投递测试</span>
+            <input id="toggle-chaos" type="checkbox">
+          </label>
+          <div style="font-size: 11px; color: var(--text-secondary); line-height: 1.4;">
+            开启后将打乱包到达顺序（含因果逆序）并注入 ~30% 重复包，验证 <code>pendingCausal</code> 与幂等性。
+          </div>
+        </div>
+
+        <div class="queue-box">
+          <div class="queue-row">
+            <span>A → B 缓冲队列</span>
+            <span id="q-ab-count" class="queue-val">0 ops</span>
+          </div>
+          <div class="queue-row">
+            <span>B → A 缓冲队列</span>
+            <span id="q-ba-count" class="queue-val">0 ops</span>
+          </div>
+          <div class="queue-row">
+            <span>乱序因果暂存</span>
+            <span id="q-causal-count" class="queue-val">0 ops</span>
+          </div>
+          <button id="btn-step-packet" class="btn btn-sm" type="button" disabled title="在断网/积压状态下随机抽取 1 个待发包进行乱序单步投递">
+            ⚡ 乱序单步投递 1 包
+          </button>
+        </div>
+      </aside>
+
+      <!-- Bob Pane -->
+      <article class="replica-card site-b" aria-label="Bob 本地节点编辑器">
+        <div class="replica-header">
+          <div class="replica-identity">
+            <span class="site-avatar" aria-hidden="true">B</span>
+            <div>
+              <span class="site-title">Bob 节点</span>
+              <span class="site-id-tag">site: "B"</span>
+            </div>
+          </div>
+          <div class="replica-metrics">
+            <span class="metric-pill" id="clk-b" title="Bob 本地 Lamport 逻辑时钟">CLK: 0</span>
+            <span class="metric-pill" id="queue-pill-b" title="Bob 待发送至 Alice 的队列操作数">待发: 0</span>
+          </div>
+        </div>
+        <div class="replica-toolbar">
+          <div class="toolbar-left">
+            <button id="btn-undo-b" class="btn btn-sm" type="button" disabled title="撤销 Bob 上一步操作 (Ctrl+Z)">↶ 撤销 (0)</button>
+            <button id="btn-redo-b" class="btn btn-sm" type="button" disabled title="重做 Bob 操作 (Ctrl+Y)">↷ 重做</button>
+          </div>
+          <div class="toolbar-right">
+            <label class="toggle-inline">
+              <input id="hl-toggle-b" type="checkbox" checked>
+              <span>作者颜色高亮</span>
+            </label>
+          </div>
+        </div>
+        <div class="editor-shell">
+          <div id="highlights-b" class="editor-layer editor-highlights" aria-hidden="true"></div>
+          <div id="caret-b" class="editor-layer editor-caret-layer" aria-hidden="true"></div>
+          <textarea
+            id="editor-b"
+            class="editor-layer editor-input scroller"
+            spellcheck="false"
+            aria-label="Bob 协同文档编辑器"
+            placeholder="在此作为 Bob 输入、插入或删除文本..."
+          ></textarea>
+        </div>
+        <div class="replica-footer">
+          <span id="cursor-pos-b">Ln 1, Col 1 · Pos 0</span>
+          <span id="stats-b">0 字符 · 0 墓碑</span>
+        </div>
+      </article>
+    </section>
+
+    <!-- Bottom White-Box CRDT Inspector -->
+    <section class="inspector-card" aria-label="CRDT 底层结构白盒透视台">
+      <div class="inspector-header">
+        <nav class="tab-nav" aria-label="透视面板切换">
+          <ul role="tablist">
+            <li class="active" role="presentation">
+              <button id="tab-btn-chain" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-chain">
+                <span>CRDT 字符链条 &amp; 墓碑</span>
+                <span id="badge-node-count" class="tab-count">0</span>
+              </button>
+            </li>
+            <li role="presentation">
+              <button id="tab-btn-oplog" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-oplog">
+                <span>因果操作日志流 (Op Log)</span>
+                <span id="badge-oplog-count" class="tab-count">0</span>
+              </button>
+            </li>
+            <li role="presentation">
+              <button id="tab-btn-tree" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-tree">
+                <span>交互式因果树 &amp; 时序图</span>
+              </button>
+            </li>
+          </ul>
+        </nav>
+
+        <div class="inspector-controls">
+          <div class="segmented-mini" role="group" aria-label="选择透视的本地副本">
+            <button id="inspect-site-a" type="button" aria-pressed="true">查看 Alice 副本</button>
+            <button id="inspect-site-b" type="button" aria-pressed="false">查看 Bob 副本</button>
+          </div>
+          <span id="inspector-tombstone-pill" class="metric-pill">墓碑: 0</span>
+          <button id="btn-gc" class="btn btn-sm" type="button" title="当两端已收敛无在途操作时，安全清理 Tombstone 墓碑节点">
+            🧹 清除墓碑压缩 GC
+          </button>
+        </div>
+      </div>
+
+      <div class="inspector-body">
+        <!-- Tab 1: CRDT Node Chain & Tombstones -->
+        <div id="panel-chain" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-chain">
+          <div class="tombstone-explainer">
+            <span>
+              <strong>为什么需要 Tombstone 墓碑？</strong>
+              RGA 不能直接物理移除已删除字符，因为并发在它右侧插入的远端操作仍携带它的 ID 作为 <code>originId</code> 锚点，且乱序到达的重复 <code>DEL</code> 需靠墓碑实现幂等。两端收敛后可执行安全 GC 压缩。
+            </span>
+            <div class="legend-row">
+              <span class="legend-item"><span class="swatch" style="background: var(--alice);"></span> Site A</span>
+              <span class="legend-item"><span class="swatch" style="background: var(--bob);"></span> Site B</span>
+              <span class="legend-item"><span class="swatch" style="background: var(--text-muted); opacity: 0.5;"></span> ✝ Tombstone</span>
+            </div>
+          </div>
+
+          <div id="node-chain-scroller" class="node-chain-scroller scroller" aria-label="CRDT 底层字符节点链条"></div>
+
+          <div id="node-detail-bar" class="node-detail-bar">
+            <span>点击上方任意字符节点，可高亮追踪其 <code>originId</code> 因果前驱锚点与编辑器所在字符位置。</span>
+          </div>
+        </div>
+
+        <!-- Tab 2: Op Log -->
+        <div id="panel-oplog" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-oplog" hidden>
+          <div class="oplog-toolbar">
+            <div class="filter-chips" role="group" aria-label="操作日志过滤">
+              <button class="chip-btn" type="button" data-filter="ALL" aria-pressed="true">全部日志</button>
+              <button class="chip-btn" type="button" data-filter="A" aria-pressed="false">仅 Site A</button>
+              <button class="chip-btn" type="button" data-filter="B" aria-pressed="false">仅 Site B</button>
+              <button class="chip-btn" type="button" data-filter="INS" aria-pressed="false">仅 INS</button>
+              <button class="chip-btn" type="button" data-filter="DEL" aria-pressed="false">仅 DEL</button>
+              <button class="chip-btn" type="button" data-filter="CHAOS" aria-pressed="false">因果等待 / 重复拦截</button>
+            </div>
+            <span id="oplog-summary" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);"></span>
+          </div>
+          <div class="table-scroll scroller">
+            <table class="oplog-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Op ID</th>
+                  <th>源站点</th>
+                  <th>Lamport</th>
+                  <th>操作类型</th>
+                  <th>字符 / 目标 ID</th>
+                  <th>前驱 Origin</th>
+                  <th>Alice 状态</th>
+                  <th>Bob 状态</th>
+                </tr>
+              </thead>
+              <tbody id="oplog-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 3: Interactive Causal Tree & Lamport Timeline -->
+        <div id="panel-tree" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-tree" hidden>
+          <div class="tree-toolbar">
+            <div class="segmented-mini" role="group" aria-label="因果透视视图模式">
+              <button id="viz-mode-tree" type="button" aria-pressed="true">因果树 (Origin → Child)</button>
+              <button id="viz-mode-timeline" type="button" aria-pressed="false">Lamport 双端时序泳道</button>
+            </div>
+            <div id="tree-selection-info" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);">
+              点击任意节点可高亮其因果祖先链与文本字符
+            </div>
+          </div>
+          <div class="tree-canvas-wrap scroller">
+            <svg id="causal-tree-svg" class="tree-svg" height="220"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Native Modal Dialog for CRDT Algorithm Explanation -->
+  <dialog id="guide-dialog" class="guide-dialog" closedby="any" aria-labelledby="guide-title">
+    <div class="dialog-head">
+      <h2 id="guide-title">CRDT Sync Lab — RGA 算法与强最终一致性原理</h2>
+      <button id="btn-close-guide" class="btn btn-sm" type="button">关闭 (Esc)</button>
+    </div>
+    <div class="dialog-body">
+      <h3>1. 字符级 RGA（Replicated Growable Array）节点模型</h3>
+      <p>
+        每个字符在创建时被赋予全局唯一且全序可比的逻辑 ID <code>{ clock: Lamport, site: "A"|"B" }</code>，并记录其左邻前驱 <code>originId</code>（若位于文档开头则为 <code>ROOT</code>）以及墓碑标记 <code>deleted: boolean</code>。
+      </p>
+      <h3>2. 无冲突并发排序与数学收敛保证</h3>
+      <p>
+        当并发操作在同一 <code>originId</code> 后插入字符时，节点按全序规则 <code>compareId(a, b)</code> 降序排列（高 Lamport 时钟优先；时钟相同时按 <code>site: A &gt; B &gt; SYS</code> 确定性决胜）。由于任意子节点的时钟严格大于其前驱（<code>child.clock &gt; origin.clock</code>），向右扫描跳过比自己更大的同层节点及其子树后，无论消息以何种顺序到达，两端的数组顺序绝对一致。
+      </p>
+      <h3>3. 因果暂存队列（Causal Buffer）与幂等性</h3>
+      <p>
+        如果网络发生<strong>乱序</strong>（例如子节点先于其 <code>originId</code> 到达，或 <code>DEL</code> 先于被删字符的 <code>INS</code> 到达），副本会自动将其存入 <code>pendingCausal</code> 暂存区，待前置依赖落地后立即递归唤醒；如果发生<strong>重复投递</strong>，已应用集合 <code>appliedOpIds</code> 直接幂等丢弃。
+      </p>
+      <h3>4. 墓碑（Tombstone）与安全压缩 GC</h3>
+      <p>
+        删除字符时仅将 <code>deleted</code> 置为 <code>true</code>。只有当双端均已在线合流且无任何在途/因果暂存操作时，点击「清除墓碑压缩 GC」会将已删节点的子节点安全重挂至最近的存活祖先并物理回收墓碑空间。
+      </p>
+    </div>
+  </dialog>
+
+  <div id="toast-host" class="toast-host" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      /* ======================================================================
+       * 1. Utilities: Unicode Code Points, FNV-1a Hashing, Total Order IDs
+       * ====================================================================== */
+      const SITE_RANK = { A: 3, B: 2, SYS: 1, ROOT: 0 };
+
+      function makeId(clock, site) {
+        return `${clock}@${site}`;
+      }
+
+      function parseId(id) {
+        if (!id || id === "ROOT") return { clock: 0, site: "ROOT" };
+        const at = id.indexOf("@");
+        return {
+          clock: Number(id.slice(0, at)),
+          site: id.slice(at + 1)
+        };
+      }
+
+      function compareId(idA, idB) {
+        if (idA === idB) return 0;
+        const a = typeof idA === "string" ? parseId(idA) : idA;
+        const b = typeof idB === "string" ? parseId(idB) : idB;
+        if (a.clock !== b.clock) return a.clock - b.clock;
+        return (SITE_RANK[a.site] || 0) - (SITE_RANK[b.site] || 0);
+      }
+
+      function fnv1aHash(str) {
+        let h = 0x811c9dc5;
+        for (let i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 0x01000193);
+        }
+        return "#" + (h >>> 0).toString(16).padStart(8, "0");
+      }
+
+      function toCodePoints(str) {
+        return Array.from(str);
+      }
+
+      function utf16ToCpIndex(str, utf16Offset) {
+        let cp = 0;
+        let i = 0;
+        while (i < utf16Offset && i < str.length) {
+          const code = str.codePointAt(i);
+          i += code > 0xffff ? 2 : 1;
+          cp += 1;
+        }
+        return cp;
+      }
+
+      function cpToUtf16Index(str, cpOffset) {
+        let cp = 0;
+        let i = 0;
+        while (cp < cpOffset && i < str.length) {
+          const code = str.codePointAt(i);
+          i += code > 0xffff ? 2 : 1;
+          cp += 1;
+        }
+        return i;
+      }
+
+      function formatVisibleChar(ch) {
+        if (ch === " ") return "␣";
+        if (ch === "\n") return "↵";
+        if (ch === "\t") return "⇥";
+        return ch;
+      }
+
+      function escapeHtml(s) {
+        return s
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      /* Compute minimal character-level diff (delete range + insert array)
+       * anchored using cursorAfter (in code points) so repeated chars like "aaaa" -> "aaaaa"
+       * map to the exact cursor edit location.
+       */
+      function computeMinimalEdit(prevStr, nextStr, cursorAfterUtf16) {
+        const prevCP = toCodePoints(prevStr);
+        const nextCP = toCodePoints(nextStr);
+        const cursorAfterCP = utf16ToCpIndex(nextStr, cursorAfterUtf16);
+
+        const maxRight = Math.max(0, nextCP.length - cursorAfterCP);
+        let suffix = 0;
+        while (
+          suffix < maxRight &&
+          suffix < prevCP.length &&
+          prevCP[prevCP.length - 1 - suffix] === nextCP[nextCP.length - 1 - suffix]
+        ) {
+          suffix++;
+        }
+
+        const prevLimit = prevCP.length - suffix;
+        const nextLimit = nextCP.length - suffix;
+        let prefix = 0;
+        while (
+          prefix < prevLimit &&
+          prefix < nextLimit &&
+          prevCP[prefix] === nextCP[prefix]
+        ) {
+          prefix++;
+        }
+
+        return {
+          deleteStart: prefix,
+          deleteCount: prevLimit - prefix,
+          insertChars: nextCP.slice(prefix, nextLimit)
+        };
+      }
+
+      /* ======================================================================
+       * 2. Hand-Written Character-Level RGA CRDT Kernel
+       * ====================================================================== */
+      class RgaReplica {
+        constructor(site) {
+          this.site = site; // "A" | "B"
+          this.reset();
+        }
+
+        reset() {
+          this.clock = 0;
+          this.nodes = [];
+          this.nodeMap = new Map();
+          this.appliedOpIds = new Set();
+          this.pendingCausal = [];
+          this.applySeq = 0;
+          this.recentRemoteFlash = new Set();
+        }
+
+        getVisibleNodes() {
+          const res = [];
+          for (let i = 0; i < this.nodes.length; i++) {
+            if (!this.nodes[i].deleted) res.push(this.nodes[i]);
+          }
+          return res;
+        }
+
+        getVisibleText() {
+          let out = "";
+          for (let i = 0; i < this.nodes.length; i++) {
+            if (!this.nodes[i].deleted) out += this.nodes[i].char;
+          }
+          return out;
+        }
+
+        getTombstoneCount() {
+          let count = 0;
+          for (let i = 0; i < this.nodes.length; i++) {
+            if (this.nodes[i].deleted) count++;
+          }
+          return count;
+        }
+
+        getTextHash() {
+          return fnv1aHash(this.getVisibleText());
+        }
+
+        getTreeHash() {
+          let sig = "";
+          for (let i = 0; i < this.nodes.length; i++) {
+            const n = this.nodes[i];
+            sig += n.id + ":" + (n.deleted ? "0" : n.char) + "|";
+          }
+          return fnv1aHash(sig);
+        }
+
+        getVisibleNodeAt(visIdx) {
+          let v = 0;
+          for (let i = 0; i < this.nodes.length; i++) {
+            if (!this.nodes[i].deleted) {
+              if (v === visIdx) return this.nodes[i];
+              v++;
+            }
+          }
+          return null;
+        }
+
+        getVisibleIndexOfNodeId(nodeId) {
+          if (!nodeId || nodeId === "ROOT") return 0;
+          let v = 0;
+          for (let i = 0; i < this.nodes.length; i++) {
+            const n = this.nodes[i];
+            if (!n.deleted) v++;
+            if (n.id === nodeId) return v;
+          }
+          return 0;
+        }
+
+        getAnchorBeforeVisibleIndex(visIdx) {
+          if (visIdx <= 0) return "ROOT";
+          const prev = this.getVisibleNodeAt(visIdx - 1);
+          return prev ? prev.id : "ROOT";
+        }
+
+        _insertRgaNode(node) {
+          let originIdx = -1;
+          if (node.originId !== "ROOT") {
+            originIdx = this.nodes.findIndex((n) => n.id === node.originId);
+            if (originIdx === -1) {
+              throw new Error(`Missing originId ${node.originId} during RGA insert`);
+            }
+          }
+          let idx = originIdx + 1;
+          while (idx < this.nodes.length && compareId(this.nodes[idx].id, node.id) > 0) {
+            idx++;
+          }
+          this.nodes.splice(idx, 0, node);
+          this.nodeMap.set(node.id, node);
+        }
+
+        localInsertAt(visIdx, char) {
+          const originId = visIdx <= 0
+            ? "ROOT"
+            : (this.getVisibleNodeAt(visIdx - 1)?.id || "ROOT");
+          this.clock += 1;
+          const nodeId = makeId(this.clock, this.site);
+          const opId = `${nodeId}:INS`;
+          const node = {
+            id: nodeId,
+            clock: this.clock,
+            site: this.site,
+            char,
+            originId,
+            deleted: false,
+            deletedBy: null,
+            seq: ++this.applySeq
+          };
+          this._insertRgaNode(node);
+          this.appliedOpIds.add(opId);
+
+          return {
+            opId,
+            type: "INS",
+            site: this.site,
+            clock: this.clock,
+            nodeId,
+            char,
+            originId
+          };
+        }
+
+        localDeleteAt(visIdx) {
+          const target = this.getVisibleNodeAt(visIdx);
+          if (!target) return null;
+          this.clock += 1;
+          const opId = `${makeId(this.clock, this.site)}:DEL:${target.id}`;
+          target.deleted = true;
+          target.deletedBy = { clock: this.clock, site: this.site, opId };
+          this.appliedOpIds.add(opId);
+
+          return {
+            opId,
+            type: "DEL",
+            site: this.site,
+            clock: this.clock,
+            targetId: target.id,
+            charHint: target.char
+          };
+        }
+
+        /* Resurrect a deleted character safely via a fresh INS op (for Undo of DEL) */
+        localResurrectNode(deletedTargetId) {
+          const idx = this.nodes.findIndex((n) => n.id === deletedTargetId);
+          let originId = "ROOT";
+          let char = "";
+          if (idx !== -1) {
+            const target = this.nodes[idx];
+            char = target.char;
+            originId = target.id;
+          } else {
+            return null;
+          }
+          this.clock += 1;
+          const nodeId = makeId(this.clock, this.site);
+          const opId = `${nodeId}:INS`;
+          const node = {
+            id: nodeId,
+            clock: this.clock,
+            site: this.site,
+            char,
+            originId,
+            deleted: false,
+            deletedBy: null,
+            seq: ++this.applySeq
+          };
+          this._insertRgaNode(node);
+          this.appliedOpIds.add(opId);
+
+          return {
+            opId,
+            type: "INS",
+            site: this.site,
+            clock: this.clock,
+            nodeId,
+            char,
+            originId
+          };
+        }
+
+        _isCausallyReady(op) {
+          if (op.type === "INS") {
+            return op.originId === "ROOT" || this.nodeMap.has(op.originId);
+          }
+          if (op.type === "DEL") {
+            return this.nodeMap.has(op.targetId);
+          }
+          return true;
+        }
+
+        _applyReadyOp(op) {
+          this.clock = Math.max(this.clock, op.clock);
+          if (op.type === "INS") {
+            const node = {
+              id: op.nodeId,
+              clock: op.clock,
+              site: op.site,
+              char: op.char,
+              originId: op.originId,
+              deleted: false,
+              deletedBy: null,
+              seq: ++this.applySeq
+            };
+            this._insertRgaNode(node);
+            this.recentRemoteFlash.add(node.id);
+          } else if (op.type === "DEL") {
+            const target = this.nodeMap.get(op.targetId);
+            target.deleted = true;
+            if (!target.deletedBy || compareId(makeId(op.clock, op.site), makeId(target.deletedBy.clock, target.deletedBy.site)) > 0) {
+              target.deletedBy = { clock: op.clock, site: op.site, opId: op.opId };
+            }
+          }
+          this.appliedOpIds.add(op.opId);
+        }
+
+        applyRemote(op) {
+          if (this.appliedOpIds.has(op.opId)) {
+            return { status: "DUPLICATE", drained: [] };
+          }
+          if (!this._isCausallyReady(op)) {
+            if (!this.pendingCausal.some((p) => p.opId === op.opId)) {
+              this.pendingCausal.push(op);
+            }
+            return {
+              status: "CAUSAL_WAIT",
+              missing: op.type === "INS" ? op.originId : op.targetId,
+              drained: []
+            };
+          }
+
+          this._applyReadyOp(op);
+
+          const drained = [];
+          let progress = true;
+          while (progress && this.pendingCausal.length > 0) {
+            progress = false;
+            for (let i = 0; i < this.pendingCausal.length; i++) {
+              const p = this.pendingCausal[i];
+              if (this.appliedOpIds.has(p.opId)) {
+                this.pendingCausal.splice(i, 1);
+                i--;
+                continue;
+              }
+              if (this._isCausallyReady(p)) {
+                this.pendingCausal.splice(i, 1);
+                this._applyReadyOp(p);
+                drained.push(p);
+                progress = true;
+                break;
+              }
+            }
+          }
+
+          return { status: "APPLIED", drained };
+        }
+
+        /* Seed initial converged state identically across replicas */
+        loadSeedOps(ops) {
+          this.reset();
+          for (const op of ops) {
+            this._applyReadyOp(op);
+          }
+          this.recentRemoteFlash.clear();
+        }
+
+        /* Safe tombstone GC when replicas are synchronized & converged */
+        compactTombstones() {
+          const deletedParentMap = new Map();
+          const deletedIds = new Set();
+          for (const n of this.nodes) {
+            if (n.deleted) {
+              deletedIds.add(n.id);
+              deletedParentMap.set(n.id, n.originId);
+            }
+          }
+          if (deletedIds.size === 0) return 0;
+
+          const resolveSurvivingOrigin = (originId) => {
+            let cur = originId;
+            const guard = new Set();
+            while (cur !== "ROOT" && deletedIds.has(cur) && !guard.has(cur)) {
+              guard.add(cur);
+              cur = deletedParentMap.get(cur) || "ROOT";
+            }
+            return cur;
+          };
+
+          const surviving = [];
+          const newMap = new Map();
+          for (const n of this.nodes) {
+            if (!n.deleted) {
+              const updated = {
+                ...n,
+                originId: resolveSurvivingOrigin(n.originId)
+              };
+              surviving.push(updated);
+              newMap.set(updated.id, updated);
+            }
+          }
+          this.nodes = surviving;
+          this.nodeMap = newMap;
+          return deletedIds.size;
+        }
+      }
+
+      /* ======================================================================
+       * 3. Application State & Network Simulator
+       * ====================================================================== */
+      const replicaA = new RgaReplica("A");
+      const replicaB = new RgaReplica("B");
+
+      const state = {
+        netMode: "online", // "online" | "slow" | "offline"
+        chaosMode: false,
+        inspectSite: "A",
+        activeTab: "chain", // "chain" | "oplog" | "tree"
+        treeVizMode: "tree", // "tree" | "timeline"
+        opFilter: "ALL",
+        selectedNodeId: null,
+        highlightAuthorsA: true,
+        highlightAuthorsB: true,
+        lastEditTextA: "",
+        lastEditTextB: "",
+        isComposingA: false,
+        isComposingB: false,
+        peerCursorAnchorA: "ROOT", // where B sees A's cursor
+        peerCursorAnchorB: "ROOT", // where A sees B's cursor
+        undoStack: { A: [], B: [] },
+        redoStack: { A: [], B: [] },
+        outbox: { A: [], B: [] }, // { packetId, op, from, to, delayTimer }
+        inFlightTimers: new Set(),
+        opLog: [], // { seq, op, statusA, statusB, dupCountA, dupCountB, note }
+        opLogMap: new Map(), // opId -> entry
+        demoToken: 0,
+        demoPhase: "idle",
+        packetVisualId: 0
+      };
+
+      /* Seed generator for starter document (includes A & B chars + 1 early tombstone) */
+      function buildStarterOps() {
+        const ops = [];
+        let clk = 0;
+        let prev = "ROOT";
+        const pushStr = (site, text) => {
+          for (const ch of toCodePoints(text)) {
+            clk += 1;
+            const id = makeId(clk, site);
+            ops.push({
+              opId: `${id}:INS`,
+              type: "INS",
+              site,
+              clock: clk,
+              nodeId: id,
+              char: ch,
+              originId: prev
+            });
+            prev = id;
+          }
+        };
+
+        pushStr("A", "CRDT 协作");
+        // Insert typo '0' and delete it early so initial Node Chain immediately showcases Tombstone!
+        clk += 1;
+        const typoId = makeId(clk, "A");
+        ops.push({
+          opId: `${typoId}:INS`,
+          type: "INS",
+          site: "A",
+          clock: clk,
+          nodeId: typoId,
+          char: "0",
+          originId: prev
+        });
+        prev = typoId;
+
+        clk += 1;
+        const delId = makeId(clk, "A");
+        ops.push({
+          opId: `${delId}:DEL:${typoId}`,
+          type: "DEL",
+          site: "A",
+          clock: clk,
+          targetId: typoId,
+          charHint: "0"
+        });
+
+        pushStr("A", "初稿\nAlice: 离线可独立畅写");
+        pushStr("B", "\nBob: 乱序重传必收敛 ✓");
+        return ops;
+      }
+
+      function buildHelloWorldOps() {
+        const ops = [];
+        let clk = 0;
+        let prev = "ROOT";
+        for (const ch of toCodePoints("Hello World")) {
+          clk += 1;
+          const id = makeId(clk, "SYS");
+          ops.push({
+            opId: `${id}:INS`,
+            type: "INS",
+            site: "SYS",
+            clock: clk,
+            nodeId: id,
+            char: ch,
+            originId: prev
+          });
+          prev = id;
+        }
+        return ops;
+      }
+
+      /* ======================================================================
+       * 4. DOM References
+       * ====================================================================== */
+      const el = {
+        convBadge: document.getElementById("conv-badge"),
+        convText: document.getElementById("conv-text"),
+        hashA: document.getElementById("hash-a"),
+        hashB: document.getElementById("hash-b"),
+        hashEq: document.getElementById("hash-eq"),
+        treeHashBadge: document.getElementById("tree-hash-badge"),
+
+        banner: document.getElementById("partition-banner"),
+        bannerIcon: document.getElementById("banner-icon"),
+        bannerMsg: document.getElementById("banner-msg"),
+        bannerOpsSummary: document.getElementById("banner-ops-summary"),
+        btnBannerMerge: document.getElementById("btn-banner-merge"),
+
+        editorA: document.getElementById("editor-a"),
+        editorB: document.getElementById("editor-b"),
+        highlightsA: document.getElementById("highlights-a"),
+        highlightsB: document.getElementById("highlights-b"),
+        caretA: document.getElementById("caret-a"),
+        caretB: document.getElementById("caret-b"),
+
+        clkA: document.getElementById("clk-a"),
+        clkB: document.getElementById("clk-b"),
+        queuePillA: document.getElementById("queue-pill-a"),
+        queuePillB: document.getElementById("queue-pill-b"),
+        cursorPosA: document.getElementById("cursor-pos-a"),
+        cursorPosB: document.getElementById("cursor-pos-b"),
+        statsA: document.getElementById("stats-a"),
+        statsB: document.getElementById("stats-b"),
+
+        btnUndoA: document.getElementById("btn-undo-a"),
+        btnRedoA: document.getElementById("btn-redo-a"),
+        btnUndoB: document.getElementById("btn-undo-b"),
+        btnRedoB: document.getElementById("btn-redo-b"),
+        hlToggleA: document.getElementById("hl-toggle-a"),
+        hlToggleB: document.getElementById("hl-toggle-b"),
+
+        netStateChip: document.getElementById("net-state-chip"),
+        modeOnline: document.getElementById("mode-online"),
+        modeSlow: document.getElementById("mode-slow"),
+        modeOffline: document.getElementById("mode-offline"),
+        btnSyncMerge: document.getElementById("btn-sync-merge"),
+        toggleChaos: document.getElementById("toggle-chaos"),
+        qAbCount: document.getElementById("q-ab-count"),
+        qBaCount: document.getElementById("q-ba-count"),
+        qCausalCount: document.getElementById("q-causal-count"),
+        btnStepPacket: document.getElementById("btn-step-packet"),
+        laneAb: document.getElementById("lane-ab"),
+        laneBa: document.getElementById("lane-ba"),
+        svgPartitionGate: document.getElementById("svg-partition-gate"),
+        packetLayer: document.getElementById("packet-layer"),
+
+        tabBtnChain: document.getElementById("tab-btn-chain"),
+        tabBtnOplog: document.getElementById("tab-btn-oplog"),
+        tabBtnTree: document.getElementById("tab-btn-tree"),
+        panelChain: document.getElementById("panel-chain"),
+        panelOplog: document.getElementById("panel-oplog"),
+        panelTree: document.getElementById("panel-tree"),
+
+        badgeNodeCount: document.getElementById("badge-node-count"),
+        badgeOplogCount: document.getElementById("badge-oplog-count"),
+        inspectSiteA: document.getElementById("inspect-site-a"),
+        inspectSiteB: document.getElementById("inspect-site-b"),
+        inspectorTombstonePill: document.getElementById("inspector-tombstone-pill"),
+        btnGc: document.getElementById("btn-gc"),
+
+        nodeChainScroller: document.getElementById("node-chain-scroller"),
+        nodeDetailBar: document.getElementById("node-detail-bar"),
+        oplogTbody: document.getElementById("oplog-tbody"),
+        oplogSummary: document.getElementById("oplog-summary"),
+        vizModeTree: document.getElementById("viz-mode-tree"),
+        vizModeTimeline: document.getElementById("viz-mode-timeline"),
+        causalTreeSvg: document.getElementById("causal-tree-svg"),
+        treeSelectionInfo: document.getElementById("tree-selection-info"),
+
+        btnClassicDemo: document.getElementById("btn-classic-demo"),
+        btnResetStarter: document.getElementById("btn-reset-starter"),
+        btnExportMd: document.getElementById("btn-export-md"),
+        btnExportJson: document.getElementById("btn-export-json"),
+        btnOpenGuide: document.getElementById("btn-open-guide"),
+        btnCloseGuide: document.getElementById("btn-close-guide"),
+        guideDialog: document.getElementById("guide-dialog"),
+        btnThemeToggle: document.getElementById("btn-theme-toggle"),
+        toastHost: document.getElementById("toast-host")
+      };
+
+      function showToast(msg, variant = "ok") {
+        while (el.toastHost.children.length >= 2) {
+          el.toastHost.firstElementChild.remove();
+        }
+        const div = document.createElement("div");
+        div.className = `toast-item ${variant}`;
+        div.textContent = msg;
+        el.toastHost.appendChild(div);
+        setTimeout(() => {
+          div.remove();
+        }, 3200);
+      }
+
+      /* ======================================================================
+       * 5. Network Packet Scheduler & Delivery Animation
+       * ====================================================================== */
+      function clearAllTimers() {
+        for (const t of state.inFlightTimers) {
+          clearTimeout(t);
+        }
+        state.inFlightTimers.clear();
+      }
+
+      function recordOpLog(op, sourceSite) {
+        const entry = {
+          seq: state.opLog.length + 1,
+          op,
+          statusA: sourceSite === "A" ? "已应用" : (state.netMode === "offline" ? "离线暂存" : "传输中"),
+          statusB: sourceSite === "B" ? "已应用" : (state.netMode === "offline" ? "离线暂存" : "传输中"),
+          dupCountA: 0,
+          dupCountB: 0,
+          hadCausalWaitA: false,
+          hadCausalWaitB: false
+        };
+        state.opLog.push(entry);
+        state.opLogMap.set(op.opId, entry);
+      }
+
+      function animatePacketFlight(fromSite, op, durationMs) {
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        const svgNS = "http://www.w3.org/2000/svg";
+        const g = document.createElementNS(svgNS, "g");
+        const y = fromSite === "A" ? 34 : 58;
+        const startX = fromSite === "A" ? 56 : 188;
+        const endX = fromSite === "A" ? 188 : 56;
+        const fill = fromSite === "A" ? "var(--alice)" : "var(--bob)";
+
+        const circle = document.createElementNS(svgNS, "circle");
+        circle.setAttribute("r", "5.5");
+        circle.setAttribute("cy", String(y));
+        circle.setAttribute("cx", String(startX));
+        circle.setAttribute("fill", fill);
+
+        const label = document.createElementNS(svgNS, "text");
+        label.setAttribute("y", String(y - 8));
+        label.setAttribute("x", String(startX));
+        label.setAttribute("text-anchor", "middle");
+        label.setAttribute("font-family", "var(--font-mono)");
+        label.setAttribute("font-size", "8.5");
+        label.setAttribute("font-weight", "700");
+        label.setAttribute("fill", fill);
+        label.textContent = op.type === "INS" ? formatVisibleChar(op.char) : "DEL";
+
+        g.appendChild(circle);
+        g.appendChild(label);
+        el.packetLayer.appendChild(g);
+
+        const dur = Math.max(180, Math.min(durationMs, 950));
+        const startTime = performance.now();
+
+        function step(now) {
+          if (!g.isConnected) return;
+          const t = Math.min(1, (now - startTime) / dur);
+          const x = startX + (endX - startX) * t;
+          circle.setAttribute("cx", x.toFixed(1));
+          label.setAttribute("x", x.toFixed(1));
+          if (t < 1) {
+            requestAnimationFrame(step);
+          } else {
+            g.remove();
+          }
+        }
+        requestAnimationFrame(step);
+      }
+
+      function enqueueOutboundOp(fromSite, op) {
+        const toSite = fromSite === "A" ? "B" : "A";
+        const pkg = {
+          id: ++state.packetVisualId,
+          from: fromSite,
+          to: toSite,
+          op,
+          inTransit: false
+        };
+        state.outbox[fromSite].push(pkg);
+        recordOpLog(op, fromSite);
+
+        if (state.netMode !== "offline") {
+          dispatchPackage(pkg);
+        }
+      }
+
+      function dispatchPackage(pkg, forcedDelay = null) {
+        if (pkg.inTransit) return;
+        pkg.inTransit = true;
+
+        const baseDelay = state.netMode === "slow" ? 800 : 38;
+        let delay = forcedDelay !== null ? forcedDelay : baseDelay;
+        if (state.chaosMode && forcedDelay === null) {
+          delay = Math.round(baseDelay + 50 + Math.random() * 380);
+        }
+
+        const logEntry = state.opLogMap.get(pkg.op.opId);
+        if (logEntry) {
+          if (pkg.to === "A" && logEntry.statusA === "离线暂存") logEntry.statusA = "传输中";
+          if (pkg.to === "B" && logEntry.statusB === "离线暂存") logEntry.statusB = "传输中";
+        }
+
+        animatePacketFlight(pkg.from, pkg.op, Math.max(220, delay));
+
+        const timer = setTimeout(() => {
+          state.inFlightTimers.delete(timer);
+          deliverPackage(pkg);
+        }, delay);
+        state.inFlightTimers.add(timer);
+
+        // Chaos duplicate injection (~30% probability)
+        if (state.chaosMode && !pkg.isDuplicate) {
+          if (Math.random() < 0.32) {
+            const dupDelay = delay + 90 + Math.round(Math.random() * 180);
+            const dupTimer = setTimeout(() => {
+              state.inFlightTimers.delete(dupTimer);
+              deliverDuplicateOp(pkg.to, pkg.op, pkg.from);
+            }, dupDelay);
+            state.inFlightTimers.add(dupTimer);
+          }
+        }
+      }
+
+      function deliverDuplicateOp(toSite, op, fromSite) {
+        if (state.netMode === "offline") return;
+        const targetReplica = toSite === "A" ? replicaA : replicaB;
+        const res = targetReplica.applyRemote(op);
+        animatePacketFlight(fromSite, op, 220);
+        const logEntry = state.opLogMap.get(op.opId);
+        if (logEntry && res.status === "DUPLICATE") {
+          if (toSite === "A") logEntry.dupCountA += 1;
+          else logEntry.dupCountB += 1;
+        }
+        renderAll();
+      }
+
+      function deliverPackage(pkg) {
+        // Remove from outbox
+        const q = state.outbox[pkg.from];
+        const idx = q.indexOf(pkg);
+        if (idx !== -1) q.splice(idx, 1);
+
+        const targetReplica = pkg.to === "A" ? replicaA : replicaB;
+        const res = targetReplica.applyRemote(pkg.op);
+        const logEntry = state.opLogMap.get(pkg.op.opId);
+
+        if (logEntry) {
+          if (pkg.to === "A") {
+            if (res.status === "APPLIED") logEntry.statusA = "已应用";
+            else if (res.status === "CAUSAL_WAIT") {
+              logEntry.statusA = "因果等待";
+              logEntry.hadCausalWaitA = true;
+            } else if (res.status === "DUPLICATE") {
+              logEntry.dupCountA += 1;
+            }
+          } else {
+            if (res.status === "APPLIED") logEntry.statusB = "已应用";
+            else if (res.status === "CAUSAL_WAIT") {
+              logEntry.statusB = "因果等待";
+              logEntry.hadCausalWaitB = true;
+            } else if (res.status === "DUPLICATE") {
+              logEntry.dupCountB += 1;
+            }
+          }
+        }
+
+        // Mark any causally drained ops as applied
+        if (res.drained && res.drained.length > 0) {
+          for (const dOp of res.drained) {
+            const dEntry = state.opLogMap.get(dOp.opId);
+            if (dEntry) {
+              if (pkg.to === "A") dEntry.statusA = "已应用";
+              else dEntry.statusB = "已应用";
+            }
+          }
+        }
+
+        // Update peer cursor anchor if needed
+        if (pkg.op.type === "INS") {
+          if (pkg.from === "A") state.peerCursorAnchorA = pkg.op.nodeId;
+          else state.peerCursorAnchorB = pkg.op.nodeId;
+        }
+
+        syncTextareaFromReplica(pkg.to);
+        renderAll();
+      }
+
+      function stepOnePacketOutOfOrder() {
+        const allQueued = [
+          ...state.outbox.A.filter((p) => !p.inTransit),
+          ...state.outbox.B.filter((p) => !p.inTransit)
+        ];
+        if (allQueued.length === 0) return;
+
+        // Pick from the tail / random index to highlight out-of-order capability
+        const pickIdx = allQueued.length > 1
+          ? Math.floor(Math.random() * (allQueued.length - 1)) + 1
+          : 0;
+        const pkg = allQueued[pickIdx];
+        animatePacketFlight(pkg.from, pkg.op, 240);
+        deliverPackage(pkg);
+      }
+
+      function syncAndMergeAll(forceShuffle = false) {
+        if (state.netMode === "offline") {
+          setNetworkMode("online", false);
+        }
+        const pendingA = [...state.outbox.A];
+        const pendingB = [...state.outbox.B];
+        const all = [...pendingA, ...pendingB].filter((p) => !p.inTransit);
+        if (all.length === 0) {
+          renderAll();
+          return;
+        }
+
+        const useChaos = forceShuffle || state.chaosMode;
+        if (useChaos) {
+          // Reverse & Fisher-Yates shuffle to actively exercise causal buffer & out-of-order convergence
+          all.reverse();
+          for (let i = all.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [all[i], all[j]] = [all[j], all[i]];
+          }
+          all.forEach((pkg, idx) => {
+            const delay = 40 + idx * 28 + Math.round(Math.random() * 65);
+            dispatchPackage(pkg, delay);
+            // Also inject duplicate on ~30% of packages in merge when chaos is active
+            if (idx % 3 === 0) {
+              const dupTimer = setTimeout(() => {
+                state.inFlightTimers.delete(dupTimer);
+                deliverDuplicateOp(pkg.to, pkg.op, pkg.from);
+              }, delay + 140);
+              state.inFlightTimers.add(dupTimer);
+            }
+          });
+        } else {
+          all.forEach((pkg, idx) => {
+            dispatchPackage(pkg, 30 + idx * 22);
+          });
+        }
+
+        renderAll();
+      }
+
+      function setNetworkMode(mode, flushImmediately = true) {
+        state.netMode = mode;
+        el.modeOnline.setAttribute("aria-pressed", String(mode === "online"));
+        el.modeSlow.setAttribute("aria-pressed", String(mode === "slow"));
+        el.modeOffline.setAttribute("aria-pressed", String(mode === "offline"));
+
+        if (mode !== "offline" && flushImmediately) {
+          const toDispatch = [
+            ...state.outbox.A.filter((p) => !p.inTransit),
+            ...state.outbox.B.filter((p) => !p.inTransit)
+          ];
+          if (state.chaosMode) {
+            toDispatch.reverse();
+          }
+          toDispatch.forEach((pkg, i) => {
+            const base = mode === "slow" ? 800 : 35;
+            dispatchPackage(pkg, base + i * 18);
+          });
+        }
+
+        renderAll();
+      }
+
+      /* ======================================================================
+       * 6. Editor Input, Cursor Anchoring, Undo/Redo, & Mirror Rendering
+       * ====================================================================== */
+      function getReplica(site) {
+        return site === "A" ? replicaA : replicaB;
+      }
+
+      function getEditorEl(site) {
+        return site === "A" ? el.editorA : el.editorB;
+      }
+
+      function syncTextareaFromReplica(site) {
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const newText = replica.getVisibleText();
+        const oldText = ta.value;
+
+        if (oldText !== newText) {
+          const wasFocused = document.activeElement === ta;
+          const prevStartCP = utf16ToCpIndex(oldText, ta.selectionStart || 0);
+          const prevEndCP = utf16ToCpIndex(oldText, ta.selectionEnd || 0);
+
+          // Map cursor to CRDT anchors BEFORE updating value?
+          // Better: compute anchor against replica's previous visible order using lastEditText
+          // Actually replica already applied remote op; approximate anchor via text prefix/node map:
+          const prevCachedText = site === "A" ? state.lastEditTextA : state.lastEditTextB;
+          const startAnchor = findAnchorForOldCursor(replica, prevCachedText, newText, prevStartCP);
+          const endAnchor = findAnchorForOldCursor(replica, prevCachedText, newText, prevEndCP);
+
+          ta.value = newText;
+          if (site === "A") state.lastEditTextA = newText;
+          else state.lastEditTextB = newText;
+
+          if (wasFocused) {
+            const nextStartCP = replica.getVisibleIndexOfNodeId(startAnchor);
+            const nextEndCP = replica.getVisibleIndexOfNodeId(endAnchor);
+            const uStart = cpToUtf16Index(newText, nextStartCP);
+            const uEnd = cpToUtf16Index(newText, nextEndCP);
+            ta.setSelectionRange(uStart, uEnd);
+          }
+        } else {
+          if (site === "A") state.lastEditTextA = newText;
+          else state.lastEditTextB = newText;
+        }
+      }
+
+      function findAnchorForOldCursor(replica, oldText, newText, oldCursorCP) {
+        // Walk visible nodes in current replica and locate the node matching oldText position
+        if (oldCursorCP <= 0) return "ROOT";
+        const vis = replica.getVisibleNodes();
+        // If remote inserted at the end or middle, check if common prefix extends past oldCursorCP
+        const oldCP = toCodePoints(oldText);
+        const newCP = toCodePoints(newText);
+        let prefix = 0;
+        while (prefix < oldCP.length && prefix < newCP.length && oldCP[prefix] === newCP[prefix]) {
+          prefix++;
+        }
+        if (oldCursorCP <= prefix) {
+          return vis[oldCursorCP - 1]?.id || "ROOT";
+        }
+        const delta = newCP.length - oldCP.length;
+        const shifted = Math.max(0, Math.min(vis.length, oldCursorCP + delta));
+        return shifted === 0 ? "ROOT" : (vis[shifted - 1]?.id || "ROOT");
+      }
+
+      function updateLocalCursorAnchor(site) {
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const cpPos = utf16ToCpIndex(ta.value, ta.selectionStart || 0);
+        const anchor = replica.getAnchorBeforeVisibleIndex(cpPos);
+        if (site === "A") state.peerCursorAnchorA = anchor;
+        else state.peerCursorAnchorB = anchor;
+      }
+
+      function handleEditorInput(site) {
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const prevText = site === "A" ? state.lastEditTextA : state.lastEditTextB;
+        const nextText = ta.value;
+
+        if (prevText === nextText) return;
+
+        const diff = computeMinimalEdit(prevText, nextText, ta.selectionStart || 0);
+        const batchOps = [];
+
+        // Perform deletions from right-to-left (or at fixed deleteStart repeatedly)
+        for (let i = 0; i < diff.deleteCount; i++) {
+          const delOp = replica.localDeleteAt(diff.deleteStart);
+          if (delOp) {
+            batchOps.push(delOp);
+            enqueueOutboundOp(site, delOp);
+          }
+        }
+
+        // Perform insertions from left-to-right
+        for (let i = 0; i < diff.insertChars.length; i++) {
+          const insOp = replica.localInsertAt(diff.deleteStart + i, diff.insertChars[i]);
+          batchOps.push(insOp);
+          enqueueOutboundOp(site, insOp);
+        }
+
+        if (batchOps.length > 0) {
+          state.undoStack[site].push(batchOps);
+          state.redoStack[site] = [];
+        }
+
+        // Guarantee textarea matches CRDT visible string cleanly
+        const authoritative = replica.getVisibleText();
+        if (ta.value !== authoritative) {
+          ta.value = authoritative;
+        }
+        if (site === "A") state.lastEditTextA = authoritative;
+        else state.lastEditTextB = authoritative;
+
+        updateLocalCursorAnchor(site);
+        renderAll();
+      }
+
+      function undoReplica(site) {
+        const stack = state.undoStack[site];
+        if (stack.length === 0) return;
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const batch = stack.pop();
+        const inverseBatch = [];
+
+        // Undo in reverse order of original operations
+        for (let i = batch.length - 1; i >= 0; i--) {
+          const orig = batch[i];
+          if (orig.type === "INS") {
+            const node = replica.nodeMap.get(orig.nodeId);
+            if (node && !node.deleted) {
+              const visIdx = replica.getVisibleNodes().findIndex((n) => n.id === orig.nodeId);
+              if (visIdx !== -1) {
+                const delOp = replica.localDeleteAt(visIdx);
+                if (delOp) {
+                  inverseBatch.push(delOp);
+                  enqueueOutboundOp(site, delOp);
+                }
+              }
+            }
+          } else if (orig.type === "DEL") {
+            const resOp = replica.localResurrectNode(orig.targetId);
+            if (resOp) {
+              inverseBatch.push(resOp);
+              enqueueOutboundOp(site, resOp);
+            }
+          }
+        }
+
+        if (inverseBatch.length > 0) {
+          state.redoStack[site].push(inverseBatch);
+        }
+
+        const nextText = replica.getVisibleText();
+        ta.value = nextText;
+        if (site === "A") state.lastEditTextA = nextText;
+        else state.lastEditTextB = nextText;
+
+        renderAll();
+      }
+
+      function redoReplica(site) {
+        const stack = state.redoStack[site];
+        if (stack.length === 0) return;
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const batch = stack.pop();
+        const forwardBatch = [];
+
+        for (let i = batch.length - 1; i >= 0; i--) {
+          const orig = batch[i];
+          if (orig.type === "INS") {
+            const node = replica.nodeMap.get(orig.nodeId);
+            if (node && !node.deleted) {
+              const visIdx = replica.getVisibleNodes().findIndex((n) => n.id === orig.nodeId);
+              if (visIdx !== -1) {
+                const delOp = replica.localDeleteAt(visIdx);
+                if (delOp) {
+                  forwardBatch.push(delOp);
+                  enqueueOutboundOp(site, delOp);
+                }
+              }
+            }
+          } else if (orig.type === "DEL") {
+            const resOp = replica.localResurrectNode(orig.targetId);
+            if (resOp) {
+              forwardBatch.push(resOp);
+              enqueueOutboundOp(site, resOp);
+            }
+          }
+        }
+
+        if (forwardBatch.length > 0) {
+          state.undoStack[site].push(forwardBatch);
+        }
+
+        const nextText = replica.getVisibleText();
+        ta.value = nextText;
+        if (site === "A") state.lastEditTextA = nextText;
+        else state.lastEditTextB = nextText;
+
+        renderAll();
+      }
+
+      /* Programmatic edit helper for Classic Conflict Demo */
+      function applyLocalAction(site, type, visIdx, textOrCount) {
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const batch = [];
+        let endCursorCP = visIdx;
+
+        if (type === "INSERT") {
+          const chars = toCodePoints(textOrCount);
+          for (let i = 0; i < chars.length; i++) {
+            const op = replica.localInsertAt(visIdx + i, chars[i]);
+            batch.push(op);
+            enqueueOutboundOp(site, op);
+          }
+          endCursorCP = visIdx + chars.length;
+        } else if (type === "DELETE") {
+          const count = Number(textOrCount) || 1;
+          for (let i = 0; i < count; i++) {
+            const op = replica.localDeleteAt(visIdx);
+            if (op) {
+              batch.push(op);
+              enqueueOutboundOp(site, op);
+            }
+          }
+          endCursorCP = visIdx;
+        }
+
+        if (batch.length > 0) {
+          state.undoStack[site].push(batch);
+          state.redoStack[site] = [];
+        }
+
+        const text = replica.getVisibleText();
+        ta.value = text;
+        if (site === "A") state.lastEditTextA = text;
+        else state.lastEditTextB = text;
+
+        const utf16Pos = cpToUtf16Index(text, endCursorCP);
+        ta.setSelectionRange(utf16Pos, utf16Pos);
+        updateLocalCursorAnchor(site);
+        renderAll();
+      }
+
+      /* ======================================================================
+       * 7. Rendering Mirror Highlights, Remote Carets, Inspector & SVG Tree
+       * ====================================================================== */
+      function renderEditorBackdrop(site) {
+        const replica = getReplica(site);
+        const hlLayer = site === "A" ? el.highlightsA : el.highlightsB;
+        const caretLayer = site === "A" ? el.caretA : el.caretB;
+        const showAuthors = site === "A" ? state.highlightAuthorsA : state.highlightAuthorsB;
+        const vis = replica.getVisibleNodes();
+
+        // Build highlight spans
+        let hlHtml = "";
+        for (let i = 0; i < vis.length; i++) {
+          const n = vis[i];
+          const chHtml = escapeHtml(n.char);
+          const cls = [];
+          if (n.id === state.selectedNodeId) {
+            cls.push("hl-focus-node");
+          } else if (replica.recentRemoteFlash.has(n.id)) {
+            cls.push("hl-pulse");
+          } else if (showAuthors) {
+            if (n.site === "A") cls.push("hl-a");
+            else if (n.site === "B") cls.push("hl-b");
+          }
+          if (cls.length > 0) {
+            hlHtml += `<span class="${cls.join(" ")}">${chHtml}</span>`;
+          } else {
+            hlHtml += chHtml;
+          }
+        }
+        hlLayer.innerHTML = hlHtml + "\n";
+
+        // Build remote peer caret overlay
+        const peerSite = site === "A" ? "B" : "A";
+        const peerLabel = peerSite === "A" ? "Alice" : "Bob";
+        const peerAnchor = peerSite === "A" ? state.peerCursorAnchorA : state.peerCursorAnchorB;
+        const peerIdx = replica.getVisibleIndexOfNodeId(peerAnchor);
+        const isStale = state.netMode === "offline" || state.outbox[peerSite].length > 0;
+
+        let beforeText = "";
+        let afterText = "";
+        for (let i = 0; i < vis.length; i++) {
+          if (i < peerIdx) beforeText += vis[i].char;
+          else afterText += vis[i].char;
+        }
+        const peerCls = peerSite === "A" ? "peer-a" : "peer-b";
+        const staleCls = isStale ? " is-stale" : "";
+        const caretTag = isStale ? `${peerLabel} (离线)` : peerLabel;
+        caretLayer.innerHTML =
+          escapeHtml(beforeText) +
+          `<span class="remote-caret-anchor ${peerCls}${staleCls}"><span class="remote-caret-bar"></span><span class="remote-caret-tag">${caretTag}</span></span>` +
+          escapeHtml(afterText) +
+          "\n";
+
+        const ta = getEditorEl(site);
+        hlLayer.scrollTop = ta.scrollTop;
+        caretLayer.scrollTop = ta.scrollTop;
+      }
+
+      function renderReplicaChrome(site) {
+        const replica = getReplica(site);
+        const ta = getEditorEl(site);
+        const clkEl = site === "A" ? el.clkA : el.clkB;
+        const qPill = site === "A" ? el.queuePillA : el.queuePillB;
+        const posEl = site === "A" ? el.cursorPosA : el.cursorPosB;
+        const statsEl = site === "A" ? el.statsA : el.statsB;
+        const undoBtn = site === "A" ? el.btnUndoA : el.btnUndoB;
+        const redoBtn = site === "A" ? el.btnRedoA : el.btnRedoB;
+
+        clkEl.textContent = `CLK: ${replica.clock}`;
+        const outCount = state.outbox[site].length;
+        qPill.textContent = `待发: ${outCount}`;
+        qPill.classList.toggle("has-queue", outCount > 0);
+
+        const selStart = ta.selectionStart || 0;
+        const before = ta.value.slice(0, selStart);
+        const lines = before.split("\n");
+        const ln = lines.length;
+        const col = toCodePoints(lines[lines.length - 1]).length + 1;
+        const cpPos = utf16ToCpIndex(ta.value, selStart);
+        posEl.textContent = `Ln ${ln}, Col ${col} · Pos ${cpPos}`;
+
+        const visCount = replica.getVisibleNodes().length;
+        const tombCount = replica.getTombstoneCount();
+        statsEl.textContent = `${visCount} 字符 · ${tombCount} 墓碑`;
+
+        const uLen = state.undoStack[site].length;
+        const rLen = state.redoStack[site].length;
+        undoBtn.textContent = `↶ 撤销 (${uLen})`;
+        undoBtn.disabled = uLen === 0;
+        redoBtn.disabled = rLen === 0;
+      }
+
+      function renderConvergenceAndNetwork() {
+        const hashA = replicaA.getTextHash();
+        const hashB = replicaB.getTextHash();
+        const treeHashA = replicaA.getTreeHash();
+        const treeHashB = replicaB.getTreeHash();
+
+        const pendingAB = state.outbox.A.length;
+        const pendingBA = state.outbox.B.length;
+        const totalOutbox = pendingAB + pendingBA;
+        const causalWaitTotal = replicaA.pendingCausal.length + replicaB.pendingCausal.length;
+        const totalPending = totalOutbox + causalWaitTotal;
+
+        const textsEqual = replicaA.getVisibleText() === replicaB.getVisibleText();
+        const treesEqual = treeHashA === treeHashB;
+        const isConverged = textsEqual && treesEqual && totalPending === 0;
+
+        el.hashA.textContent = hashA;
+        el.hashB.textContent = hashB;
+        el.hashEq.textContent = textsEqual ? "==" : "≠";
+        el.hashEq.classList.toggle("neq", !textsEqual);
+        el.treeHashBadge.textContent = treesEqual ? "Tree ✓" : "Tree ≠";
+
+        if (isConverged) {
+          el.convBadge.dataset.state = "converged";
+          el.convText.textContent = "CONVERGED ✓";
+        } else if (state.netMode === "offline") {
+          el.convBadge.dataset.state = "offline-diverged";
+          el.convText.textContent = `DIVERGED (待同步 ${totalPending} ops)`;
+        } else {
+          el.convBadge.dataset.state = "diverged";
+          el.convText.textContent = `DIVERGED (待同步 ${totalPending} ops)`;
+        }
+
+        // Partition / Status Banner
+        el.btnBannerMerge.hidden = true;
+        if (state.netMode === "offline") {
+          if (!textsEqual || totalPending > 0) {
+            el.banner.dataset.mode = "offline-diverged";
+            el.bannerIcon.textContent = "⚠️";
+            el.bannerMsg.textContent = `⚠️ 分区离线：两端内容已分叉（Alice 待发 ${pendingAB} ops · Bob 待发 ${pendingBA} ops）`;
+            el.btnBannerMerge.hidden = false;
+          } else {
+            el.banner.dataset.mode = "offline";
+            el.bannerIcon.textContent = "⚠️";
+            el.bannerMsg.textContent = "⚠️ 网络已断开（分区离线模式）：两端可同时在同位置并发修改，操作将暂存独立离线队列";
+          }
+        } else if (state.netMode === "slow") {
+          el.banner.dataset.mode = "slow";
+          el.bannerIcon.textContent = "◔";
+          el.bannerMsg.textContent = `高延迟慢网模拟 (800ms)：${totalPending > 0 ? `共有 ${totalPending} 条操作正在跨节点传输` : "链路空闲，输入字符将延迟 800ms 到达对端"}`;
+        } else {
+          el.banner.dataset.mode = "online";
+          el.bannerIcon.textContent = "●";
+          el.bannerMsg.textContent = isConverged
+            ? "双端链路实时在线 · RGA 强最终一致性已校验（文本哈希 & 底层节点序列完全一致）"
+            : `链路实时同步中（在途 ${totalPending} ops）...`;
+        }
+
+        el.bannerOpsSummary.textContent = `累计操作 ${state.opLog.length} ops · 待同步 ${totalPending} ops`;
+
+        // Center network console metrics & visual gate
+        el.netStateChip.textContent =
+          state.netMode === "online" ? "ONLINE" : state.netMode === "slow" ? "SLOW 800ms" : "PARTITIONED";
+
+        el.svgPartitionGate.setAttribute("opacity", state.netMode === "offline" ? "1" : "0");
+        const laneStroke = state.netMode === "offline"
+          ? "var(--danger)"
+          : state.netMode === "slow"
+          ? "var(--info)"
+          : "var(--ok)";
+        el.laneAb.setAttribute("stroke", laneStroke);
+        el.laneBa.setAttribute("stroke", laneStroke);
+
+        el.qAbCount.textContent = `${pendingAB} ops`;
+        el.qBaCount.textContent = `${pendingBA} ops`;
+        el.qCausalCount.textContent = `${causalWaitTotal} ops`;
+
+        const unscheduled = [...state.outbox.A, ...state.outbox.B].filter((p) => !p.inTransit).length;
+        el.btnSyncMerge.disabled = state.netMode !== "offline" && unscheduled === 0;
+        el.btnSyncMerge.textContent = state.netMode === "offline"
+          ? `⇄ 恢复联网一键合并 (${unscheduled})`
+          : `⇄ 立即合流队列 (${unscheduled})`;
+
+        el.btnStepPacket.disabled = unscheduled === 0;
+      }
+
+      function renderNodeChainInspector() {
+        const replica = getReplica(state.inspectSite);
+        el.badgeNodeCount.textContent = String(replica.nodes.length);
+        const tombCount = replica.getTombstoneCount();
+        el.inspectorTombstonePill.textContent = `墓碑: ${tombCount}`;
+
+        const selectedNode = state.selectedNodeId ? replica.nodeMap.get(state.selectedNodeId) : null;
+        const selectedOriginId = selectedNode ? selectedNode.originId : null;
+
+        const frag = document.createDocumentFragment();
+
+        // ROOT sentinel card
+        const rootCard = document.createElement("div");
+        rootCard.className = "crdt-node-box is-root";
+        if (selectedOriginId === "ROOT") rootCard.classList.add("is-parent");
+        rootCard.innerHTML = `
+          <span class="node-id-badge">0@ROOT</span>
+          <span class="node-char">⚓</span>
+          <span class="node-origin">HEAD 哨兵</span>
+        `;
+        frag.appendChild(rootCard);
+
+        for (const n of replica.nodes) {
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = "crdt-node-box";
+          if (n.site === "A") card.classList.add("site-a");
+          else if (n.site === "B") card.classList.add("site-b");
+          if (n.deleted) card.classList.add("is-tombstone");
+          if (n.id === state.selectedNodeId) card.classList.add("is-selected");
+          if (n.id === selectedOriginId) card.classList.add("is-parent");
+
+          const originLabel = n.originId === "ROOT" ? "ROOT" : n.originId;
+          const delTag = n.deleted
+            ? `<span class="tomb-tag">✝ 墓碑${n.deletedBy ? " @" + n.deletedBy.site : ""}</span>`
+            : "";
+
+          card.innerHTML = `
+            <span class="node-id-badge">${escapeHtml(n.id)}</span>
+            <span class="node-char">${escapeHtml(formatVisibleChar(n.char))}</span>
+            <span class="node-origin">← ${escapeHtml(originLabel)}</span>
+            ${delTag}
+          `;
+          card.addEventListener("click", () => {
+            state.selectedNodeId = state.selectedNodeId === n.id ? null : n.id;
+            renderAll();
+          });
+          frag.appendChild(card);
+        }
+
+        el.nodeChainScroller.replaceChildren(frag);
+
+        if (selectedNode) {
+          const visIndex = selectedNode.deleted
+            ? "已删除 (不占可见偏移)"
+            : `可见索引 #${replica.getVisibleIndexOfNodeId(selectedNode.id) - 1}`;
+          const delInfo = selectedNode.deleted && selectedNode.deletedBy
+            ? ` · 删除者: ${selectedNode.deletedBy.clock}@${selectedNode.deletedBy.site}`
+            : "";
+          el.nodeDetailBar.innerHTML = `
+            <span>
+              选中节点 <strong>${escapeHtml(selectedNode.id)}</strong> · 字符 <code>${escapeHtml(formatVisibleChar(selectedNode.char))}</code>
+              · 前驱锚点 <code>${escapeHtml(selectedNode.originId)}</code> · 状态: <strong>${selectedNode.deleted ? "✝ Tombstone 墓碑" : "活跃字符"}</strong>
+              (${visIndex}${escapeHtml(delInfo)})
+            </span>
+            <button id="btn-clear-node-sel" class="btn btn-sm" type="button">取消选中</button>
+          `;
+          document.getElementById("btn-clear-node-sel")?.addEventListener("click", () => {
+            state.selectedNodeId = null;
+            renderAll();
+          });
+        } else {
+          el.nodeDetailBar.innerHTML =
+            `<span>当前查看 <strong>${state.inspectSite === "A" ? "Alice (A)" : "Bob (B)"}</strong> 副本共 ${replica.nodes.length} 个底层节点（含 ${tombCount} 个墓碑）。点击任意节点可高亮追踪其 <code>originId</code> 锚点与编辑器字符。</span>`;
+        }
+      }
+
+      function formatStatusTag(status, dupCount, hadWait) {
+        let cls = "st-applied";
+        if (status === "离线暂存" || status === "传输中") cls = "st-queued";
+        else if (status === "因果等待") cls = "st-wait";
+
+        let extra = "";
+        if (hadWait && status === "已应用") {
+          extra += ` <span class="status-tag st-wait" title="曾乱序到达并进入因果暂存">曾暂存</span>`;
+        }
+        if (dupCount > 0) {
+          extra += ` <span class="status-tag st-dup" title="重复包已通过 appliedOpIds 幂等忽略">重复×${dupCount}</span>`;
+        }
+        return `<span class="status-tag ${cls}">${escapeHtml(status)}</span>${extra}`;
+      }
+
+      function renderOpLog() {
+        el.badgeOplogCount.textContent = String(state.opLog.length);
+
+        const filtered = state.opLog.filter((entry) => {
+          const op = entry.op;
+          if (state.opFilter === "A") return op.site === "A";
+          if (state.opFilter === "B") return op.site === "B";
+          if (state.opFilter === "INS") return op.type === "INS";
+          if (state.opFilter === "DEL") return op.type === "DEL";
+          if (state.opFilter === "CHAOS") {
+            return (
+              entry.statusA === "因果等待" ||
+              entry.statusB === "因果等待" ||
+              entry.hadCausalWaitA ||
+              entry.hadCausalWaitB ||
+              entry.dupCountA > 0 ||
+              entry.dupCountB > 0
+            );
+          }
+          return true;
+        });
+
+        const totalDups = state.opLog.reduce((acc, e) => acc + e.dupCountA + e.dupCountB, 0);
+        const totalWaits = state.opLog.filter((e) => e.hadCausalWaitA || e.hadCausalWaitB || e.statusA === "因果等待" || e.statusB === "因果等待").length;
+        el.oplogSummary.textContent = `显示 ${filtered.length}/${state.opLog.length} 条 · 因果等待触发 ${totalWaits} 次 · 重复包幂等拦截 ${totalDups} 次`;
+
+        const rows = filtered.slice().reverse().map((entry) => {
+          const op = entry.op;
+          if (op.type === "GC") {
+            return `
+              <tr>
+                <td>#${entry.seq}</td>
+                <td>${escapeHtml(op.opId)}</td>
+                <td>SYS</td>
+                <td>-</td>
+                <td><span class="op-pill op-gc">GC</span></td>
+                <td>回收 ${op.reclaimed} 个墓碑</td>
+                <td>-</td>
+                <td>${formatStatusTag(entry.statusA, 0, false)}</td>
+                <td>${formatStatusTag(entry.statusB, 0, false)}</td>
+              </tr>
+            `;
+          }
+
+          const siteColor = op.site === "A" ? "var(--alice)" : "var(--bob)";
+          const typePill = op.type === "INS"
+            ? `<span class="op-pill op-ins">INS</span>`
+            : `<span class="op-pill op-del">DEL</span>`;
+          const targetDesc = op.type === "INS"
+            ? `'${escapeHtml(formatVisibleChar(op.char))}' → ${escapeHtml(op.nodeId)}`
+            : `target: ${escapeHtml(op.targetId)} ('${escapeHtml(formatVisibleChar(op.charHint || ""))}')`;
+          const originDesc = op.type === "INS" ? escapeHtml(op.originId) : "-";
+
+          return `
+            <tr>
+              <td>#${entry.seq}</td>
+              <td>${escapeHtml(op.opId)}</td>
+              <td style="color: ${siteColor}; font-weight: 700;">Site ${escapeHtml(op.site)}</td>
+              <td>${op.clock}</td>
+              <td>${typePill}</td>
+              <td>${targetDesc}</td>
+              <td>${originDesc}</td>
+              <td>${formatStatusTag(entry.statusA, entry.dupCountA, entry.hadCausalWaitA)}</td>
+              <td>${formatStatusTag(entry.statusB, entry.dupCountB, entry.hadCausalWaitB)}</td>
+            </tr>
+          `;
+        });
+
+        el.oplogTbody.innerHTML = rows.length > 0
+          ? rows.join("")
+          : `<tr><td colspan="9" style="text-align:center; color:var(--text-muted); padding:20px;">暂无符合筛选条件的操作记录</td></tr>`;
+      }
+
+      function renderCausalViz() {
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = el.causalTreeSvg;
+        const replica = getReplica(state.inspectSite);
+
+        if (state.treeVizMode === "tree") {
+          renderCausalTreeSvg(svg, svgNS, replica);
+        } else {
+          renderLamportTimelineSvg(svg, svgNS);
+        }
+      }
+
+      function renderCausalTreeSvg(svg, svgNS, replica) {
+        // Build parent -> children map in exact RGA descending child ID order
+        const childrenMap = new Map();
+        childrenMap.set("ROOT", []);
+        for (const n of replica.nodes) {
+          childrenMap.set(n.id, []);
+        }
+        for (const n of replica.nodes) {
+          const p = childrenMap.has(n.originId) ? n.originId : "ROOT";
+          childrenMap.get(p).push(n);
+        }
+
+        // Compute compact tree layout: x = tree depth, y = pre-order slot (or x = pre-order, y = depth!)
+        // Using horizontal depth (left-to-right tree or top-to-bottom):
+        // Wait: in RGA, a long text chain has depth N! If x = pre-order slot (or wrapped grid) vs depth:
+        // Wait! When text is "Hello World...", each typed character chains on the previous character (depth 1 -> 2 -> ... -> 40).
+        // Let's lay out nodes left-to-right by depth * stepX, and vertically offset concurrent branches (siblings)!
+        // Let's compute y-row per branch so straight chains go horizontally and concurrent forks branch downward cleanly!
+        let nextRow = 0;
+        const positions = new Map();
+        const maxPerRow = 100;
+
+        function layout(nodeId, depth) {
+          const kids = childrenMap.get(nodeId) || [];
+          const myRow = nextRow;
+          positions.set(nodeId, { depth, row: myRow });
+          if (kids.length === 0) {
+            nextRow += 1;
+            return;
+          }
+          for (let i = 0; i < kids.length; i++) {
+            layout(kids[i].id, depth + 1);
+          }
+        }
+        layout("ROOT", 0);
+
+        const colW = 76;
+        const rowH = 54;
+        const padX = 28;
+        const padY = 26;
+
+        let maxDepth = 0;
+        for (const pos of positions.values()) {
+          if (pos.depth > maxDepth) maxDepth = pos.depth;
+        }
+
+        const totalW = Math.max(760, padX * 2 + (maxDepth + 1) * colW);
+        const totalH = Math.max(190, padY * 2 + Math.max(1, nextRow) * rowH);
+        svg.setAttribute("width", String(totalW));
+        svg.setAttribute("height", String(totalH));
+        svg.setAttribute("viewBox", `0 0 ${totalW} ${totalH}`);
+        svg.innerHTML = "";
+
+        // Draw edges
+        const edgesG = document.createElementNS(svgNS, "g");
+        const nodesG = document.createElementNS(svgNS, "g");
+
+        for (const n of replica.nodes) {
+          const pId = positions.has(n.originId) ? n.originId : "ROOT";
+          const pPos = positions.get(pId);
+          const cPos = positions.get(n.id);
+          if (!pPos || !cPos) continue;
+
+          const x1 = padX + pPos.depth * colW + 26;
+          const y1 = padY + pPos.row * rowH + 16;
+          const x2 = padX + cPos.depth * colW - 26;
+          const y2 = padY + cPos.row * rowH + 16;
+
+          const path = document.createElementNS(svgNS, "path");
+          const mx = (x1 + x2) / 2;
+          path.setAttribute("d", `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`);
+          path.setAttribute("fill", "none");
+          const isHighlight = state.selectedNodeId === n.id;
+          path.setAttribute("stroke", isHighlight ? "var(--warn)" : "var(--border-strong)");
+          path.setAttribute("stroke-width", isHighlight ? "2.2" : "1.4");
+          if (n.deleted) path.setAttribute("stroke-dasharray", "3 3");
+          edgesG.appendChild(path);
+        }
+
+        // Draw ROOT + all nodes
+        const drawNode = (id, labelTop, labelCenter, site, deleted, originId) => {
+          const pos = positions.get(id);
+          if (!pos) return;
+          const cx = padX + pos.depth * colW;
+          const cy = padY + pos.row * rowH;
+
+          const g = document.createElementNS(svgNS, "g");
+          g.setAttribute("class", "tree-node-g");
+
+          const rect = document.createElementNS(svgNS, "rect");
+          rect.setAttribute("x", String(cx - 26));
+          rect.setAttribute("y", String(cy));
+          rect.setAttribute("width", "52");
+          rect.setAttribute("height", "34");
+          rect.setAttribute("rx", "6");
+
+          let fill = "var(--bg-surface)";
+          let stroke = "var(--border-strong)";
+          if (id === "ROOT") {
+            fill = "var(--bg-elevated)";
+          } else if (deleted) {
+            fill = "var(--bg-elevated)";
+            stroke = "var(--text-muted)";
+            rect.setAttribute("stroke-dasharray", "3 2");
+          } else if (site === "A") {
+            fill = "var(--alice-bg)";
+            stroke = "var(--alice)";
+          } else if (site === "B") {
+            fill = "var(--bob-bg)";
+            stroke = "var(--bob)";
+          }
+          if (state.selectedNodeId === id) {
+            stroke = "var(--warn)";
+            rect.setAttribute("stroke-width", "2.4");
+          } else {
+            rect.setAttribute("stroke-width", "1.2");
+          }
+          rect.setAttribute("fill", fill);
+          rect.setAttribute("stroke", stroke);
+
+          const t1 = document.createElementNS(svgNS, "text");
+          t1.setAttribute("x", String(cx));
+          t1.setAttribute("y", String(cy + 12));
+          t1.setAttribute("text-anchor", "middle");
+          t1.setAttribute("font-family", "var(--font-mono)");
+          t1.setAttribute("font-size", "8.5");
+          t1.setAttribute("fill", site === "A" ? "var(--alice)" : site === "B" ? "var(--bob)" : "var(--text-secondary)");
+          t1.textContent = labelTop;
+
+          const t2 = document.createElementNS(svgNS, "text");
+          t2.setAttribute("x", String(cx));
+          t2.setAttribute("y", String(cy + 27));
+          t2.setAttribute("text-anchor", "middle");
+          t2.setAttribute("font-family", "var(--font-mono)");
+          t2.setAttribute("font-size", "12");
+          t2.setAttribute("font-weight", "700");
+          t2.setAttribute("fill", deleted ? "var(--text-muted)" : "var(--text-primary)");
+          if (deleted) t2.setAttribute("text-decoration", "line-through");
+          t2.textContent = labelCenter;
+
+          g.appendChild(rect);
+          g.appendChild(t1);
+          g.appendChild(t2);
+
+          if (id !== "ROOT") {
+            g.addEventListener("click", () => {
+              state.selectedNodeId = state.selectedNodeId === id ? null : id;
+              renderAll();
+            });
+          }
+
+          nodesG.appendChild(g);
+        };
+
+        drawNode("ROOT", "HEAD", "ROOT", "ROOT", false, null);
+        for (const n of replica.nodes) {
+          drawNode(n.id, n.id, formatVisibleChar(n.char), n.site, n.deleted, n.originId);
+        }
+
+        svg.appendChild(edgesG);
+        svg.appendChild(nodesG);
+
+        if (state.selectedNodeId && replica.nodeMap.has(state.selectedNodeId)) {
+          const sel = replica.nodeMap.get(state.selectedNodeId);
+          el.treeSelectionInfo.textContent =
+            `当前节点: ${sel.id} ('${formatVisibleChar(sel.char)}') · 前驱 Origin: ${sel.originId} · ${sel.deleted ? "✝ Tombstone" : "活跃"}`;
+        } else {
+          el.treeSelectionInfo.textContent = `因果树节点数: ${replica.nodes.length} · 并发同前驱分支向下展开`;
+        }
+      }
+
+      function renderLamportTimelineSvg(svg, svgNS) {
+        const ops = state.opLog.filter((e) => e.op.type !== "GC");
+        const maxClk = Math.max(12, ...ops.map((e) => e.op.clock));
+        const hasSys = ops.some((e) => e.op.site === "SYS");
+        const padX = 74;
+        const stepX = 36;
+        const width = Math.max(760, padX + maxClk * stepX + 60);
+        const height = 186;
+
+        svg.setAttribute("width", String(width));
+        svg.setAttribute("height", String(height));
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        svg.innerHTML = "";
+
+        const laneSysY = 30;
+        const laneAY = hasSys ? 78 : 52;
+        const laneBY = hasSys ? 132 : 124;
+
+        // Swimlane labels and rails
+        const bgG = document.createElementNS(svgNS, "g");
+        const drawLane = (y, label, color) => {
+          const txt = document.createElementNS(svgNS, "text");
+          txt.setAttribute("x", "14");
+          txt.setAttribute("y", String(y + 4));
+          txt.setAttribute("font-family", "var(--font-mono)");
+          txt.setAttribute("font-size", "10.5");
+          txt.setAttribute("font-weight", "700");
+          txt.setAttribute("fill", color);
+          txt.textContent = label;
+
+          const line = document.createElementNS(svgNS, "line");
+          line.setAttribute("x1", String(padX));
+          line.setAttribute("y1", String(y));
+          line.setAttribute("x2", String(width - 24));
+          line.setAttribute("y2", String(y));
+          line.setAttribute("stroke", color);
+          line.setAttribute("stroke-opacity", "0.35");
+          line.setAttribute("stroke-width", "2");
+
+          bgG.appendChild(txt);
+          bgG.appendChild(line);
+        };
+        if (hasSys) drawLane(laneSysY, "Seed", "var(--text-muted)");
+        drawLane(laneAY, "Site A", "var(--alice)");
+        drawLane(laneBY, "Site B", "var(--bob)");
+
+        // Tick grid lines
+        for (let c = 1; c <= maxClk; c++) {
+          const x = padX + (c - 1) * stepX;
+          const gl = document.createElementNS(svgNS, "line");
+          gl.setAttribute("x1", String(x));
+          gl.setAttribute("y1", "16");
+          gl.setAttribute("x2", String(x));
+          gl.setAttribute("y2", "158");
+          gl.setAttribute("stroke", "var(--border)");
+          gl.setAttribute("stroke-width", "1");
+          bgG.appendChild(gl);
+
+          const tl = document.createElementNS(svgNS, "text");
+          tl.setAttribute("x", String(x));
+          tl.setAttribute("y", "174");
+          tl.setAttribute("text-anchor", "middle");
+          tl.setAttribute("font-family", "var(--font-mono)");
+          tl.setAttribute("font-size", "9");
+          tl.setAttribute("fill", "var(--text-muted)");
+          tl.textContent = `t=${c}`;
+          bgG.appendChild(tl);
+        }
+        svg.appendChild(bgG);
+
+        // Plot each operation event & delivery arc
+        const fgG = document.createElementNS(svgNS, "g");
+        for (const entry of ops) {
+          const op = entry.op;
+          const x = padX + (op.clock - 1) * stepX;
+          const isSys = op.site === "SYS";
+          const isA = op.site === "A";
+          const sy = isSys ? laneSysY : (isA ? laneAY : laneBY);
+          const color = isSys ? "var(--text-muted)" : (isA ? "var(--alice)" : "var(--bob)");
+
+          if (!isSys) {
+            const ty = isA ? laneBY : laneAY;
+            const delivered = isA ? entry.statusB === "已应用" : entry.statusA === "已应用";
+            const arc = document.createElementNS(svgNS, "path");
+            const ctrlX = x + 18;
+            arc.setAttribute("d", `M${x},${sy} Q${ctrlX},${(sy + ty) / 2} ${x + 12},${ty}`);
+            arc.setAttribute("fill", "none");
+            arc.setAttribute("stroke", delivered ? color : "var(--danger)");
+            arc.setAttribute("stroke-opacity", delivered ? "0.55" : "0.85");
+            arc.setAttribute("stroke-width", "1.4");
+            if (!delivered) arc.setAttribute("stroke-dasharray", "3 3");
+            fgG.appendChild(arc);
+          }
+
+          const dot = document.createElementNS(svgNS, "circle");
+          dot.setAttribute("cx", String(x));
+          dot.setAttribute("cy", String(sy));
+          dot.setAttribute("r", "5.5");
+          dot.setAttribute("fill", op.type === "DEL" ? "var(--danger)" : color);
+          dot.setAttribute("stroke", "var(--bg-surface)");
+          dot.setAttribute("stroke-width", "1.5");
+          fgG.appendChild(dot);
+
+          const lbl = document.createElementNS(svgNS, "text");
+          lbl.setAttribute("x", String(x));
+          lbl.setAttribute("y", String(op.site === "B" ? sy + 17 : sy - 10));
+          lbl.setAttribute("text-anchor", "middle");
+          lbl.setAttribute("font-family", "var(--font-mono)");
+          lbl.setAttribute("font-size", "9");
+          lbl.setAttribute("font-weight", "700");
+          lbl.setAttribute("fill", "var(--text-primary)");
+          lbl.textContent = op.type === "INS" ? formatVisibleChar(op.char) : "DEL";
+          fgG.appendChild(lbl);
+        }
+        svg.appendChild(fgG);
+        el.treeSelectionInfo.textContent = `Lamport 时序泳道：共绘制 ${ops.length} 次操作与跨节点同步轨迹`;
+      }
+
+      function renderAll() {
+        syncTextareaFromReplica("A");
+        syncTextareaFromReplica("B");
+        renderEditorBackdrop("A");
+        renderEditorBackdrop("B");
+        renderReplicaChrome("A");
+        renderReplicaChrome("B");
+        renderConvergenceAndNetwork();
+
+        if (state.activeTab === "chain") renderNodeChainInspector();
+        else if (state.activeTab === "oplog") renderOpLog();
+        else if (state.activeTab === "tree") renderCausalViz();
+
+        // Keep tab counts fresh regardless of active tab
+        const inspRep = getReplica(state.inspectSite);
+        el.badgeNodeCount.textContent = String(inspRep.nodes.length);
+        el.badgeOplogCount.textContent = String(state.opLog.length);
+        el.inspectorTombstonePill.textContent = `墓碑: ${inspRep.getTombstoneCount()}`;
+      }
+
+      /* ======================================================================
+       * 8. Reset, Tombstone GC, Export & Classic Conflict Demo
+       * ====================================================================== */
+      function resetWithSeedOps(ops, toastMsg = null, keepDemoToken = false) {
+        if (!keepDemoToken) {
+          state.demoToken += 1;
+          state.demoPhase = "idle";
+        }
+        clearAllTimers();
+        el.packetLayer.innerHTML = "";
+        state.outbox.A = [];
+        state.outbox.B = [];
+        state.undoStack = { A: [], B: [] };
+        state.redoStack = { A: [], B: [] };
+        state.opLog = [];
+        state.opLogMap.clear();
+        state.selectedNodeId = null;
+
+        replicaA.loadSeedOps(ops);
+        replicaB.loadSeedOps(ops);
+
+        // Seed Op Log with initial baseline ops marked applied on both sides
+        for (const op of ops) {
+          state.opLog.push({
+            seq: state.opLog.length + 1,
+            op,
+            statusA: "已应用",
+            statusB: "已应用",
+            dupCountA: 0,
+            dupCountB: 0,
+            hadCausalWaitA: false,
+            hadCausalWaitB: false
+          });
+          state.opLogMap.set(op.opId, state.opLog[state.opLog.length - 1]);
+        }
+
+        const text = replicaA.getVisibleText();
+        el.editorA.value = text;
+        el.editorB.value = text;
+        state.lastEditTextA = text;
+        state.lastEditTextB = text;
+
+        const vis = replicaA.getVisibleNodes();
+        state.peerCursorAnchorA = vis[vis.length - 1]?.id || "ROOT";
+        state.peerCursorAnchorB = vis[vis.length - 1]?.id || "ROOT";
+
+        setNetworkMode("online", false);
+        renderAll();
+        if (toastMsg) showToast(toastMsg, "ok");
+      }
+
+      function runTombstoneGc() {
+        const pendingTotal =
+          state.outbox.A.length +
+          state.outbox.B.length +
+          replicaA.pendingCausal.length +
+          replicaB.pendingCausal.length;
+        const converged =
+          replicaA.getVisibleText() === replicaB.getVisibleText() &&
+          replicaA.getTreeHash() === replicaB.getTreeHash() &&
+          pendingTotal === 0;
+
+        if (!converged) {
+          showToast("⚠️ 当前存在未合流/离线操作，为防止因果锚点丢失，请先点击 Sync & Merge 合流后再执行 GC！", "warn");
+          return;
+        }
+
+        const tombCount = replicaA.getTombstoneCount();
+        if (tombCount === 0) {
+          showToast("当前没有可清理的 Tombstone 墓碑节点。", "ok");
+          return;
+        }
+
+        const reclaimedA = replicaA.compactTombstones();
+        const reclaimedB = replicaB.compactTombstones();
+        state.selectedNodeId = null;
+
+        state.opLog.push({
+          seq: state.opLog.length + 1,
+          op: {
+            opId: `GC@${Math.max(replicaA.clock, replicaB.clock)}`,
+            type: "GC",
+            site: "SYS",
+            clock: Math.max(replicaA.clock, replicaB.clock),
+            reclaimed: reclaimedA
+          },
+          statusA: "已应用",
+          statusB: "已应用",
+          dupCountA: 0,
+          dupCountB: 0,
+          hadCausalWaitA: false,
+          hadCausalWaitB: false
+        });
+
+        renderAll();
+        showToast(`🧹 已安全压缩清理 ${reclaimedA} 个墓碑节点（A/B 清理数量 ${reclaimedA}/${reclaimedB}），双端仍保持 100% 收敛。`, "ok");
+      }
+
+      function triggerDownload(filename, content, mimeType) {
+        const blob = new Blob([content], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return { filename, size: blob.size, content };
+      }
+
+      function exportMarkdown() {
+        const textA = replicaA.getVisibleText();
+        const textB = replicaB.getVisibleText();
+        const converged = textA === textB && replicaA.getTreeHash() === replicaB.getTreeHash();
+        let md = "";
+        if (converged) {
+          md = `<!-- CRDT Sync Lab Export · Converged Hash: ${replicaA.getTextHash()} -->\n\n${textA}\n`;
+        } else {
+          md = `# CRDT Sync Lab — 未收敛双端分叉快照\n\n## Alice (Site A · ${replicaA.getTextHash()})\n\n${textA}\n\n## Bob (Site B · ${replicaB.getTextHash()})\n\n${textB}\n`;
+        }
+        const res = triggerDownload("crdt-sync-document.md", md, "text/markdown;charset=utf-8");
+        window.__lastExportMd = res;
+        showToast(`已导出 Markdown 文档 (${res.filename}, ${res.size} bytes)`, "ok");
+      }
+
+      function exportJsonLog() {
+        const payload = {
+          exportedAt: new Date().toISOString(),
+          algorithm: "RGA (Replicated Growable Array · Lamport Clock + SiteID Total Order + Tombstone)",
+          networkMode: state.netMode,
+          chaosMode: state.chaosMode,
+          converged:
+            replicaA.getVisibleText() === replicaB.getVisibleText() &&
+            replicaA.getTreeHash() === replicaB.getTreeHash() &&
+            state.outbox.A.length + state.outbox.B.length === 0,
+          hashes: {
+            aliceTextHash: replicaA.getTextHash(),
+            bobTextHash: replicaB.getTextHash(),
+            aliceTreeHash: replicaA.getTreeHash(),
+            bobTreeHash: replicaB.getTreeHash()
+          },
+          replicas: {
+            A: {
+              clock: replicaA.clock,
+              text: replicaA.getVisibleText(),
+              nodeCount: replicaA.nodes.length,
+              tombstoneCount: replicaA.getTombstoneCount(),
+              nodes: replicaA.nodes
+            },
+            B: {
+              clock: replicaB.clock,
+              text: replicaB.getVisibleText(),
+              nodeCount: replicaB.nodes.length,
+              tombstoneCount: replicaB.getTombstoneCount(),
+              nodes: replicaB.nodes
+            }
+          },
+          opLog: state.opLog
+        };
+        const json = JSON.stringify(payload, null, 2);
+        const res = triggerDownload("crdt-sync-oplog.json", json, "application/json;charset=utf-8");
+        window.__lastExportJson = payload;
+        showToast(`已导出 JSON 操作日志 (${res.filename}, ${state.opLog.length} ops)`, "ok");
+      }
+
+      async function runClassicConflictDemo() {
+        const myToken = ++state.demoToken;
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const aborted = () => state.demoToken !== myToken;
+
+        state.demoPhase = "setup";
+        resetWithSeedOps(buildHelloWorldOps(), null, true);
+        if (aborted()) return;
+
+        // 1. Cut network & enable chaos out-of-order + duplicates
+        setNetworkMode("offline", false);
+        state.chaosMode = true;
+        el.toggleChaos.checked = true;
+        renderAll();
+        showToast("演示步骤 1/3：已断开网络，Alice 与 Bob 将同时在 \"Hello World\" 同位置并发修改...", "warn");
+
+        await sleep(320);
+        if (aborted()) return;
+
+        // 2. Alice concurrently inserts "AI " after "Hello " (index 6) and deletes 'd' at end (index 13)
+        applyLocalAction("A", "INSERT", 6, "AI ");
+        await sleep(140);
+        if (aborted()) return;
+        applyLocalAction("A", "DELETE", 13, 1); // deletes 'd' -> "Hello AI Worl"
+
+        await sleep(180);
+        if (aborted()) return;
+
+        // 3. Bob concurrently inserts "CRDT " after "Hello " (index 6) and deletes 'o' in "World" (index 12)
+        applyLocalAction("B", "INSERT", 6, "CRDT ");
+        await sleep(140);
+        if (aborted()) return;
+        applyLocalAction("B", "DELETE", 12, 1); // deletes 'o' -> "Hello CRDT Wrld"
+
+        state.demoPhase = "diverged";
+        showToast("演示步骤 2/3：两端已分叉！Alice=\"Hello AI Worl\" vs Bob=\"Hello CRDT Wrld\"", "warn");
+
+        await sleep(1100);
+        if (aborted()) return;
+
+        // 4. Reconnect & merge with out-of-order + duplicate chaos delivery
+        state.demoPhase = "merging";
+        syncAndMergeAll(true);
+        showToast("演示步骤 3/3：乱序 & 重复包交叉飞越合并中，验证强最终一致性...", "ok");
+
+        // Wait until all timers settle
+        await new Promise((resolve) => {
+          const check = () => {
+            if (aborted()) return resolve();
+            if (state.outbox.A.length === 0 && state.outbox.B.length === 0 && state.inFlightTimers.size === 0) {
+              return resolve();
+            }
+            setTimeout(check, 50);
+          };
+          check();
+        });
+
+        if (!aborted()) {
+          state.demoPhase = "done";
+          renderAll();
+          showToast(`演示完成！双端已无冲突收敛为 "${replicaA.getVisibleText()}" (${replicaA.getTextHash()}) ✓`, "ok");
+        }
+      }
+
+      /* ======================================================================
+       * 9. Event Listeners & Theme / Dialog Wiring
+       * ====================================================================== */
+      function bindEditorEvents(site) {
+        const ta = getEditorEl(site);
+        const hlLayer = site === "A" ? el.highlightsA : el.highlightsB;
+        const caretLayer = site === "A" ? el.caretA : el.caretB;
+
+        ta.addEventListener("compositionstart", () => {
+          if (site === "A") state.isComposingA = true;
+          else state.isComposingB = true;
+        });
+
+        ta.addEventListener("compositionend", () => {
+          if (site === "A") state.isComposingA = false;
+          else state.isComposingB = false;
+          handleEditorInput(site);
+        });
+
+        ta.addEventListener("input", () => {
+          const composing = site === "A" ? state.isComposingA : state.isComposingB;
+          if (!composing) {
+            handleEditorInput(site);
+          }
+        });
+
+        ta.addEventListener("keydown", (e) => {
+          const mod = e.ctrlKey || e.metaKey;
+          if (!mod) return;
+          const k = e.key.toLowerCase();
+          if (k === "z" && !e.shiftKey) {
+            e.preventDefault();
+            undoReplica(site);
+          } else if (k === "y" || (k === "z" && e.shiftKey)) {
+            e.preventDefault();
+            redoReplica(site);
+          }
+        });
+
+        const onCaretChange = () => {
+          updateLocalCursorAnchor(site);
+          renderReplicaChrome(site);
+          renderEditorBackdrop(site === "A" ? "B" : "A");
+        };
+
+        ta.addEventListener("keyup", onCaretChange);
+        ta.addEventListener("click", onCaretChange);
+        ta.addEventListener("select", onCaretChange);
+        ta.addEventListener("scroll", () => {
+          hlLayer.scrollTop = ta.scrollTop;
+          caretLayer.scrollTop = ta.scrollTop;
+        });
+      }
+
+      bindEditorEvents("A");
+      bindEditorEvents("B");
+
+      el.btnUndoA.addEventListener("click", () => undoReplica("A"));
+      el.btnRedoA.addEventListener("click", () => redoReplica("A"));
+      el.btnUndoB.addEventListener("click", () => undoReplica("B"));
+      el.btnRedoB.addEventListener("click", () => redoReplica("B"));
+
+      el.hlToggleA.addEventListener("change", (e) => {
+        state.highlightAuthorsA = e.target.checked;
+        renderEditorBackdrop("A");
+      });
+      el.hlToggleB.addEventListener("change", (e) => {
+        state.highlightAuthorsB = e.target.checked;
+        renderEditorBackdrop("B");
+      });
+
+      el.modeOnline.addEventListener("click", () => setNetworkMode("online"));
+      el.modeSlow.addEventListener("click", () => setNetworkMode("slow"));
+      el.modeOffline.addEventListener("click", () => setNetworkMode("offline"));
+
+      el.btnSyncMerge.addEventListener("click", () => syncAndMergeAll(false));
+      el.btnBannerMerge.addEventListener("click", () => syncAndMergeAll(false));
+      el.btnStepPacket.addEventListener("click", stepOnePacketOutOfOrder);
+
+      el.toggleChaos.addEventListener("change", (e) => {
+        state.chaosMode = e.target.checked;
+        showToast(
+          state.chaosMode
+            ? "已开启随机乱序 & 重复投递测试模式"
+            : "已关闭乱序 & 重复投递测试模式",
+          "ok"
+        );
+      });
+
+      // Inspector tabs
+      function switchTab(tab) {
+        state.activeTab = tab;
+        const map = {
+          chain: [el.tabBtnChain, el.panelChain],
+          oplog: [el.tabBtnOplog, el.panelOplog],
+          tree: [el.tabBtnTree, el.panelTree]
+        };
+        for (const [k, [btn, panel]] of Object.entries(map)) {
+          const active = k === tab;
+          btn.setAttribute("aria-selected", String(active));
+          btn.parentElement.classList.toggle("active", active);
+          panel.hidden = !active;
+        }
+        renderAll();
+      }
+
+      el.tabBtnChain.addEventListener("click", () => switchTab("chain"));
+      el.tabBtnOplog.addEventListener("click", () => switchTab("oplog"));
+      el.tabBtnTree.addEventListener("click", () => switchTab("tree"));
+
+      el.inspectSiteA.addEventListener("click", () => {
+        state.inspectSite = "A";
+        el.inspectSiteA.setAttribute("aria-pressed", "true");
+        el.inspectSiteB.setAttribute("aria-pressed", "false");
+        renderAll();
+      });
+      el.inspectSiteB.addEventListener("click", () => {
+        state.inspectSite = "B";
+        el.inspectSiteA.setAttribute("aria-pressed", "false");
+        el.inspectSiteB.setAttribute("aria-pressed", "true");
+        renderAll();
+      });
+
+      document.querySelectorAll(".chip-btn[data-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.opFilter = btn.dataset.filter;
+          document.querySelectorAll(".chip-btn[data-filter]").forEach((b) => {
+            b.setAttribute("aria-pressed", String(b === btn));
+          });
+          renderOpLog();
+        });
+      });
+
+      el.vizModeTree.addEventListener("click", () => {
+        state.treeVizMode = "tree";
+        el.vizModeTree.setAttribute("aria-pressed", "true");
+        el.vizModeTimeline.setAttribute("aria-pressed", "false");
+        renderCausalViz();
+      });
+      el.vizModeTimeline.addEventListener("click", () => {
+        state.treeVizMode = "timeline";
+        el.vizModeTree.setAttribute("aria-pressed", "false");
+        el.vizModeTimeline.setAttribute("aria-pressed", "true");
+        renderCausalViz();
+      });
+
+      el.btnGc.addEventListener("click", runTombstoneGc);
+      el.btnClassicDemo.addEventListener("click", runClassicConflictDemo);
+      el.btnResetStarter.addEventListener("click", () => {
+        state.chaosMode = false;
+        el.toggleChaos.checked = false;
+        resetWithSeedOps(buildStarterOps(), "已重置为协作初稿文档。");
+      });
+      el.btnExportMd.addEventListener("click", exportMarkdown);
+      el.btnExportJson.addEventListener("click", exportJsonLog);
+
+      // Native <dialog closedby="any"> + fallback per Modern Web Guidance
+      el.btnOpenGuide.addEventListener("click", () => el.guideDialog.showModal());
+      el.btnCloseGuide.addEventListener("click", () => el.guideDialog.close());
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        el.guideDialog.addEventListener("click", (event) => {
+          if (event.target !== el.guideDialog) return;
+          const rect = el.guideDialog.getBoundingClientRect();
+          const inside =
+            rect.top <= event.clientY &&
+            event.clientY <= rect.top + rect.height &&
+            rect.left <= event.clientX &&
+            event.clientX <= rect.left + rect.width;
+          if (!inside) el.guideDialog.close();
+        });
+      }
+
+      // Theme toggle (following Modern Web Guidance: meta[name="color-scheme"] + system default revert)
+      function getSystemColorScheme() {
+        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+
+      function applyThemeClassFallback() {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        const val = meta.content;
+        const resolved = val === "light" || val === "dark" ? val : getSystemColorScheme();
+        document.documentElement.classList.toggle("theme-dark", val === "dark");
+        document.documentElement.classList.toggle("theme-light", val === "light");
+        el.btnThemeToggle.textContent = resolved === "dark" ? "☀" : "☾";
+        el.btnThemeToggle.title = `当前 ${resolved === "dark" ? "深色" : "浅色"}主题（点击切换）`;
+      }
+
+      el.btnThemeToggle.addEventListener("click", () => {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        const sys = getSystemColorScheme();
+        const current = meta.content === "light" || meta.content === "dark" ? meta.content : sys;
+        const target = current === "dark" ? "light" : "dark";
+        try {
+          if (target === sys) {
+            localStorage.removeItem("crdt-sync-lab-color-scheme");
+            meta.content = "light dark";
+          } else {
+            localStorage.setItem("crdt-sync-lab-color-scheme", target);
+            meta.content = target;
+          }
+        } catch (_) {
+          meta.content = target;
+        }
+        applyThemeClassFallback();
+      });
+
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyThemeClassFallback);
+      window.addEventListener("storage", (e) => {
+        if (e.key === "crdt-sync-lab-color-scheme") {
+          document.querySelector('meta[name="color-scheme"]').content = e.newValue ?? "light dark";
+          applyThemeClassFallback();
+        }
+      });
+
+      // Expose read-only diagnostic hook & deterministic test API
+      window.__crdtLab = {
+        replicaA,
+        replicaB,
+        state,
+        compareId,
+        fnv1aHash
+      };
+
+      // Boot
+      applyThemeClassFallback();
+      resetWithSeedOps(buildStarterOps());
+    })();
+  </script>
+</body>
+</html>

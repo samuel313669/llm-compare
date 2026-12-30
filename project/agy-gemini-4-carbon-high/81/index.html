@@ -1,0 +1,4198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CHIP-8 Forge — 虚拟机、实时汇编编译器与硬件级调试工作台</title>
+<style>
+  :root {
+    --bg-chassis: #090c10;
+    --bg-panel: #10151d;
+    --bg-panel-alt: #141b26;
+    --bg-inset: #070a0e;
+    --border-dim: #212c3d;
+    --border-bright: #31435c;
+    --text-main: #dbe6f5;
+    --text-muted: #7f93ad;
+    --text-dim: #4c5e78;
+
+    --accent-amber: #ffb000;
+    --accent-green: #33ff66;
+    --accent-ice: #38d9ff;
+    --accent-red: #ff4757;
+    --accent-purple: #c084fc;
+
+    --theme-fg: #33ff66;
+    --theme-fg-dim: rgba(51, 255, 102, 0.22);
+    --theme-fg-glow: rgba(51, 255, 102, 0.45);
+    --theme-crt-bg: #041107;
+
+    --font-mono: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+    --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+
+  body[data-crt="amber"] {
+    --theme-fg: #ffb000;
+    --theme-fg-dim: rgba(255, 176, 0, 0.22);
+    --theme-fg-glow: rgba(255, 176, 0, 0.45);
+    --theme-crt-bg: #120b02;
+  }
+
+  body[data-crt="green"] {
+    --theme-fg: #33ff66;
+    --theme-fg-dim: rgba(51, 255, 102, 0.22);
+    --theme-fg-glow: rgba(51, 255, 102, 0.45);
+    --theme-crt-bg: #031106;
+  }
+
+  body[data-crt="ice"] {
+    --theme-fg: #38d9ff;
+    --theme-fg-dim: rgba(56, 217, 255, 0.22);
+    --theme-fg-glow: rgba(56, 217, 255, 0.45);
+    --theme-crt-bg: #030d16;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-chassis);
+    color: var(--text-main);
+    font-family: var(--font-sans);
+    min-block-size: 100dvh;
+    color-scheme: dark;
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
+    color: inherit;
+  }
+
+  /* Top Hardware Control Deck */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: safe center;
+    gap: 0.65rem 1rem;
+    padding: 0.55rem 1rem;
+    background: linear-gradient(180deg, #161d29 0%, #0e131b 100%);
+    border-block-end: 1px solid var(--border-dim);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-inline-end: 0.4rem;
+  }
+
+  .brand-chip {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 30px;
+    block-size: 30px;
+    border-radius: 6px;
+    background: var(--bg-inset);
+    border: 1px solid var(--theme-fg);
+    color: var(--theme-fg);
+    font-family: var(--font-mono);
+    font-weight: 800;
+    font-size: 0.82rem;
+    box-shadow: 0 0 10px var(--theme-fg-dim);
+  }
+
+  .brand-title {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+  }
+
+  .brand-title strong {
+    font-family: var(--font-mono);
+    font-size: 0.96rem;
+    letter-spacing: 0.06em;
+    color: #f0f6ff;
+  }
+
+  .brand-title span {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: 999px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-bright);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  .status-dot {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+
+  .status-pill[data-state="running"] .status-dot {
+    background: var(--accent-green);
+    box-shadow: 0 0 8px var(--accent-green);
+  }
+
+  .status-pill[data-state="paused"] .status-dot {
+    background: var(--accent-amber);
+    box-shadow: 0 0 8px var(--accent-amber);
+  }
+
+  .status-pill[data-state="breakpoint"],
+  .status-pill[data-state="error"] .status-dot {
+    border-color: rgba(255, 71, 87, 0.55);
+  }
+
+  .status-pill[data-state="breakpoint"] .status-dot,
+  .status-pill[data-state="error"] .status-dot {
+    background: var(--accent-red);
+    box-shadow: 0 0 9px var(--accent-red);
+  }
+
+  .status-pill[data-state="waitkey"] .status-dot {
+    background: var(--accent-ice);
+    box-shadow: 0 0 9px var(--accent-ice);
+  }
+
+  .ctrl-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.36rem 0.72rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-bright);
+    background: #182231;
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, transform 0.06s ease;
+    user-select: none;
+    white-space: nowrap;
+  }
+
+  .btn:hover {
+    background: #212f44;
+    border-color: #4a658a;
+  }
+
+  .btn:active {
+    transform: translateY(1px);
+  }
+
+  .btn-primary {
+    background: rgba(51, 255, 102, 0.13);
+    border-color: var(--theme-fg);
+    color: var(--theme-fg);
+    box-shadow: 0 0 12px var(--theme-fg-dim);
+  }
+
+  .btn-primary:hover {
+    background: var(--theme-fg-dim);
+    border-color: var(--theme-fg);
+  }
+
+  .btn-warn {
+    border-color: rgba(255, 176, 0, 0.55);
+    color: #ffd166;
+  }
+
+  .btn-active {
+    background: var(--theme-fg-dim);
+    border-color: var(--theme-fg);
+    color: var(--theme-fg);
+  }
+
+  .speed-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.26rem 0.65rem;
+    border-radius: 6px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-dim);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
+  .speed-box input[type="range"] {
+    inline-size: 110px;
+    accent-color: var(--theme-fg);
+    cursor: pointer;
+  }
+
+  .speed-val {
+    display: inline-block;
+    min-inline-size: 58px;
+    text-align: end;
+    color: var(--theme-fg);
+    font-weight: 700;
+  }
+
+  .topbar-end {
+    margin-inline-start: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  /* Main 3-Column Workbench */
+  .workbench {
+    display: grid;
+    grid-template-columns: minmax(320px, 1.04fr) minmax(370px, 1.14fr) minmax(340px, 1.08fr);
+    gap: 0.75rem;
+    padding: 0.75rem;
+    block-size: calc(100dvh - 56px);
+    min-block-size: 640px;
+  }
+
+  @media (max-width: 1220px) {
+    .workbench {
+      grid-template-columns: 1fr 1fr;
+      block-size: auto;
+      min-block-size: auto;
+    }
+    .pane-editor {
+      grid-column: 1 / -1;
+      min-block-size: 500px;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .workbench {
+      grid-template-columns: 1fr;
+      padding: 0.5rem;
+    }
+    .topbar-end {
+      margin-inline-start: 0;
+    }
+  }
+
+  .pane {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+    min-block-size: 0;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-dim);
+    border-radius: 10px;
+    overflow: clip;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    contain: layout style;
+  }
+
+  .pane-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    padding: 0.55rem 0.75rem;
+    background: var(--bg-panel-alt);
+    border-block-end: 1px solid var(--border-dim);
+  }
+
+  .pane-title {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #eef5ff;
+  }
+
+  .pane-badge {
+    padding: 0.12rem 0.45rem;
+    border-radius: 4px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-dim);
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    color: var(--text-muted);
+  }
+
+  /* Left Pane: Live CHIP-8 Assembler & ROM Presets */
+  .rom-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.38rem;
+    padding: 0.5rem 0.75rem;
+    background: #0c1118;
+    border-block-end: 1px solid var(--border-dim);
+  }
+
+  .rom-tab {
+    flex: 1 1 auto;
+    padding: 0.34rem 0.5rem;
+    border-radius: 5px;
+    border: 1px solid var(--border-dim);
+    background: #131b26;
+    color: var(--text-muted);
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.14s ease;
+  }
+
+  .rom-tab:hover {
+    color: var(--text-main);
+    border-color: var(--border-bright);
+  }
+
+  .rom-tab.active {
+    background: var(--theme-fg-dim);
+    border-color: var(--theme-fg);
+    color: var(--theme-fg);
+  }
+
+  .asm-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.48rem 0.75rem;
+    border-block-end: 1px solid var(--border-dim);
+    background: #0f141d;
+  }
+
+  .editor-shell {
+    position: relative;
+    flex: 1 1 260px;
+    display: flex;
+    min-block-size: 240px;
+    background: var(--bg-inset);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 20px;
+    overflow: clip;
+  }
+
+  .line-gutter {
+    flex: 0 0 54px;
+    padding: 10px 6px 10px 4px;
+    background: #0b0f16;
+    border-inline-end: 1px solid #1a2332;
+    color: var(--text-dim);
+    text-align: end;
+    user-select: none;
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 20px;
+  }
+
+  .gutter-row {
+    height: 20px;
+    padding-inline-end: 4px;
+    white-space: nowrap;
+  }
+
+  .gutter-row.err {
+    color: #fff;
+    background: rgba(255, 71, 87, 0.75);
+    border-radius: 3px;
+    font-weight: 700;
+  }
+
+  .gutter-row.pc-line {
+    color: var(--theme-fg);
+    font-weight: 700;
+  }
+
+  .editor-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: clip;
+  }
+
+  .code-highlight,
+  .code-textarea {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 10px 12px;
+    border: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 20px;
+    letter-spacing: 0;
+    tab-size: 4;
+    white-space: pre;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .code-highlight {
+    pointer-events: none;
+    color: var(--text-main);
+    z-index: 1;
+    overflow: hidden;
+  }
+
+  .code-textarea {
+    z-index: 2;
+    background: transparent;
+    color: transparent;
+    caret-color: var(--theme-fg);
+    resize: none;
+    outline: none;
+  }
+
+  .code-textarea::selection {
+    background: rgba(56, 217, 255, 0.25);
+    color: transparent;
+  }
+
+  /* Syntax Token Colors */
+  .tok-cmt { color: #596e89; font-style: italic; }
+  .tok-lbl { color: #ffd166; font-weight: 700; }
+  .tok-dir { color: #c084fc; font-weight: 700; }
+  .tok-op  { color: #38d9ff; font-weight: 700; }
+  .tok-reg { color: #ff9f43; font-weight: 600; }
+  .tok-num { color: #55efc4; }
+  .tok-err-line {
+    display: inline-block;
+    min-inline-size: 100%;
+    background: rgba(255, 71, 87, 0.18);
+    box-shadow: inset 2px 0 0 var(--accent-red);
+  }
+
+  .compiler-log {
+    padding: 0.5rem 0.75rem;
+    background: #0b0f15;
+    border-block-start: 1px solid var(--border-dim);
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    max-block-size: 98px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .log-ok {
+    color: var(--accent-green);
+  }
+
+  .log-err {
+    color: #ff6b81;
+    cursor: pointer;
+    padding: 0.12rem 0;
+  }
+
+  .log-err:hover {
+    text-decoration: underline;
+  }
+
+  /* Center Pane: Retro CRT Monitor & 16-Key HEX Keypad */
+  .center-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.75rem;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .crt-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+  }
+
+  .pill-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.18rem;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-dim);
+    border-radius: 7px;
+  }
+
+  .pill-btn {
+    padding: 0.24rem 0.55rem;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .pill-btn.active {
+    background: #1c2738;
+    color: var(--theme-fg);
+    box-shadow: inset 0 0 0 1px var(--theme-fg);
+  }
+
+  .toggle-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    padding: 0.24rem 0.55rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-dim);
+    background: var(--bg-inset);
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .toggle-chip.on {
+    border-color: var(--theme-fg);
+    color: var(--theme-fg);
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  .crt-bezel {
+    position: relative;
+    padding: 0.85rem;
+    border-radius: 14px;
+    background: radial-gradient(circle at 50% 30%, #1c2430 0%, #0b0f15 100%);
+    border: 2px solid #263347;
+    box-shadow:
+      inset 0 2px 10px rgba(0, 0, 0, 0.85),
+      0 0 26px var(--theme-fg-dim);
+  }
+
+  .crt-screen-wrap {
+    position: relative;
+    aspect-ratio: 2 / 1;
+    inline-size: 100%;
+    border-radius: 9px;
+    overflow: clip;
+    background: var(--theme-crt-bg);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.9);
+  }
+
+  #crtCanvas {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    image-rendering: pixelated;
+  }
+
+  .crt-scanlines {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      repeating-linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0) 0px,
+        rgba(0, 0, 0, 0) 2px,
+        rgba(0, 0, 0, 0.30) 3px,
+        rgba(0, 0, 0, 0.30) 4px
+      ),
+      radial-gradient(circle at center, transparent 58%, rgba(0, 0, 0, 0.45) 100%);
+    opacity: 0.85;
+    transition: opacity 0.2s ease;
+  }
+
+  .crt-scanlines.off {
+    opacity: 0;
+  }
+
+  .crt-hud-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.4rem;
+    margin-block-start: 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
+    color: var(--text-muted);
+  }
+
+  .buzzer-led {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .buzzer-dot {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: #2b3648;
+  }
+
+  .buzzer-dot.ringing {
+    background: var(--accent-amber);
+    box-shadow: 0 0 10px var(--accent-amber);
+  }
+
+  .rom-guide {
+    padding: 0.48rem 0.65rem;
+    border-radius: 7px;
+    background: #0b1017;
+    border: 1px solid var(--border-dim);
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .rom-guide strong {
+    color: var(--theme-fg);
+    font-family: var(--font-mono);
+  }
+
+  /* 16-Key COSMAC VIP Keypad */
+  .keypad-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+    margin-block-start: auto;
+  }
+
+  .keypad-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .keypad-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.45rem;
+  }
+
+  .hex-key {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0.45rem 0.3rem;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #1d2736 0%, #121822 100%);
+    border: 1px solid #2b3a50;
+    box-shadow: 0 3px 0 #080b10;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    transition: transform 0.05s ease, border-color 0.1s ease, background 0.1s ease;
+  }
+
+  .hex-key:hover {
+    border-color: #4a6387;
+  }
+
+  .hex-key.pressed {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 #080b10, 0 0 12px var(--theme-fg-dim);
+    background: var(--theme-fg-dim);
+    border-color: var(--theme-fg);
+  }
+
+  .hex-key .k-hex {
+    font-family: var(--font-mono);
+    font-size: 0.98rem;
+    font-weight: 800;
+    color: #f1f6ff;
+    line-height: 1.1;
+  }
+
+  .hex-key.pressed .k-hex {
+    color: var(--theme-fg);
+  }
+
+  .hex-key .k-map {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    color: var(--text-muted);
+    margin-block-start: 2px;
+  }
+
+  /* Right Pane: Silicon Registers, Stack, Disassembler & 4KB Hex Dump */
+  .hw-top {
+    padding: 0.6rem 0.7rem;
+    border-block-end: 1px solid var(--border-dim);
+    background: #0d121a;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .sys-regs {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 0.36rem;
+  }
+
+  .v-regs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.32rem;
+  }
+
+  .reg-cell {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0.24rem 0.42rem;
+    border-radius: 5px;
+    background: var(--bg-inset);
+    border: 1px solid #1b2433;
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    transition: background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+  }
+
+  .reg-cell.sys {
+    flex-direction: column;
+    align-items: center;
+    padding: 0.26rem 0.3rem;
+  }
+
+  .reg-name {
+    color: var(--text-muted);
+    font-size: 0.67rem;
+    font-weight: 700;
+  }
+
+  .reg-val {
+    color: #eef5ff;
+    font-weight: 700;
+  }
+
+  .reg-dec {
+    color: var(--text-dim);
+    font-size: 0.63rem;
+  }
+
+  .reg-cell.flash {
+    background: var(--theme-fg-dim);
+    border-color: var(--theme-fg);
+    box-shadow: 0 0 10px var(--theme-fg-dim);
+  }
+
+  .reg-cell.flash .reg-val {
+    color: var(--theme-fg);
+  }
+
+  /* Call Stack Strip */
+  .stack-box {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.48rem;
+    border-radius: 5px;
+    background: var(--bg-inset);
+    border: 1px solid #1b2433;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    overflow-x: auto;
+  }
+
+  .stack-label {
+    color: var(--text-muted);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .stack-frames {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-wrap: nowrap;
+  }
+
+  .stack-frame {
+    padding: 0.1rem 0.38rem;
+    border-radius: 4px;
+    background: #162030;
+    border: 1px solid var(--border-bright);
+    color: var(--accent-ice);
+    white-space: nowrap;
+  }
+
+  .stack-empty {
+    color: var(--text-dim);
+  }
+
+  /* Disassembler & Hex Dump Tabs */
+  .inspector-tabs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.42rem 0.7rem;
+    background: var(--bg-panel-alt);
+    border-block-end: 1px solid var(--border-dim);
+  }
+
+  .inspector-body {
+    position: relative;
+    flex: 1 1 240px;
+    min-block-size: 220px;
+    background: var(--bg-inset);
+    overflow: clip;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .view-panel {
+    display: none;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-block-size: 0;
+  }
+
+  .view-panel.active {
+    display: flex;
+  }
+
+  .sub-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    padding: 0.35rem 0.65rem;
+    background: #0c1017;
+    border-block-end: 1px solid #182230;
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    color: var(--text-muted);
+  }
+
+  .mini-btn {
+    padding: 0.16rem 0.45rem;
+    border-radius: 4px;
+    border: 1px solid var(--border-dim);
+    background: #151e2b;
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    cursor: pointer;
+  }
+
+  .mini-btn:hover {
+    border-color: var(--theme-fg);
+    color: var(--theme-fg);
+  }
+
+  .disasm-list,
+  .hexdump-list {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 21px;
+    padding: 0.3rem 0;
+  }
+
+  .disasm-row {
+    display: grid;
+    grid-template-columns: 22px 54px 48px 1fr;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0 0.55rem;
+    cursor: pointer;
+    border-inline-start: 2px solid transparent;
+    user-select: none;
+  }
+
+  .disasm-row:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .bp-dot {
+    inline-size: 10px;
+    block-size: 10px;
+    border-radius: 50%;
+    border: 1px solid #2b394e;
+    margin-inline: auto;
+    transition: all 0.12s ease;
+  }
+
+  .disasm-row:hover .bp-dot {
+    border-color: var(--accent-red);
+  }
+
+  .disasm-row.has-bp {
+    background: rgba(255, 71, 87, 0.11);
+    border-inline-start-color: var(--accent-red);
+  }
+
+  .disasm-row.has-bp .bp-dot {
+    background: var(--accent-red);
+    border-color: #ff8793;
+    box-shadow: 0 0 8px var(--accent-red);
+  }
+
+  .disasm-row.is-pc {
+    background: var(--theme-fg-dim);
+    border-inline-start-color: var(--theme-fg);
+  }
+
+  .disasm-row.is-pc.has-bp {
+    background: linear-gradient(90deg, rgba(255, 71, 87, 0.28) 0%, var(--theme-fg-dim) 45%);
+  }
+
+  .d-addr { color: var(--text-muted); }
+  .d-bytes { color: #637a99; font-size: 11px; }
+  .d-inst { color: #eaf2ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .disasm-row.is-pc .d-addr,
+  .disasm-row.is-pc .d-inst {
+    color: var(--theme-fg);
+    font-weight: 700;
+  }
+  .d-lbl {
+    color: #ffd166;
+    font-size: 11px;
+    margin-inline-start: 0.4rem;
+  }
+
+  /* 4KB Memory Hex Dump */
+  .hex-row {
+    display: grid;
+    grid-template-columns: 50px 1fr 118px;
+    gap: 0.45rem;
+    padding: 0 0.55rem;
+    font-size: 11.2px;
+    line-height: 19px;
+    white-space: pre;
+  }
+
+  .hex-row:hover {
+    background: rgba(255, 255, 255, 0.035);
+  }
+
+  .hex-addr {
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .hex-bytes {
+    color: #9ab0cc;
+    letter-spacing: 0.01em;
+  }
+
+  .hex-ascii {
+    color: #536884;
+  }
+
+  .hb-zero { color: #334359; }
+  .hb-font { color: #c084fc; }
+  .hb-rom  { color: #9fd6ff; }
+  .hb-pc   { background: var(--theme-fg); color: #041006; font-weight: 800; border-radius: 2px; }
+  .hb-i    { background: var(--accent-amber); color: #160d00; font-weight: 800; border-radius: 2px; }
+
+  .sr-only {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+</style>
+</head>
+<body data-crt="green">
+
+  <!-- Top Hardware Debug Control Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-chip">C8</div>
+      <div class="brand-title">
+        <strong>CHIP-8 FORGE</strong>
+        <span>4KB VM · 实时汇编器 · 硬件级调试台</span>
+      </div>
+    </div>
+
+    <div id="vmStatusPill" class="status-pill" data-state="running">
+      <span class="status-dot"></span>
+      <span id="vmStatusText">RUNNING @ 0x200</span>
+    </div>
+
+    <div class="ctrl-group">
+      <button id="btnRunPause" class="btn btn-primary" type="button" title="运行 / 暂停虚拟机 (F8)">
+        ⏸ 暂停
+      </button>
+      <button id="btnStep" class="btn" type="button" title="单步执行一条 Opcode (F10)">
+        ⏭ 单步 (Step)
+      </button>
+      <button id="btnReset" class="btn btn-warn" type="button" title="软重置寄存器与帧缓冲并重载当前程序">
+        ↺ 重置
+      </button>
+    </div>
+
+    <label class="speed-box" title="独立调节虚拟 CPU 指令频率 (60Hz–1500Hz)，不改变 60Hz 定时器与蜂鸣节拍">
+      <span>CPU 速率</span>
+      <input id="cpuSpeedSlider" type="range" min="60" max="1500" step="30" value="540">
+      <span id="cpuSpeedVal" class="speed-val">540 Hz</span>
+    </label>
+
+    <div class="topbar-end">
+      <button id="btnMute" class="btn" type="button" title="切换 Web Audio 方波蜂鸣器静音状态">
+        🔊 蜂鸣: 开
+      </button>
+      <button id="btnExportCh8" class="btn" type="button" title="将当前内存中的编译字节码导出为二进制 .ch8 ROM 文件">
+        ⬇ 导出 .ch8
+      </button>
+      <label class="btn" for="inputImportCh8" title="导入本地二进制 .ch8 ROM 文件并载入 0x200 运行">
+        ⬆ 导入 .ch8
+      </label>
+      <input id="inputImportCh8" class="sr-only" type="file" accept=".ch8,.rom,.bin">
+    </div>
+  </header>
+
+  <!-- Main 3-Pane Workbench -->
+  <main class="workbench">
+
+    <!-- LEFT PANE: Live CHIP-8 Assembler & 3 Built-in Real ROMs -->
+    <section class="pane pane-editor" aria-label="CHIP-8 实时汇编编辑器">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span>01 // CHIP-8 实时汇编编译器</span>
+        </div>
+        <span id="romSizeBadge" class="pane-badge">0 Bytes · 0x200</span>
+      </div>
+
+      <div class="rom-bar" role="tablist" aria-label="内置真实汇编演示程序">
+        <button class="rom-tab active" type="button" data-rom="pong">① 双人/人机 Pong</button>
+        <button class="rom-tab" type="button" data-rom="brix">② 计分打砖块 Brix</button>
+        <button class="rom-tab" type="button" data-rom="starfire">③ 星空雪花靶心射击</button>
+      </div>
+
+      <div class="asm-toolbar">
+        <button id="btnAssembleRun" class="btn btn-primary" type="button">
+          ⚡ 汇编并烧录运行
+        </button>
+        <button id="btnAssemblePause" class="btn" type="button" title="编译写入 0x200 并暂停在首条指令以便单步调试">
+          🔧 汇编并停于 0x200
+        </button>
+        <span class="pane-badge" style="margin-inline-start:auto;">ORG 0x200</span>
+      </div>
+
+      <div class="editor-shell">
+        <div id="lineGutter" class="line-gutter" aria-hidden="true"></div>
+        <div class="editor-stage">
+          <pre id="codeHighlight" class="code-highlight" aria-hidden="true"></pre>
+          <textarea
+            id="codeEditor"
+            class="code-textarea"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            autocorrect="off"
+            aria-label="CHIP-8 汇编源码编辑器"
+          ></textarea>
+        </div>
+      </div>
+
+      <div id="compilerLog" class="compiler-log" role="status" aria-live="polite">
+        <div class="log-ok">✓ 编译器就绪：支持标签 (loop:)、0x/0b/十进制、DB 伪指令与全部 35 条标准 Opcode。</div>
+      </div>
+    </section>
+
+    <!-- CENTER PANE: Retro CRT Display & 16-Key COSMAC VIP Keypad -->
+    <section class="pane pane-crt" aria-label="复古 CRT 显示器与 16 键虚拟键盘">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span>02 // 64×32 单色荧光 CRT 终端</span>
+        </div>
+        <span id="fpsTelemetry" class="pane-badge">60 FPS · 540 IPS</span>
+      </div>
+
+      <div class="center-body">
+        <div class="crt-controls">
+          <div class="pill-switch" role="group" aria-label="CRT 荧光配色切换">
+            <button class="pill-btn" type="button" data-theme="amber">琥珀 P3</button>
+            <button class="pill-btn active" type="button" data-theme="green">磷光绿 P1</button>
+            <button class="pill-btn" type="button" data-theme="ice">冰蓝 P4</button>
+          </div>
+
+          <div class="ctrl-group">
+            <button id="btnToggleScanline" class="toggle-chip on" type="button">
+              ▤ 扫描线: 开
+            </button>
+            <button id="btnToggleAfterglow" class="toggle-chip on" type="button">
+              ✦ 余晖残影: 开
+            </button>
+          </div>
+        </div>
+
+        <div class="crt-bezel">
+          <div class="crt-screen-wrap">
+            <canvas id="crtCanvas" width="640" height="320"></canvas>
+            <div id="crtScanlines" class="crt-scanlines"></div>
+          </div>
+          <div class="crt-hud-bar">
+            <span>VRAM: 64×32 XOR MONO · FONT: 0x050–0x09F</span>
+            <span class="buzzer-led">
+              <span id="buzzerDot" class="buzzer-dot"></span>
+              <span id="buzzerText">ST 蜂鸣器待机</span>
+            </span>
+          </div>
+        </div>
+
+        <div id="romGuideBox" class="rom-guide">
+          <strong>当前运行：双人/人机 Pong 弹球</strong> — 默认开屏人机演示自动对打；按实体键 <strong>1 / Q</strong>（虚拟键 1 / 4）立即接管左拍，按实体键 <strong>4 / R</strong>（虚拟键 C / D）可随时切入双人对战！
+        </div>
+
+        <!-- 16-Key HEX Virtual Keypad -->
+        <div class="keypad-section">
+          <div class="keypad-header">
+            <span>COSMAC VIP 16-KEY HEX KEYPAD</span>
+            <span>实体键盘映射: 1234 / QWER / ASDF / ZXCV</span>
+          </div>
+          <div id="keypadGrid" class="keypad-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT PANE: Real-Time Registers, Call Stack, Disassembler & 4KB Hex Dump -->
+    <section class="pane pane-debug" aria-label="硬件级寄存器与内存监视器">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span>03 // 硬件寄存器与反汇编断点监视器</span>
+        </div>
+        <span id="cycleCounterBadge" class="pane-badge">CYCLES: 0</span>
+      </div>
+
+      <div class="hw-top">
+        <div id="sysRegsGrid" class="sys-regs"></div>
+        <div id="vRegsGrid" class="v-regs"></div>
+        <div class="stack-box">
+          <span class="stack-label">CALL STACK (16):</span>
+          <div id="stackFrames" class="stack-frames">
+            <span class="stack-empty">[空栈 SP=0]</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="inspector-tabs">
+        <div class="pill-switch" role="tablist">
+          <button class="pill-btn active" type="button" data-view="disasm">反汇编 &amp; 断点</button>
+          <button class="pill-btn" type="button" data-view="hexdump">4KB 内存 Hex Dump</button>
+        </div>
+        <span id="bpCountBadge" class="pane-badge">断点: 0</span>
+      </div>
+
+      <div class="inspector-body">
+        <!-- Disassembler Panel -->
+        <div id="panelDisasm" class="view-panel active">
+          <div class="sub-toolbar">
+            <span>点击任意指令行设置/取消 <strong style="color:#ff6b81;">● 红色断点</strong></span>
+            <div class="ctrl-group">
+              <button id="btnFollowPc" class="mini-btn" type="button">定位当前 PC</button>
+              <button id="btnClearBps" class="mini-btn" type="button">清空断点</button>
+            </div>
+          </div>
+          <div id="disasmList" class="disasm-list"></div>
+        </div>
+
+        <!-- 4KB Memory Hex Dump Panel -->
+        <div id="panelHexdump" class="view-panel">
+          <div class="sub-toolbar">
+            <span><b style="color:#33ff66;">■ PC</b> · <b style="color:#ffb000;">■ I</b> · <b style="color:#c084fc;">■ Font</b></span>
+            <div class="ctrl-group">
+              <button class="mini-btn" type="button" data-hexjump="0x050">0x050 字体</button>
+              <button class="mini-btn" type="button" data-hexjump="0x200">0x200 程序</button>
+              <button class="mini-btn" type="button" data-hexjump="pc">跳转 PC</button>
+              <button class="mini-btn" type="button" data-hexjump="i">跳转 I</button>
+            </div>
+          </div>
+          <div id="hexdumpList" class="hexdump-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+   * 1. STANDARD 4x5 HEXADECIMAL FONT SPRITES (0x050 - 0x09F, 80 BYTES)
+   * ========================================================================= */
+  const FONT_START = 0x050;
+  const PROG_START = 0x200;
+  const MEM_SIZE   = 4096;
+
+  const CHIP8_FONTSET = new Uint8Array([
+    0xF0, 0x90, 0x90, 0x90, 0xF0, // 0
+    0x20, 0x60, 0x20, 0x20, 0x70, // 1
+    0xF0, 0x10, 0xF0, 0x80, 0xF0, // 2
+    0xF0, 0x10, 0xF0, 0x10, 0xF0, // 3
+    0x90, 0x90, 0xF0, 0x10, 0x10, // 4
+    0xF0, 0x80, 0xF0, 0x10, 0xF0, // 5
+    0xF0, 0x80, 0xF0, 0x90, 0xF0, // 6
+    0xF0, 0x10, 0x20, 0x40, 0x40, // 7
+    0xF0, 0x90, 0xF0, 0x90, 0xF0, // 8
+    0xF0, 0x90, 0xF0, 0x10, 0xF0, // 9
+    0xF0, 0x90, 0xF0, 0x90, 0x90, // A
+    0xE0, 0x90, 0xE0, 0x90, 0xE0, // B
+    0xF0, 0x80, 0x80, 0x80, 0xF0, // C
+    0xE0, 0x90, 0x90, 0x90, 0xE0, // D
+    0xF0, 0x80, 0xF0, 0x80, 0xF0, // E
+    0xF0, 0x80, 0xF0, 0x80, 0x80  // F
+  ]);
+
+  /* =========================================================================
+   * 2. THREE AUTHENTIC BUILT-IN CHIP-8 ASSEMBLY PROGRAMS (ZERO FAKE ANIMATIONS)
+   * ========================================================================= */
+  const BUILTIN_ROMS = {
+    pong: {
+      title: '双人/人机 Pong 弹球',
+      guide: '<strong>当前运行：双人/人机 Pong 弹球</strong> — 默认开屏人机自动对打；按实体键 <strong>1 / Q</strong>（虚拟键 1 / 4）立即接管左球拍，按实体键 <strong>4 / R</strong>（虚拟键 C / D）随时切入双人对战！',
+      source: `; =========================================================
+; CHIP-8 FORGE BUILT-IN ROM #1: 双人/人机 PONG 弹球游戏
+; 运行在 100% 真实 CHIP-8 虚拟 CPU 上 (DXYN 异或绘制 + FX33 BCD 计分)
+; 左拍控制: 键 1 (上) / 键 4 [实体键 Q] (下) —— 未按键时自动 AI 演示
+; 右拍控制: 键 C [实体键 4] (上) / 键 D [实体键 R] (下) —— 默认智能 AI
+; =========================================================
+
+init:
+    CLS
+    ; 绘制中央虚线球网 (X = 31)
+    LD V0, 31
+    LD I, spr_net
+    LD V1, 0
+    DRW V0, V1, 8
+    LD V1, 8
+    DRW V0, V1, 8
+    LD V1, 16
+    DRW V0, V1, 8
+    LD V1, 24
+    DRW V0, V1, 8
+
+    ; 初始化比分与控制模式标志
+    LD VA, 0            ; 左方得分
+    LD VB, 0            ; 右方得分
+    LD VC, 0            ; 左拍玩家接管标志 (0=AI演示, 1=玩家1)
+    LD VD, 0            ; 右拍玩家接管标志 (0=AI对手, 1=玩家2)
+    LD VE, 0            ; 帧节拍计数器
+
+    ; 初始化球拍位置并首次绘制
+    LD V4, 13           ; 左拍 Y (X = 2)
+    LD V5, 13           ; 右拍 Y (X = 60)
+    LD I, spr_paddle
+    LD V0, 2
+    DRW V0, V4, 6
+    LD V0, 60
+    DRW V0, V5, 6
+
+    ; 绘制顶部双位数 BCD 比分
+    CALL draw_scores
+
+    ; 初始化弹球位置与速度
+    LD V6, 31           ; Ball X
+    LD V7, 15           ; Ball Y
+    LD V8, 1            ; Ball VX (+1 向右, 0xFF 向左)
+    LD V9, 1            ; Ball VY (+1 向下, 0xFF 向上)
+    LD I, spr_ball
+    DRW V6, V7, 1
+
+main_loop:
+    ; 使用 60Hz 硬件延迟定时器锁定 30FPS 物理步进 (不受 CPU 变速滑块影响)
+    LD V0, 2
+    LD DT, V0
+wait_frame:
+    LD V0, DT
+    SE V0, 0
+    JP wait_frame
+
+    ADD VE, 1
+
+    ; ---------------- 左球拍更新 (玩家1 或 AI) ----------------
+    LD V2, V4
+    LD V0, 1            ; 检测按键 1 (上)
+    SKNP V0
+    JP p1_up
+    LD V0, 4            ; 检测按键 4 [Q] (下)
+    SKNP V0
+    JP p1_down
+
+    ; 若玩家尚未按键接管 (VC == 0)，当球向左飞时由 AI 追踪
+    SE VC, 0
+    JP apply_left_pad
+    SNE V8, 1
+    JP apply_left_pad
+    LD V0, VE
+    LD V1, 3
+    AND V0, V1
+    SNE V0, 0
+    JP apply_left_pad
+    LD V0, V4
+    ADD V0, 2
+    LD V1, V7
+    SUB V1, V0          ; VF = 1 若 BallY >= PadY+2
+    SNE VF, 0
+    ADD V2, 0xFF
+    SNE VF, 1
+    ADD V2, 1
+    JP clamp_left_pad
+
+p1_up:
+    LD VC, 1
+    ADD V2, 0xFE        ; 上移 2px
+    JP clamp_left_pad
+p1_down:
+    LD VC, 1
+    ADD V2, 2           ; 下移 2px
+
+clamp_left_pad:
+    ; 限制 Y 范围在 1..25 (防止越过屏幕上下边界)
+    LD V0, V2
+    LD V1, 200
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 1
+    SNE V2, 0
+    LD V2, 1
+    LD V0, V2
+    LD V1, 26
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 25
+
+apply_left_pad:
+    SNE V2, V4
+    JP update_right_pad
+    LD I, spr_paddle
+    LD V0, 2
+    DRW V0, V4, 6       ; XOR 擦除旧左拍
+    LD V4, V2
+    DRW V0, V4, 6       ; XOR 绘制新左拍
+
+    ; ---------------- 右球拍更新 (玩家2 或 AI) ----------------
+update_right_pad:
+    LD V2, V5
+    LD V0, 0x0C         ; 检测按键 C [实体键 4] (上)
+    SKNP V0
+    JP p2_up
+    LD V0, 0x0D         ; 检测按键 D [实体键 R] (下)
+    SKNP V0
+    JP p2_down
+
+    SE VD, 0
+    JP apply_right_pad
+    SE V8, 1
+    JP apply_right_pad
+    LD V0, VE
+    LD V1, 3
+    AND V0, V1
+    SNE V0, 0
+    JP apply_right_pad
+    LD V0, V5
+    ADD V0, 3
+    LD V1, V7
+    SUB V1, V0
+    SNE VF, 0
+    ADD V2, 0xFF
+    SNE VF, 1
+    ADD V2, 1
+    JP clamp_right_pad
+
+p2_up:
+    LD VD, 1
+    ADD V2, 0xFE
+    JP clamp_right_pad
+p2_down:
+    LD VD, 1
+    ADD V2, 2
+
+clamp_right_pad:
+    LD V0, V2
+    LD V1, 200
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 1
+    SNE V2, 0
+    LD V2, 1
+    LD V0, V2
+    LD V1, 26
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 25
+
+apply_right_pad:
+    SNE V2, V5
+    JP move_ball
+    LD I, spr_paddle
+    LD V0, 60
+    DRW V0, V5, 6       ; XOR 擦除旧右拍
+    LD V5, V2
+    DRW V0, V5, 6       ; XOR 绘制新右拍
+
+    ; ---------------- 弹球移动与碰撞物理 ----------------
+move_ball:
+    LD I, spr_ball
+    DRW V6, V7, 1       ; XOR 擦除旧球 (完美保留球网与文字像素)
+
+    ADD V6, V8
+    ADD V7, V9
+
+    ; 上边界反弹 (V7 下溢为 0xFF)
+    SNE V7, 0xFF
+    JP bounce_top
+    ; 下边界反弹 (V7 到达 32)
+    SNE V7, 32
+    JP bounce_bottom
+    JP check_paddles
+
+bounce_top:
+    LD V7, 1
+    LD V9, 1
+    LD V0, 1
+    LD ST, V0
+    JP check_paddles
+
+bounce_bottom:
+    LD V7, 30
+    LD V9, 0xFF
+    LD V0, 1
+    LD ST, V0
+
+check_paddles:
+    ; 检测左球拍击球面 (X == 3)
+    SNE V6, 3
+    JP test_left_hit
+    ; 检测右球拍击球面 (X == 60)
+    SNE V6, 60
+    JP test_right_hit
+    JP check_goal
+
+test_left_hit:
+    LD V0, V7
+    ADD V0, 1
+    SUB V0, V4          ; V0 = (BallY + 1) - LeftPadY
+    SE VF, 1
+    JP check_goal
+    LD V1, 7
+    SUB V1, V0          ; 命中区间 0..7
+    SE VF, 1
+    JP check_goal
+    LD V6, 4
+    LD V8, 1
+    CALL apply_spin
+    JP draw_ball_end
+
+test_right_hit:
+    LD V0, V7
+    ADD V0, 1
+    SUB V0, V5          ; V0 = (BallY + 1) - RightPadY
+    SE VF, 1
+    JP check_goal
+    LD V1, 7
+    SUB V1, V0
+    SE VF, 1
+    JP check_goal
+    LD V6, 59
+    LD V8, 0xFF
+    CALL apply_spin
+    JP draw_ball_end
+
+check_goal:
+    SNE V6, 0
+    JP score_right
+    SNE V6, 63
+    JP score_left
+    JP draw_ball_end
+
+score_right:
+    CALL draw_scores    ; 先异或擦除旧比分
+    ADD VB, 1
+    SNE VB, 100
+    LD VB, 0
+    CALL draw_scores    ; 异或写入新比分
+    LD V0, 7
+    LD ST, V0
+    LD V6, 30
+    RND V7, 15
+    ADD V7, 8
+    LD V8, 1
+    JP draw_ball_end
+
+score_left:
+    CALL draw_scores
+    ADD VA, 1
+    SNE VA, 100
+    LD VA, 0
+    CALL draw_scores
+    LD V0, 7
+    LD ST, V0
+    LD V6, 33
+    RND V7, 15
+    ADD V7, 8
+    LD V8, 0xFF
+
+draw_ball_end:
+    LD I, spr_ball
+    DRW V6, V7, 1
+    JP main_loop
+
+; 根据击球点偏移 V0 (0..7) 赋予上旋/平击/下旋并发声
+apply_spin:
+    LD V2, 2
+    LD ST, V2
+    LD V1, 2
+    SUB V1, V0
+    SNE VF, 1
+    JP spin_up
+    LD V1, V0
+    LD V2, 5
+    SUB V1, V2
+    SNE VF, 1
+    JP spin_down
+    RET
+spin_up:
+    LD V9, 0xFF
+    RET
+spin_down:
+    LD V9, 1
+    RET
+
+; 使用 FX33 (BCD) + FX65 ([I] 读取) + FX29 (字库寻址) 渲染左右比分
+draw_scores:
+    LD I, bcd_mem
+    LD B, VA
+    LD V2, [I]
+    LD F, V1
+    LD V0, 18
+    LD V3, 1
+    DRW V0, V3, 5
+    LD F, V2
+    LD V0, 23
+    DRW V0, V3, 5
+
+    LD I, bcd_mem
+    LD B, VB
+    LD V2, [I]
+    LD F, V1
+    LD V0, 37
+    LD V3, 1
+    DRW V0, V3, 5
+    LD F, V2
+    LD V0, 42
+    DRW V0, V3, 5
+    RET
+
+; ---------------- 精灵与内存数据区 ----------------
+spr_paddle:
+    DB 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0
+spr_ball:
+    DB 0x80
+spr_net:
+    DB 0x80, 0x00, 0x80, 0x00, 0x80, 0x00, 0x80, 0x00
+bcd_mem:
+    DB 0x00, 0x00, 0x00
+`
+    },
+
+    brix: {
+      title: '弹跳碰撞方块与计分打砖块 (Brix)',
+      guide: '<strong>当前运行：弹跳碰撞方块与计分打砖块</strong> — 默认自动接球演示；按实体键 <strong>Q / E</strong> 或 <strong>A / D</strong>（虚拟键 4/6 或 7/9）移动底部挡板击碎全部 24 块砖块！',
+      source: `; =========================================================
+; CHIP-8 FORGE BUILT-IN ROM #2: 弹跳碰撞方块与计分打砖块 (BRIX)
+; 利用 DXYN 硬件级 VF 像素碰撞标志与位掩码 (& 0xF8, & 0xFC) 精准定位砖块
+; 挡板控制: 键 4/7 [实体键 Q/A] (左移) | 键 6/9 [实体键 E/D] (右移)
+; =========================================================
+
+start:
+    CLS
+    ; 绘制顶部护栏线 (Y = 6) 隔离上方计分栏
+    LD V1, 6
+    LD V0, 0
+    LD I, spr_bar8
+draw_ceiling:
+    DRW V0, V1, 1
+    ADD V0, 8
+    SE V0, 64
+    JP draw_ceiling
+
+    LD VA, 0            ; 玩家总分 (0..99)
+    LD V5, 0            ; 手动接管标志 (0=自动追踪演示, 1=玩家操控)
+    CALL draw_hud
+    CALL spawn_bricks
+
+    ; 初始化底部挡板 (Y = 30, 宽 8px)
+    LD V4, 28
+    LD V0, 30
+    LD I, spr_paddle8
+    DRW V4, V0, 1
+
+    ; 初始化弹球
+    LD V6, 31
+    LD V7, 26
+    LD V8, 1
+    LD V9, 0xFF
+    LD I, spr_dot
+    DRW V6, V7, 1
+
+game_loop:
+    LD V0, 2
+    LD DT, V0
+wait_tick:
+    LD V0, DT
+    SE V0, 0
+    JP wait_tick
+
+    ; ---------------- 挡板输入与演示追踪 ----------------
+    LD V2, V4
+    LD V0, 4            ; 键 4 (Q) 左
+    SKNP V0
+    JP move_left
+    LD V0, 7            ; 键 7 (A) 左
+    SKNP V0
+    JP move_left
+    LD V0, 6            ; 键 6 (E) 右
+    SKNP V0
+    JP move_right
+    LD V0, 9            ; 键 9 (D) 右
+    SKNP V0
+    JP move_right
+
+    ; 未按键前由演示 AI 带微随机击球点自动接球 (避免固定 45° 周期轨迹)
+    SE V5, 0
+    JP commit_paddle
+    RND V0, 3
+    ADD V0, 2
+    ADD V0, V4
+    LD V1, V6
+    SUB V1, V0
+    SNE VF, 0
+    ADD V2, 0xFE
+    SNE VF, 1
+    ADD V2, 2
+    JP clamp_paddle
+
+move_left:
+    LD V5, 1
+    ADD V2, 0xFD        ; 左移 3px
+    JP clamp_paddle
+move_right:
+    LD V5, 1
+    ADD V2, 3           ; 右移 3px
+
+clamp_paddle:
+    LD V0, V2
+    LD V1, 200
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 0
+    LD V0, V2
+    LD V1, 56
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 56
+
+commit_paddle:
+    SNE V2, V4
+    JP update_ball
+    LD I, spr_paddle8
+    LD V0, 30
+    DRW V4, V0, 1
+    LD V4, V2
+    DRW V4, V0, 1
+
+    ; ---------------- 弹球运动与砖块碰撞 ----------------
+update_ball:
+    LD I, spr_dot
+    DRW V6, V7, 1       ; 擦除当前弹球像素
+
+    ADD V6, V8
+    ADD V7, V9
+
+    ; 左右墙壁反弹
+    SNE V6, 0xFF
+    JP hit_left_wall
+    SNE V6, 64
+    JP hit_right_wall
+    JP check_ceiling
+
+hit_left_wall:
+    LD V6, 1
+    LD V8, 1
+    LD V0, 1
+    LD ST, V0
+    JP check_ceiling
+
+hit_right_wall:
+    LD V6, 62
+    LD V8, 0xFF
+    LD V0, 1
+    LD ST, V0
+
+check_ceiling:
+    ; 顶栏护线在 Y=6，球上限 Y=7
+    LD V0, V7
+    LD V1, 7
+    SUB V0, V1
+    SNE VF, 0
+    JP bounce_ceiling
+    JP check_bottom
+
+bounce_ceiling:
+    LD V7, 7
+    LD V9, 1
+    LD V0, 1
+    LD ST, V0
+
+check_bottom:
+    SNE V7, 29
+    JP test_paddle_bounce
+    SNE V7, 31
+    JP ball_lost
+    JP draw_and_collide
+
+test_paddle_bounce:
+    SE V9, 1
+    JP draw_and_collide
+    LD V0, V6
+    ADD V0, 1
+    SUB V0, V4          ; V0 = (BallX + 1) - PaddleX
+    SE VF, 1
+    JP draw_and_collide
+    LD V1, 9
+    SUB V1, V0
+    SE VF, 1
+    JP draw_and_collide
+    ; 命中挡板：向上反弹，并根据左右落点改变水平方向
+    LD V9, 0xFF
+    LD V2, 2
+    LD ST, V2
+    LD V1, 4
+    SUB V1, V0
+    SNE VF, 1
+    LD V8, 0xFF
+    SNE VF, 0
+    LD V8, 1
+    JP draw_and_collide
+
+ball_lost:
+    LD V0, 8
+    LD ST, V0
+    LD V6, V4
+    ADD V6, 4
+    LD V7, 27
+    LD V9, 0xFF
+
+draw_and_collide:
+    LD I, spr_dot
+    DRW V6, V7, 1
+    ; 若 VF == 1，检查是否处于砖块区 (Y 在 8..18)
+    SE VF, 1
+    JP game_loop
+
+    LD V0, V7
+    LD V1, 8
+    SUB V0, V1
+    SE VF, 1
+    JP game_loop
+    LD V1, 10
+    SUB V1, V0
+    SE VF, 1
+    JP game_loop
+
+    ; 命中砖块！先还原被异或掉的 1px，再用掩码整块擦除 7x2 砖块
+    LD I, spr_dot
+    DRW V6, V7, 1
+
+    LD V0, 0xF8
+    AND V0, V6          ; brickX = BallX & 0xF8 (对齐 8px 网格)
+    LD V1, 0xFC
+    AND V1, V7          ; brickY = BallY & 0xFC (对齐 8/12/16 行)
+    LD I, spr_brick
+    DRW V0, V1, 2       ; 整块异或消除！
+
+    ; 翻转垂直速度 V9 (1 <-> 0xFF)
+    LD V0, 0
+    SUB V0, V9
+    LD V9, V0
+    LD V0, 3
+    LD ST, V0
+
+    ; 更新计分 HUD
+    CALL draw_hud
+    ADD VA, 1
+    SNE VA, 100
+    LD VA, 0
+    CALL draw_hud
+
+    ; 重新画上弹球像素并检查是否清空全部 24 块砖块
+    LD I, spr_dot
+    DRW V6, V7, 1
+
+    ADD VB, 0xFF
+     SE VB, 0
+    JP game_loop
+
+    ; 全部砖块清空：重新生成下一波砖墙！
+    LD I, spr_dot
+    DRW V6, V7, 1
+    CALL spawn_bricks
+    LD V7, 25
+    LD V9, 0xFF
+    LD I, spr_dot
+    DRW V6, V7, 1
+    JP game_loop
+
+; 生成 3 行 x 8 列 = 24 块砖块 (Y = 8, 12, 16)
+spawn_bricks:
+    LD VB, 24
+    LD I, spr_brick
+    LD V1, 8
+row_loop:
+    LD V0, 0
+col_loop:
+    DRW V0, V1, 2
+    ADD V0, 8
+    SE V0, 64
+    JP col_loop
+    ADD V1, 4
+    SE V1, 20
+    JP row_loop
+    RET
+
+; 顶部 BCD 双位数计分显示 (X = 2, 7; Y = 0)
+draw_hud:
+    LD I, bcd_buf
+    LD B, VA
+    LD V2, [I]
+    LD F, V1
+    LD V0, 2
+    LD V3, 0
+    DRW V0, V3, 5
+    LD F, V2
+    LD V0, 7
+    DRW V0, V3, 5
+    RET
+
+spr_brick:
+    DB 0xFE, 0xFE
+spr_paddle8:
+    DB 0xFF
+spr_bar8:
+    DB 0xFF
+spr_dot:
+    DB 0x80
+bcd_buf:
+    DB 0x00, 0x00, 0x00
+`
+    },
+
+    starfire: {
+      title: '星空雪花与太空靶心射击演示',
+      guide: '<strong>当前运行：星空雪花与太空靶心射击</strong> — 动态飘雪星空 + 移动太空靶心；按 <strong>Q / E</strong> 或 <strong>A / D</strong> 移动战机，按 <strong>W / S</strong>（虚拟键 5 / 8）发射脉冲激光击落靶心！',
+      source: `; =========================================================
+; CHIP-8 FORGE BUILT-IN ROM #3: 星空雪花与太空靶心射击演示
+; 综合演示 RND 随机飘雪星空、移动靶心、激光脉冲发射与爆炸特效
+; 移动: 键 4/7 [Q/A] (左) | 键 6/9 [E/D] (右) | 射击: 键 5/8 [W/S]
+; =========================================================
+
+boot:
+    CLS
+    LD VA, 0            ; 击落靶心计数
+    LD VC, 0            ; 手动标志 (0=自动巡航射击演示, 1=手动操控)
+    LD VD, 0            ; 巡航节拍
+
+    ; 初始化战机 (Y = 27)
+    LD V4, 29
+    LD V0, 27
+    LD I, spr_ship
+    DRW V4, V0, 4
+
+    ; 初始化太空靶心 (X=12, Y=8, VX=+1)
+    LD V5, 12           ; Target X
+    LD V6, 8            ; Target Y
+    LD V7, 1            ; Target VX
+    LD I, spr_target
+    DRW V5, V6, 5
+
+    ; 激光状态: V8=LaserX, V9=LaserY, VB=LaserActive (0/1)
+    LD VB, 0
+
+    ; 绘制飘雪星空初态 (4 颗动态雪花星辰存于 RAM)
+    CALL init_stars
+    CALL draw_score
+
+frame_loop:
+    LD V0, 2
+    LD DT, V0
+sync_dt:
+    LD V0, DT
+    SE V0, 0
+    JP sync_dt
+
+    ADD VD, 1
+
+    ; 1. 更新飘落星空雪花 (每 2 帧飘落一次)
+    LD V0, VD
+    LD V1, 1
+    AND V0, V1
+    SNE V0, 0
+    CALL step_stars
+
+    ; 2. 移动太空靶心
+    LD I, spr_target
+    DRW V5, V6, 5
+    ADD V5, V7
+    SNE V5, 2
+    LD V7, 1
+    SNE V5, 46
+    LD V7, 0xFF
+    DRW V5, V6, 5
+
+    ; 3. 战机操控与自动巡航
+    LD V2, V4
+    LD V0, 4            ; Q 左
+    SKNP V0
+    JP ship_left
+    LD V0, 7            ; A 左
+    SKNP V0
+    JP ship_left
+    LD V0, 6            ; E 右
+    SKNP V0
+    JP ship_right
+    LD V0, 9            ; D 右
+    SKNP V0
+    JP ship_right
+
+    ; 自动巡航模式下战机追踪靶心并自动开火
+    SE VC, 0
+    JP check_fire_key
+    LD V0, V5
+    SUB V0, V4
+    SNE VF, 0
+    ADD V2, 0xFF
+    SNE VF, 1
+    ADD V2, 1
+    JP apply_ship
+
+ship_left:
+    LD VC, 1
+    ADD V2, 0xFE
+    JP apply_ship
+ship_right:
+    LD VC, 1
+    ADD V2, 2
+
+apply_ship:
+    LD V0, V2
+    LD V1, 200
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 1
+    LD V0, V2
+    LD V1, 58
+    SUB V0, V1
+    SNE VF, 1
+    LD V2, 58
+
+    SNE V2, V4
+    JP check_fire_key
+    LD I, spr_ship
+    LD V0, 27
+    DRW V4, V0, 4
+    LD V4, V2
+    DRW V4, V0, 4
+
+check_fire_key:
+    LD V0, 5            ; W 键开火
+    SKNP V0
+    JP trigger_manual_fire
+    LD V0, 8            ; S 键开火
+    SKNP V0
+    JP trigger_manual_fire
+
+    ; 自动演示模式下定期发射脉冲激光
+    SE VC, 0
+    JP update_laser
+    SE VB, 0
+    JP update_laser
+    LD V0, VD
+    LD V1, 7
+    AND V0, V1
+    SNE V0, 0
+    JP spawn_laser
+    JP update_laser
+
+trigger_manual_fire:
+    LD VC, 1
+    SE VB, 0
+    JP update_laser
+
+spawn_laser:
+    LD VB, 1
+    LD V8, V4
+    ADD V8, 2           ; 从机头中心发射
+    LD V9, 23
+    LD I, spr_laser
+    DRW V8, V9, 3
+    LD V0, 2
+    LD ST, V0
+    JP frame_loop
+
+update_laser:
+    SNE VB, 0
+    JP frame_loop
+
+    ; 擦除旧激光束并向上推进 3px
+    LD I, spr_laser
+    DRW V8, V9, 3
+    ADD V9, 0xFD
+
+    ; 检查激光是否飞出顶边
+    LD V0, V9
+    LD V1, 200
+    SUB V0, V1
+    SNE VF, 1
+    JP cancel_laser
+    LD V0, V9
+    LD V1, 2
+    SUB V0, V1
+    SNE VF, 0
+    JP cancel_laser
+
+    ; 检查激光是否命中靶心包围盒 (TargetX-1 <= LaserX <= TargetX+5 且距离高度匹配)
+    LD V0, V8
+    ADD V0, 1
+    SUB V0, V5
+    SE VF, 1
+    JP redraw_laser
+    LD V1, 6
+    SUB V1, V0
+    SE VF, 1
+    JP redraw_laser
+
+    LD V0, V9
+    ADD V0, 2
+    SUB V0, V6
+    SE VF, 1
+    JP redraw_laser
+    LD V1, 7
+    SUB V1, V0
+    SE VF, 1
+    JP redraw_laser
+
+    ; 命中靶心！触发爆炸星芒动画、蜂鸣音效与计分
+    LD VB, 0
+    LD I, spr_target
+    DRW V5, V6, 5       ; 擦除被击中的靶心
+
+    LD I, spr_boom
+    DRW V5, V6, 5       ; 绘制星芒爆炸
+    LD V0, 6
+    LD ST, V0
+    LD V0, 4
+    LD DT, V0
+wait_boom:
+    LD V0, DT
+    SE V0, 0
+    JP wait_boom
+    DRW V5, V6, 5       ; 擦除爆炸残影
+
+    CALL draw_score
+    ADD VA, 1
+    SNE VA, 100
+    LD VA, 0
+    CALL draw_score
+
+    ; 随机高度重生新靶心
+    RND V6, 7
+    ADD V6, 6
+    RND V0, 31
+    ADD V0, 8
+    LD V5, V0
+    LD I, spr_target
+    DRW V5, V6, 5
+    JP frame_loop
+
+cancel_laser:
+    LD VB, 0
+    JP frame_loop
+
+redraw_laser:
+    LD I, spr_laser
+    DRW V8, V9, 3
+    JP frame_loop
+
+; 初始化并绘制 4 颗星空雪花粒子
+init_stars:
+    LD I, star_ram
+    LD V3, [I]
+    LD VE, V0
+    LD I, spr_flake
+    LD V0, 6
+    DRW V0, VE, 1
+    LD V0, 19
+    DRW V0, V1, 1
+    LD V0, 35
+    DRW V0, V2, 1
+    LD V0, 48
+    DRW V0, V3, 1
+    RET
+
+; 使用 FX65 / FX55 批量读写 RAM 中的雪花 Y 坐标实现持续飘雪
+step_stars:
+    LD I, star_ram
+    LD V3, [I]
+    LD VE, V0
+    LD I, spr_flake
+    LD V0, 6
+    DRW V0, VE, 1
+    ADD VE, 1
+    LD V0, 31
+    AND VE, V0
+    LD V0, 6
+    DRW V0, VE, 1
+
+    LD V0, 19
+    DRW V0, V1, 1
+    ADD V1, 1
+    LD V0, 31
+    AND V1, V0
+    LD V0, 19
+    DRW V0, V1, 1
+
+    LD V0, 35
+    DRW V0, V2, 1
+    ADD V2, 1
+    LD V0, 31
+    AND V2, V0
+    LD V0, 35
+    DRW V0, V2, 1
+
+    LD V0, 48
+    DRW V0, V3, 1
+    ADD V3, 1
+    LD V0, 31
+    AND V3, V0
+    LD V0, 48
+    DRW V0, V3, 1
+
+    LD V0, VE
+    LD I, star_ram
+    LD [I], V3
+    RET
+
+; 右上角双位数得分 (X=54, 59; Y=1)
+draw_score:
+    LD I, bcd_area
+    LD B, VA
+    LD V2, [I]
+    LD F, V1
+    LD V0, 54
+    LD V3, 1
+    DRW V0, V3, 5
+    LD F, V2
+    LD V0, 59
+    DRW V0, V3, 5
+    RET
+
+spr_ship:
+    DB 0b00100000
+    DB 0b01110000
+    DB 0b11011000
+    DB 0b10001000
+spr_target:
+    DB 0b01110000
+    DB 0b10001000
+    DB 0b10101000
+    DB 0b10001000
+    DB 0b01110000
+spr_boom:
+    DB 0b10101000
+    DB 0b01110000
+    DB 0b11011000
+    DB 0b01110000
+    DB 0b10101000
+spr_laser:
+    DB 0x80, 0x80, 0x80
+spr_flake:
+    DB 0x80
+star_ram:
+    DB 4, 13, 21, 9
+bcd_area:
+    DB 0, 0, 0
+`
+    }
+  };
+
+  /* =========================================================================
+   * 3. WEB AUDIO API SQUARE-WAVE BUZZER (60Hz ST TIMER DRIVEN)
+   * ========================================================================= */
+  class SquareBuzzer {
+    constructor() {
+      this.ctx = null;
+      this.osc = null;
+      this.gain = null;
+      this.muted = false;
+      this.sounding = false;
+    }
+
+    ensureContext() {
+      if (this.muted) return;
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        try {
+          this.ctx = new AudioCtx();
+          this.osc = this.ctx.createOscillator();
+          this.osc.type = 'square';
+          this.osc.frequency.setValueAtTime(480, this.ctx.currentTime);
+
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(2200, this.ctx.currentTime);
+
+          this.gain = this.ctx.createGain();
+          this.gain.gain.setValueAtTime(0, this.ctx.currentTime);
+
+          this.osc.connect(filter);
+          filter.connect(this.gain);
+          this.gain.connect(this.ctx.destination);
+          this.osc.start();
+        } catch (_e) {
+          this.ctx = null;
+        }
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+
+    setBeep(active) {
+      const wantSound = Boolean(active && !this.muted);
+      if (wantSound === this.sounding) return;
+      this.sounding = wantSound;
+      if (!this.ctx || !this.gain || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      this.gain.gain.cancelScheduledValues(now);
+      this.gain.gain.setTargetAtTime(wantSound ? 0.065 : 0.0, now, 0.006);
+    }
+
+    toggleMute() {
+      this.muted = !this.muted;
+      if (this.muted) {
+        this.setBeep(false);
+      } else {
+        this.ensureContext();
+      }
+      return this.muted;
+    }
+  }
+
+  /* =========================================================================
+   * 4. 100% STANDARD 35-OPCODE CHIP-8 VIRTUAL MACHINE KERNEL
+   * ========================================================================= */
+  class Chip8VM {
+    constructor() {
+      this.memory   = new Uint8Array(MEM_SIZE);
+      this.V        = new Uint8Array(16);
+      this.I        = 0;
+      this.PC       = PROG_START;
+      this.stack    = new Uint16Array(16);
+      this.SP       = 0;
+      this.DT       = 0;
+      this.ST       = 0;
+      this.vram     = new Uint8Array(64 * 32);
+      this.phosphor = new Float32Array(64 * 32);
+      this.keys     = new Uint8Array(16);
+
+      this.running      = false;
+      this.state        = 'paused'; // 'running' | 'paused' | 'breakpoint' | 'waitkey' | 'error'
+      this.errorMessage = '';
+      this.waitKeyReg   = -1;
+      this.cycles       = 0;
+
+      this.romBuffer    = new Uint8Array(0);
+      this.romEnd       = PROG_START;
+      this.breakpoints  = new Set();
+      this.skipBpOnce   = false;
+
+      this.resetHardware();
+    }
+
+    resetHardware() {
+      this.memory.fill(0);
+      this.memory.set(CHIP8_FONTSET, FONT_START);
+      if (this.romBuffer.length > 0) {
+        this.memory.set(this.romBuffer, PROG_START);
+        this.romEnd = PROG_START + this.romBuffer.length;
+      } else {
+        this.romEnd = PROG_START;
+      }
+
+      this.V.fill(0);
+      this.I  = 0;
+      this.PC = PROG_START;
+      this.stack.fill(0);
+      this.SP = 0;
+      this.DT = 0;
+      this.ST = 0;
+      this.vram.fill(0);
+      this.phosphor.fill(0);
+
+      this.waitKeyReg   = -1;
+      this.errorMessage = '';
+      this.cycles       = 0;
+      this.skipBpOnce   = false;
+    }
+
+    loadROM(bytes, autoRun = true) {
+      const maxLen = MEM_SIZE - PROG_START;
+      this.romBuffer = new Uint8Array(bytes.slice(0, maxLen));
+      this.resetHardware();
+      this.running = autoRun;
+      this.state   = autoRun ? 'running' : 'paused';
+    }
+
+    notifyKeyDown(hexKey) {
+      const k = hexKey & 0x0F;
+      this.keys[k] = 1;
+      if (this.waitKeyReg >= 0) {
+        this.V[this.waitKeyReg] = k;
+        this.waitKeyReg = -1;
+        this.PC = (this.PC + 2) & 0x0FFF;
+        if (this.running) {
+          this.state = 'running';
+        } else {
+          this.state = 'paused';
+        }
+      }
+    }
+
+    notifyKeyUp(hexKey) {
+      this.keys[hexKey & 0x0F] = 0;
+    }
+
+    tickTimers60Hz(afterglowEnabled) {
+      if (this.running && this.state === 'running') {
+        if (this.DT > 0) this.DT--;
+        if (this.ST > 0) this.ST--;
+      } else if (this.ST > 0 && this.running) {
+        this.ST--;
+      }
+
+      for (let i = 0; i < 2048; i++) {
+        if (this.vram[i]) {
+          this.phosphor[i] = 1.0;
+        } else if (afterglowEnabled) {
+          this.phosphor[i] = this.phosphor[i] > 0.02 ? this.phosphor[i] * 0.72 : 0;
+        } else {
+          this.phosphor[i] = 0;
+        }
+      }
+    }
+
+    haltWithError(msg) {
+      this.running      = false;
+      this.state        = 'error';
+      this.errorMessage = msg;
+    }
+
+    /**
+     * Execute strictly ONE standard CHIP-8 instruction.
+     * Returns true if an instruction executed, false if blocked by breakpoint/FX0A/error.
+     */
+    stepInstruction(ignoreBreakpoint = false) {
+      if (this.state === 'error') return false;
+
+      if (this.waitKeyReg >= 0) {
+        this.state = 'waitkey';
+        return false;
+      }
+
+      if (!ignoreBreakpoint && !this.skipBpOnce && this.breakpoints.has(this.PC)) {
+        this.running = false;
+        this.state   = 'breakpoint';
+        return false;
+      }
+      this.skipBpOnce = false;
+
+      if (this.PC < 0 || this.PC >= MEM_SIZE - 1) {
+        this.haltWithError(`PC 越界 (0x${this.PC.toString(16).toUpperCase()})`);
+        return false;
+      }
+
+      const hi     = this.memory[this.PC];
+      const lo     = this.memory[this.PC + 1];
+      const opcode = (hi << 8) | lo;
+      const opAddr = this.PC;
+
+      this.PC = (this.PC + 2) & 0x0FFF;
+
+      const nnn = opcode & 0x0FFF;
+      const nn  = opcode & 0x00FF;
+      const n   = opcode & 0x000F;
+      const x   = (opcode >> 8) & 0x0F;
+      const y   = (opcode >> 4) & 0x0F;
+
+      switch (opcode & 0xF000) {
+        case 0x0000:
+          if (opcode === 0x00E0) {
+            // 00E0: CLS
+            this.vram.fill(0);
+          } else if (opcode === 0x00EE) {
+            // 00EE: RET
+            if (this.SP <= 0) {
+              this.PC = opAddr;
+              this.haltWithError(`调用栈下溢 RET @ 0x${opAddr.toString(16).toUpperCase()}`);
+              return false;
+            }
+            this.SP--;
+            this.PC = this.stack[this.SP] & 0x0FFF;
+          } else {
+            // 0NNN: SYS addr (标准第35条指令，现代解释器按规范忽略硬件机器码调用)
+          }
+          break;
+
+        case 0x1000: // 1NNN: JP addr
+          this.PC = nnn;
+          break;
+
+        case 0x2000: // 2NNN: CALL addr
+          if (this.SP >= 16) {
+            this.PC = opAddr;
+            this.haltWithError(`16级调用栈溢出 CALL @ 0x${opAddr.toString(16).toUpperCase()}`);
+            return false;
+          }
+          this.stack[this.SP] = this.PC;
+          this.SP++;
+          this.PC = nnn;
+          break;
+
+        case 0x3000: // 3XNN: SE Vx, byte
+          if (this.V[x] === nn) this.PC = (this.PC + 2) & 0x0FFF;
+          break;
+
+        case 0x4000: // 4XNN: SNE Vx, byte
+          if (this.V[x] !== nn) this.PC = (this.PC + 2) & 0x0FFF;
+          break;
+
+        case 0x5000: // 5XY0: SE Vx, Vy
+          if (n !== 0) {
+            this.PC = opAddr;
+            this.haltWithError(`非法指令 0x${opcode.toString(16).toUpperCase().padStart(4, '0')}`);
+            return false;
+          }
+          if (this.V[x] === this.V[y]) this.PC = (this.PC + 2) & 0x0FFF;
+          break;
+
+        case 0x6000: // 6XNN: LD Vx, byte
+          this.V[x] = nn;
+          break;
+
+        case 0x7000: // 7XNN: ADD Vx, byte
+          this.V[x] = (this.V[x] + nn) & 0xFF;
+          break;
+
+        case 0x8000:
+          switch (n) {
+            case 0x0: // 8XY0: LD Vx, Vy
+              this.V[x] = this.V[y];
+              break;
+            case 0x1: // 8XY1: OR Vx, Vy
+              this.V[x] = (this.V[x] | this.V[y]) & 0xFF;
+              break;
+            case 0x2: // 8XY2: AND Vx, Vy
+              this.V[x] = (this.V[x] & this.V[y]) & 0xFF;
+              break;
+            case 0x3: // 8XY3: XOR Vx, Vy
+              this.V[x] = (this.V[x] ^ this.V[y]) & 0xFF;
+              break;
+            case 0x4: { // 8XY4: ADD Vx, Vy (VF = carry)
+              const sum   = this.V[x] + this.V[y];
+              const carry = sum > 255 ? 1 : 0;
+              this.V[x]   = sum & 0xFF;
+              this.V[0xF] = carry;
+              break;
+            }
+            case 0x5: { // 8XY5: SUB Vx, Vy (VF = NOT borrow)
+              const notBorrow = this.V[x] >= this.V[y] ? 1 : 0;
+              this.V[x]       = (this.V[x] - this.V[y]) & 0xFF;
+              this.V[0xF]     = notBorrow;
+              break;
+            }
+            case 0x6: { // 8XY6: SHR Vx {, Vy} (VF = LSB)
+              const lsb   = this.V[x] & 0x01;
+              this.V[x]   = this.V[x] >>> 1;
+              this.V[0xF] = lsb;
+              break;
+            }
+            case 0x7: { // 8XY7: SUBN Vx, Vy (VF = NOT borrow)
+              const notBorrow = this.V[y] >= this.V[x] ? 1 : 0;
+              this.V[x]       = (this.V[y] - this.V[x]) & 0xFF;
+              this.V[0xF]     = notBorrow;
+              break;
+            }
+            case 0xE: { // 8XYE: SHL Vx {, Vy} (VF = MSB)
+              const msb   = (this.V[x] >>> 7) & 0x01;
+              this.V[x]   = (this.V[x] << 1) & 0xFF;
+              this.V[0xF] = msb;
+              break;
+            }
+            default:
+              this.PC = opAddr;
+              this.haltWithError(`非法 ALU 指令 0x${opcode.toString(16).toUpperCase().padStart(4, '0')}`);
+              return false;
+          }
+          break;
+
+        case 0x9000: // 9XY0: SNE Vx, Vy
+          if (n !== 0) {
+            this.PC = opAddr;
+            this.haltWithError(`非法指令 0x${opcode.toString(16).toUpperCase().padStart(4, '0')}`);
+            return false;
+          }
+          if (this.V[x] !== this.V[y]) this.PC = (this.PC + 2) & 0x0FFF;
+          break;
+
+        case 0xA000: // ANNN: LD I, addr
+          this.I = nnn;
+          break;
+
+        case 0xB000: // BNNN: JP V0, addr
+          this.PC = (nnn + this.V[0]) & 0x0FFF;
+          break;
+
+        case 0xC000: // CXNN: RND Vx, byte
+          this.V[x] = (Math.floor(Math.random() * 256)) & nn;
+          break;
+
+        case 0xD000: { // DXYN: DRW Vx, Vy, nibble (XOR draw, 1->0 sets VF=1)
+          const startX = this.V[x] & 63;
+          const startY = this.V[y] & 31;
+          let collision = 0;
+
+          for (let row = 0; row < n; row++) {
+            const spriteByte = this.memory[(this.I + row) & 0x0FFF];
+            if (spriteByte === 0) continue;
+            const py = (startY + row) & 31;
+            const rowOffset = py * 64;
+
+            for (let col = 0; col < 8; col++) {
+              if ((spriteByte & (0x80 >>> col)) !== 0) {
+                const px  = (startX + col) & 63;
+                const idx = rowOffset + px;
+                if (this.vram[idx] === 1) {
+                  collision = 1;
+                  this.vram[idx] = 0;
+                } else {
+                  this.vram[idx] = 1;
+                  this.phosphor[idx] = 1.0;
+                }
+              }
+            }
+          }
+          this.V[0xF] = collision;
+          break;
+        }
+
+        case 0xE000:
+          if (nn === 0x9E) { // EX9E: SKP Vx
+            if (this.keys[this.V[x] & 0x0F]) this.PC = (this.PC + 2) & 0x0FFF;
+          } else if (nn === 0xA1) { // EXA1: SKNP Vx
+            if (!this.keys[this.V[x] & 0x0F]) this.PC = (this.PC + 2) & 0x0FFF;
+          } else {
+            this.PC = opAddr;
+            this.haltWithError(`非法键盘指令 0x${opcode.toString(16).toUpperCase().padStart(4, '0')}`);
+            return false;
+          }
+          break;
+
+        case 0xF000:
+          switch (nn) {
+            case 0x07: // FX07: LD Vx, DT
+              this.V[x] = this.DT;
+              break;
+
+            case 0x0A: { // FX0A: LD Vx, K (阻塞等待按键)
+              let pressed = -1;
+              for (let k = 0; k < 16; k++) {
+                if (this.keys[k]) {
+                  pressed = k;
+                  break;
+                }
+              }
+              if (pressed >= 0) {
+                this.V[x] = pressed;
+              } else {
+                this.PC = opAddr; // 保持在当前 FX0A 指令，等待下一次按键唤醒
+                this.waitKeyReg = x;
+                this.state = 'waitkey';
+                return false;
+              }
+              break;
+            }
+
+            case 0x15: // FX15: LD DT, Vx
+              this.DT = this.V[x];
+              break;
+
+            case 0x18: // FX18: LD ST, Vx
+              this.ST = this.V[x];
+              break;
+
+            case 0x1E: // FX1E: ADD I, Vx
+              this.I = (this.I + this.V[x]) & 0xFFFF;
+              break;
+
+            case 0x29: // FX29: LD F, Vx (指向 0x050 起的 4x5 十六进制字符精灵)
+              this.I = FONT_START + ((this.V[x] & 0x0F) * 5);
+              break;
+
+            case 0x33: { // FX33: LD B, Vx (BCD 百/十/个位写入 memory[I..I+2])
+              const val = this.V[x];
+              this.memory[this.I & 0x0FFF]       = Math.floor(val / 100);
+              this.memory[(this.I + 1) & 0x0FFF] = Math.floor((val % 100) / 10);
+              this.memory[(this.I + 2) & 0x0FFF] = val % 10;
+              break;
+            }
+
+            case 0x55: // FX55: LD [I], Vx
+              for (let r = 0; r <= x; r++) {
+                this.memory[(this.I + r) & 0x0FFF] = this.V[r];
+              }
+              break;
+
+            case 0x65: // FX65: LD Vx, [I]
+              for (let r = 0; r <= x; r++) {
+                this.V[r] = this.memory[(this.I + r) & 0x0FFF];
+              }
+              break;
+
+            default:
+              this.PC = opAddr;
+              this.haltWithError(`未知 FX 指令 0x${opcode.toString(16).toUpperCase().padStart(4, '0')}`);
+              return false;
+          }
+          break;
+      }
+
+      this.cycles++;
+      return true;
+    }
+  }
+
+  /* =========================================================================
+   * 5. TWO-PASS CHIP-8 ASSEMBLER & DISASSEMBLER
+   * ========================================================================= */
+  const MNEMONICS_SET = new Set([
+    'CLS', 'RET', 'SYS', 'JP', 'CALL', 'SE', 'SNE', 'LD', 'ADD',
+    'OR', 'AND', 'XOR', 'SUB', 'SHR', 'SUBN', 'SHL', 'RND', 'DRW',
+    'SKP', 'SKNP'
+  ]);
+  const DIRECTIVES_SET = new Set(['DB', '.DB']);
+
+  function parseRegister(tok) {
+    const m = /^V([0-9A-F])$/i.exec(tok.trim());
+    return m ? parseInt(m[1], 16) : null;
+  }
+
+  function parseNumberLiteral(tok) {
+    const s = tok.trim();
+    if (/^0x[0-9a-f]+$/i.test(s)) return parseInt(s.slice(2), 16);
+    if (/^\$[0-9a-f]+$/i.test(s)) return parseInt(s.slice(1), 16);
+    if (/^0b[01]+$/i.test(s))     return parseInt(s.slice(2), 2);
+    if (/^%[01]+$/i.test(s))      return parseInt(s.slice(1), 2);
+    if (/^[+-]?\d+$/.test(s))     return parseInt(s, 10);
+    return null;
+  }
+
+  function splitOperands(rest) {
+    if (!rest.trim()) return [];
+    return rest.split(',').map(part => part.trim()).filter(Boolean);
+  }
+
+  function assembleChip8(sourceText) {
+    const rawLines = sourceText.replace(/\r\n/g, '\n').split('\n');
+    const labels   = new Map();       // lowerLabel -> { name, addr, line }
+    const addrToLabels = new Map();   // addr -> string[]
+    const addrToLine   = new Map();   // addr -> 1-based line
+    const lineToAddr   = new Map();   // 1-based line -> addr
+    const dataAddrs    = new Set();
+    const errors       = [];
+    const statements   = [];
+
+    let pc = PROG_START;
+
+    // PASS 1: Strip comments, collect labels, measure byte size & check mnemonics
+    for (let idx = 0; idx < rawLines.length; idx++) {
+      const lineNo = idx + 1;
+      const semi   = rawLines[idx].indexOf(';');
+      let clean    = (semi >= 0 ? rawLines[idx].slice(0, semi) : rawLines[idx]).trim();
+      if (!clean) continue;
+
+      // Support one or more labels at start of line
+      while (true) {
+        const lm = /^([A-Za-z_][A-Za-z0-9_]*)\s*:(.*)$/.exec(clean);
+        if (!lm) break;
+        const lblName = lm[1];
+        const key     = lblName.toLowerCase();
+        if (labels.has(key)) {
+          errors.push({
+            line: lineNo,
+            message: `第 ${lineNo} 行：重复定义的标签 "${lblName}"（首次定义于第 ${labels.get(key).line} 行）`
+          });
+        } else {
+          labels.set(key, { name: lblName, addr: pc, line: lineNo });
+          if (!addrToLabels.has(pc)) addrToLabels.set(pc, []);
+          addrToLabels.get(pc).push(lblName);
+        }
+        clean = lm[2].trim();
+      }
+
+      if (!clean) continue;
+
+      const spMatch = /^([.A-Za-z0-9_]+)(?:\s+(.*))?$/.exec(clean);
+      if (!spMatch) {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：无法解析的语法 "${clean}"` });
+        continue;
+      }
+
+      const headUpper = spMatch[1].toUpperCase();
+      const rest      = (spMatch[2] || '').trim();
+      const args      = splitOperands(rest);
+
+      if (DIRECTIVES_SET.has(headUpper)) {
+        if (args.length === 0) {
+          errors.push({ line: lineNo, message: `第 ${lineNo} 行：数据伪指令 DB 缺少字节参数` });
+          continue;
+        }
+        if (pc + args.length > MEM_SIZE) {
+          errors.push({ line: lineNo, message: `第 ${lineNo} 行：DB 数据越界，超出 4KB 内存上限 (0xFFF)` });
+          continue;
+        }
+        lineToAddr.set(lineNo, pc);
+        for (let b = 0; b < args.length; b++) {
+          dataAddrs.add(pc + b);
+          addrToLine.set(pc + b, lineNo);
+        }
+        statements.push({ kind: 'db', line: lineNo, addr: pc, args });
+        pc += args.length;
+      } else if (MNEMONICS_SET.has(headUpper)) {
+        if (pc + 2 > MEM_SIZE) {
+          errors.push({ line: lineNo, message: `第 ${lineNo} 行：程序字节码越界，超出 4KB 内存上限 (0xFFF)` });
+          continue;
+        }
+        lineToAddr.set(lineNo, pc);
+        addrToLine.set(pc, lineNo);
+        statements.push({ kind: 'inst', line: lineNo, addr: pc, op: headUpper, args });
+        pc += 2;
+      } else {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：未知助记符 "${spMatch[1]}"` });
+      }
+    }
+
+    const romLen = Math.max(0, pc - PROG_START);
+    const bytes  = new Uint8Array(romLen);
+
+    // Helpers for operand resolution with exact line-number diagnostics
+    const resolveByte = (tok, lineNo) => {
+      const val = parseNumberLiteral(tok);
+      if (val === null) {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：无效的 8 位立即数 "${tok}"` });
+        return 0;
+      }
+      if (val < 0 || val > 255) {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：8 位立即数 "${tok}" 越界 (允许范围 0–255 / 0x00–0xFF)` });
+        return 0;
+      }
+      return val & 0xFF;
+    };
+
+    const resolveNibble = (tok, lineNo) => {
+      const val = parseNumberLiteral(tok);
+      if (val === null) {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：无效的 4 位精灵高度 "${tok}"` });
+        return 0;
+      }
+      if (val < 0 || val > 15) {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：精灵高度 "${tok}" 越界 (允许范围 0–15)` });
+        return 0;
+      }
+      return val & 0x0F;
+    };
+
+    const resolveAddr = (tok, lineNo) => {
+      const num = parseNumberLiteral(tok);
+      if (num !== null) {
+        if (num < 0 || num > 0x0FFF) {
+          errors.push({ line: lineNo, message: `第 ${lineNo} 行：12 位地址 "${tok}" 越界 (允许范围 0x000–0xFFF)` });
+          return 0;
+        }
+        return num & 0x0FFF;
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tok)) {
+        const hit = labels.get(tok.toLowerCase());
+        if (!hit) {
+          errors.push({ line: lineNo, message: `第 ${lineNo} 行：未定义标签 "${tok}"` });
+          return 0;
+        }
+        return hit.addr & 0x0FFF;
+      }
+      errors.push({ line: lineNo, message: `第 ${lineNo} 行：无效的目标地址或标签 "${tok}"` });
+      return 0;
+    };
+
+    const requireReg = (tok, lineNo) => {
+      const r = parseRegister(tok);
+      if (r === null) {
+        errors.push({ line: lineNo, message: `第 ${lineNo} 行：期望通用寄存器 V0–VF，实际为 "${tok}"` });
+        return null;
+      }
+      return r;
+    };
+
+    // PASS 2: Encode bytecodes
+    for (const st of statements) {
+      const offset = st.addr - PROG_START;
+      if (st.kind === 'db') {
+        for (let i = 0; i < st.args.length; i++) {
+          bytes[offset + i] = resolveByte(st.args[i], st.line);
+        }
+        continue;
+      }
+
+      const { op, args, line } = st;
+      let word = null;
+
+      switch (op) {
+        case 'CLS':
+          if (args.length !== 0) errors.push({ line, message: `第 ${line} 行：CLS 不接受参数` });
+          word = 0x00E0;
+          break;
+
+        case 'RET':
+          if (args.length !== 0) errors.push({ line, message: `第 ${line} 行：RET 不接受参数` });
+          word = 0x00EE;
+          break;
+
+        case 'SYS':
+          if (args.length !== 1) errors.push({ line, message: `第 ${line} 行：SYS 需要 1 个地址参数` });
+          else word = 0x0000 | resolveAddr(args[0], line);
+          break;
+
+        case 'JP':
+          if (args.length === 1) {
+            word = 0x1000 | resolveAddr(args[0], line);
+          } else if (args.length === 2 && args[0].toUpperCase() === 'V0') {
+            word = 0xB000 | resolveAddr(args[1], line);
+          } else {
+            errors.push({ line, message: `第 ${line} 行：JP 格式应为 "JP addr" 或 "JP V0, addr"` });
+          }
+          break;
+
+        case 'CALL':
+          if (args.length !== 1) errors.push({ line, message: `第 ${line} 行：CALL 需要 1 个地址或标签参数` });
+          else word = 0x2000 | resolveAddr(args[0], line);
+          break;
+
+        case 'SE':
+          if (args.length !== 2) {
+            errors.push({ line, message: `第 ${line} 行：SE 需要 2 个参数 (SE Vx, byte 或 SE Vx, Vy)` });
+          } else {
+            const rx = requireReg(args[0], line);
+            const ry = parseRegister(args[1]);
+            if (rx !== null) {
+              word = ry !== null
+                ? (0x5000 | (rx << 8) | (ry << 4))
+                : (0x3000 | (rx << 8) | resolveByte(args[1], line));
+            }
+          }
+          break;
+
+        case 'SNE':
+          if (args.length !== 2) {
+            errors.push({ line, message: `第 ${line} 行：SNE 需要 2 个参数 (SNE Vx, byte 或 SNE Vx, Vy)` });
+          } else {
+            const rx = requireReg(args[0], line);
+            const ry = parseRegister(args[1]);
+            if (rx !== null) {
+              word = ry !== null
+                ? (0x9000 | (rx << 8) | (ry << 4))
+                : (0x4000 | (rx << 8) | resolveByte(args[1], line));
+            }
+          }
+          break;
+
+        case 'LD': {
+          if (args.length !== 2) {
+            errors.push({ line, message: `第 ${line} 行：LD 需要 2 个参数` });
+            break;
+          }
+          const a0 = args[0].toUpperCase();
+          const a1 = args[1].toUpperCase();
+          const rx0 = parseRegister(args[0]);
+          const rx1 = parseRegister(args[1]);
+
+          if (a0 === 'I') {
+            word = 0xA000 | resolveAddr(args[1], line);
+          } else if (a0 === 'DT' && rx1 !== null) {
+            word = 0xF015 | (rx1 << 8);
+          } else if (a0 === 'ST' && rx1 !== null) {
+            word = 0xF018 | (rx1 << 8);
+          } else if (a0 === 'F' && rx1 !== null) {
+            word = 0xF029 | (rx1 << 8);
+          } else if (a0 === 'B' && rx1 !== null) {
+            word = 0xF033 | (rx1 << 8);
+          } else if (a0 === '[I]' && rx1 !== null) {
+            word = 0xF055 | (rx1 << 8);
+          } else if (rx0 !== null && a1 === 'DT') {
+            word = 0xF007 | (rx0 << 8);
+          } else if (rx0 !== null && a1 === 'K') {
+            word = 0xF00A | (rx0 << 8);
+          } else if (rx0 !== null && a1 === '[I]') {
+            word = 0xF065 | (rx0 << 8);
+          } else if (rx0 !== null && rx1 !== null) {
+            word = 0x8000 | (rx0 << 8) | (rx1 << 4);
+          } else if (rx0 !== null) {
+            word = 0x6000 | (rx0 << 8) | resolveByte(args[1], line);
+          } else {
+            errors.push({ line, message: `第 ${line} 行：不支持的 LD 操作数组合 "${args.join(', ')}"` });
+          }
+          break;
+        }
+
+        case 'ADD': {
+          if (args.length !== 2) {
+            errors.push({ line, message: `第 ${line} 行：ADD 需要 2 个参数` });
+            break;
+          }
+          if (args[0].toUpperCase() === 'I') {
+            const rx = requireReg(args[1], line);
+            if (rx !== null) word = 0xF01E | (rx << 8);
+          } else {
+            const rx = requireReg(args[0], line);
+            const ry = parseRegister(args[1]);
+            if (rx !== null) {
+              word = ry !== null
+                ? (0x8004 | (rx << 8) | (ry << 4))
+                : (0x7000 | (rx << 8) | resolveByte(args[1], line));
+            }
+          }
+          break;
+        }
+
+        case 'OR':
+        case 'AND':
+        case 'XOR':
+        case 'SUB':
+        case 'SUBN': {
+          if (args.length !== 2) {
+            errors.push({ line, message: `第 ${line} 行：${op} 需要 2 个寄存器参数 (Vx, Vy)` });
+            break;
+          }
+          const rx = requireReg(args[0], line);
+          const ry = requireReg(args[1], line);
+          if (rx !== null && ry !== null) {
+            const tail = { OR: 1, AND: 2, XOR: 3, SUB: 5, SUBN: 7 }[op];
+            word = 0x8000 | (rx << 8) | (ry << 4) | tail;
+          }
+          break;
+        }
+
+        case 'SHR':
+        case 'SHL': {
+          if (args.length < 1 || args.length > 2) {
+            errors.push({ line, message: `第 ${line} 行：${op} 格式应为 "${op} Vx" 或 "${op} Vx, Vy"` });
+            break;
+          }
+          const rx = requireReg(args[0], line);
+          const ry = args.length === 2 ? requireReg(args[1], line) : rx;
+          if (rx !== null && ry !== null) {
+            word = (op === 'SHR' ? 0x8006 : 0x800E) | (rx << 8) | (ry << 4);
+          }
+          break;
+        }
+
+        case 'RND':
+          if (args.length !== 2) {
+            errors.push({ line, message: `第 ${line} 行：RND 格式应为 "RND Vx, byte"` });
+          } else {
+            const rx = requireReg(args[0], line);
+            if (rx !== null) word = 0xC000 | (rx << 8) | resolveByte(args[1], line);
+          }
+          break;
+
+        case 'DRW':
+          if (args.length !== 3) {
+            errors.push({ line, message: `第 ${line} 行：DRW 格式应为 "DRW Vx, Vy, nibble"` });
+          } else {
+            const rx = requireReg(args[0], line);
+            const ry = requireReg(args[1], line);
+            const nb = resolveNibble(args[2], line);
+            if (rx !== null && ry !== null) {
+              word = 0xD000 | (rx << 8) | (ry << 4) | nb;
+            }
+          }
+          break;
+
+        case 'SKP':
+        case 'SKNP':
+          if (args.length !== 1) {
+            errors.push({ line, message: `第 ${line} 行：${op} 需要 1 个寄存器参数 Vx` });
+          } else {
+            const rx = requireReg(args[0], line);
+            if (rx !== null) {
+              word = (op === 'SKP' ? 0xE09E : 0xE0A1) | (rx << 8);
+            }
+          }
+          break;
+      }
+
+      if (word !== null) {
+        bytes[offset]     = (word >>> 8) & 0xFF;
+        bytes[offset + 1] = word & 0xFF;
+      }
+    }
+
+    return {
+      ok: errors.length === 0,
+      bytes,
+      errors,
+      addrToLabels,
+      addrToLine,
+      lineToAddr,
+      dataAddrs
+    };
+  }
+
+  function hex2(v) { return (v & 0xFF).toString(16).toUpperCase().padStart(2, '0'); }
+  function hex3(v) { return (v & 0xFFF).toString(16).toUpperCase().padStart(3, '0'); }
+  function hex4(v) { return (v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0'); }
+
+  function disassembleWord(opcode, addrToLabels = null) {
+    const nnn = opcode & 0x0FFF;
+    const nn  = opcode & 0x00FF;
+    const n   = opcode & 0x000F;
+    const x   = (opcode >> 8) & 0x0F;
+    const y   = (opcode >> 4) & 0x0F;
+    const vx  = `V${x.toString(16).toUpperCase()}`;
+    const vy  = `V${y.toString(16).toUpperCase()}`;
+    const fmtAddr = (a) => {
+      const lbls = addrToLabels && addrToLabels.get(a);
+      return lbls && lbls.length ? `${ lbls[0] } (0x${hex3(a)})` : `0x${hex3(a)}`;
+    };
+
+    switch (opcode & 0xF000) {
+      case 0x0000:
+        if (opcode === 0x00E0) return 'CLS';
+        if (opcode === 0x00EE) return 'RET';
+        if (opcode === 0x0000) return 'NOP (0000)';
+        return `SYS ${fmtAddr(nnn)}`;
+      case 0x1000: return `JP ${fmtAddr(nnn)}`;
+      case 0x2000: return `CALL ${fmtAddr(nnn)}`;
+      case 0x3000: return `SE ${vx}, 0x${hex2(nn)}`;
+      case 0x4000: return `SNE ${vx}, 0x${hex2(nn)}`;
+      case 0x5000: return n === 0 ? `SE ${vx}, ${vy}` : `DW 0x${hex4(opcode)}`;
+      case 0x6000: return `LD ${vx}, 0x${hex2(nn)}`;
+      case 0x7000: return `ADD ${vx}, 0x${hex2(nn)}`;
+      case 0x8000:
+        switch (n) {
+          case 0x0: return `LD ${vx}, ${vy}`;
+          case 0x1: return `OR ${vx}, ${vy}`;
+          case 0x2: return `AND ${vx}, ${vy}`;
+          case 0x3: return `XOR ${vx}, ${vy}`;
+          case 0x4: return `ADD ${vx}, ${vy}`;
+          case 0x5: return `SUB ${vx}, ${vy}`;
+          case 0x6: return `SHR ${vx}`;
+          case 0x7: return `SUBN ${vx}, ${vy}`;
+          case 0xE: return `SHL ${vx}`;
+          default:  return `DW 0x${hex4(opcode)}`;
+        }
+      case 0x9000: return n === 0 ? `SNE ${vx}, ${vy}` : `DW 0x${hex4(opcode)}`;
+      case 0xA000: return `LD I, ${fmtAddr(nnn)}`;
+      case 0xB000: return `JP V0, ${fmtAddr(nnn)}`;
+      case 0xC000: return `RND ${vx}, 0x${hex2(nn)}`;
+      case 0xD000: return `DRW ${vx}, ${vy}, ${n}`;
+      case 0xE000:
+        if (nn === 0x9E) return `SKP ${vx}`;
+        if (nn === 0xA1) return `SKNP ${vx}`;
+        return `DW 0x${hex4(opcode)}`;
+      case 0xF000:
+        switch (nn) {
+          case 0x07: return `LD ${vx}, DT`;
+          case 0x0A: return `LD ${vx}, K`;
+          case 0x15: return `LD DT, ${vx}`;
+          case 0x18: return `LD ST, ${vx}`;
+          case 0x1E: return `ADD I, ${vx}`;
+          case 0x29: return `LD F, ${vx}`;
+          case 0x33: return `LD B, ${vx}`;
+          case 0x55: return `LD [I], ${vx}`;
+          case 0x65: return `LD ${vx}, [I]`;
+          default:   return `DW 0x${hex4(opcode)}`;
+        }
+      default:
+        return `DW 0x${hex4(opcode)}`;
+    }
+  }
+
+  /* =========================================================================
+   * 6. WORKBENCH UI WIRING, CRT RENDERER & HARDWARE DEBUGGER
+   * ========================================================================= */
+  const vm     = new Chip8VM();
+  const buzzer = new SquareBuzzer();
+
+  let cpuHz             = 540;
+  let crtTheme          = 'green';
+  let scanlinesEnabled  = true;
+  let afterglowEnabled  = true;
+  let activeInspector   = 'disasm'; // 'disasm' | 'hexdump'
+  let activeSymbolMeta  = {
+    addrToLabels: new Map(),
+    addrToLine: new Map(),
+    lineToAddr: new Map(),
+    dataAddrs: new Set(),
+    errorLines: new Set()
+  };
+
+  const CRT_PALETTES = {
+    amber: { bg: [18, 11, 2],  fg: [255, 176, 0],  grid: [30, 19, 4] },
+    green: { bg: [3, 17, 6],   fg: [51, 255, 102], grid: [7, 29, 12] },
+    ice:   { bg: [3, 13, 22],  fg: [56, 217, 255], grid: [7, 24, 38] }
+  };
+
+  // DOM References
+  const elStatusPill     = document.getElementById('vmStatusPill');
+  const elStatusText     = document.getElementById('vmStatusText');
+  const elBtnRunPause    = document.getElementById('btnRunPause');
+  const elBtnStep        = document.getElementById('btnStep');
+  const elBtnReset       = document.getElementById('btnReset');
+  const elSpeedSlider    = document.getElementById('cpuSpeedSlider');
+  const elSpeedVal       = document.getElementById('cpuSpeedVal');
+  const elBtnMute        = document.getElementById('btnMute');
+  const elBtnExportCh8   = document.getElementById('btnExportCh8');
+  const elInputImportCh8 = document.getElementById('inputImportCh8');
+
+  const elRomSizeBadge   = document.getElementById('romSizeBadge');
+  const elBtnAssembleRun = document.getElementById('btnAssembleRun');
+  const elBtnAssemblePau = document.getElementById('btnAssemblePause');
+  const elLineGutter     = document.getElementById('lineGutter');
+  const elCodeHighlight  = document.getElementById('codeHighlight');
+  const elCodeEditor     = document.getElementById('codeEditor');
+  const elCompilerLog    = document.getElementById('compilerLog');
+
+  const elFpsTelemetry   = document.getElementById('fpsTelemetry');
+  const elCrtCanvas      = document.getElementById('crtCanvas');
+  const crtCtx           = elCrtCanvas.getContext('2d', { alpha: false });
+  const elCrtScanlines   = document.getElementById('crtScanlines');
+  const elBtnScanline    = document.getElementById('btnToggleScanline');
+  const elBtnAfterglow   = document.getElementById('btnToggleAfterglow');
+  const elBuzzerDot      = document.getElementById('buzzerDot');
+  const elBuzzerText     = document.getElementById('buzzerText');
+  const elRomGuideBox    = document.getElementById('romGuideBox');
+  const elKeypadGrid     = document.getElementById('keypadGrid');
+
+  const elCycleBadge     = document.getElementById('cycleCounterBadge');
+  const elSysRegsGrid    = document.getElementById('sysRegsGrid');
+  const elVRegsGrid      = document.getElementById('vRegsGrid');
+  const elStackFrames    = document.getElementById('stackFrames');
+  const elBpCountBadge   = document.getElementById('bpCountBadge');
+  const elDisasmList     = document.getElementById('disasmList');
+  const elHexdumpList    = document.getElementById('hexdumpList');
+  const elBtnFollowPc    = document.getElementById('btnFollowPc');
+  const elBtnClearBps    = document.getElementById('btnClearBps');
+
+  /* ---------- Build 16-Key COSMAC VIP Virtual Keypad ---------- */
+  const KEYPAD_LAYOUT = [
+    { hex: 0x1, label: '1', phys: '1', code: 'Digit1' },
+    { hex: 0x2, label: '2', phys: '2', code: 'Digit2' },
+    { hex: 0x3, label: '3', phys: '3', code: 'Digit3' },
+    { hex: 0xC, label: 'C', phys: '4', code: 'Digit4' },
+    { hex: 0x4, label: '4', phys: 'Q', code: 'KeyQ' },
+    { hex: 0x5, label: '5', phys: 'W', code: 'KeyW' },
+    { hex: 0x6, label: '6', phys: 'E', code: 'KeyE' },
+    { hex: 0xD, label: 'D', phys: 'R', code: 'KeyR' },
+    { hex: 0x7, label: '7', phys: 'A', code: 'KeyA' },
+    { hex: 0x8, label: '8', phys: 'S', code: 'KeyS' },
+    { hex: 0x9, label: '9', phys: 'D', code: 'KeyD' },
+    { hex: 0xE, label: 'E', phys: 'F', code: 'KeyF' },
+    { hex: 0xA, label: 'A', phys: 'Z', code: 'KeyZ' },
+    { hex: 0x0, label: '0', phys: 'X', code: 'KeyX' },
+    { hex: 0xB, label: 'B', phys: 'C', code: 'KeyC' },
+    { hex: 0xF, label: 'F', phys: 'V', code: 'KeyV' }
+  ];
+
+  const codeToHexKey = new Map();
+  const keyToHexKey  = new Map();
+  const keyButtons   = new Map();
+
+  for (const item of KEYPAD_LAYOUT) {
+    codeToHexKey.set(item.code, item.hex);
+    keyToHexKey.set(item.phys.toLowerCase(), item.hex);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'hex-key';
+    btn.dataset.hex = String(item.hex);
+    btn.innerHTML = `<span class="k-hex">${item.label}</span><span class="k-map">[${item.phys}]</span>`;
+
+    const press = (ev) => {
+      ev.preventDefault();
+      buzzer.ensureContext();
+      vm.notifyKeyDown(item.hex);
+      btn.classList.add('pressed');
+    };
+    const release = () => {
+      if (vm.keys[item.hex]) {
+        vm.notifyKeyUp(item.hex);
+      }
+      btn.classList.remove('pressed');
+    };
+
+    btn.addEventListener('pointerdown', press);
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointerleave', release);
+    btn.addEventListener('pointercancel', release);
+
+    elKeypadGrid.appendChild(btn);
+    keyButtons.set(item.hex, btn);
+  }
+
+  window.addEventListener('keydown', (ev) => {
+    if (ev.target === elCodeEditor || ev.ctrlKey || ev.metaKey || ev.altKey) {
+      if (ev.code === 'F8') {
+        ev.preventDefault();
+        toggleRunPause();
+      } else if (ev.code === 'F10') {
+        ev.preventDefault();
+        doSingleStep();
+      }
+      return;
+    }
+    if (ev.code === 'F8') {
+      ev.preventDefault();
+      toggleRunPause();
+      return;
+    }
+    if (ev.code === 'F10') {
+      ev.preventDefault();
+      doSingleStep();
+      return;
+    }
+
+    const mapped = codeToHexKey.has(ev.code)
+      ? codeToHexKey.get(ev.code)
+      : keyToHexKey.get((ev.key || '').toLowerCase());
+
+    if (mapped !== undefined) {
+      ev.preventDefault();
+      buzzer.ensureContext();
+      vm.notifyKeyDown(mapped);
+      const btn = keyButtons.get(mapped);
+      if (btn) btn.classList.add('pressed');
+    }
+  });
+
+  window.addEventListener('keyup', (ev) => {
+    const mapped = codeToHexKey.has(ev.code)
+      ? codeToHexKey.get(ev.code)
+      : keyToHexKey.get((ev.key || '').toLowerCase());
+
+    if (mapped !== undefined) {
+      vm.notifyKeyUp(mapped);
+      const btn = keyButtons.get(mapped);
+      if (btn) btn.classList.remove('pressed');
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    for (let k = 0; k < 16; k++) {
+      vm.notifyKeyUp(k);
+      const btn = keyButtons.get(k);
+      if (btn) btn.classList.remove('pressed');
+    }
+  });
+
+  /* ---------- Build Hardware Register Cells with Flash Highlighting ---------- */
+  const SYS_REG_NAMES = ['PC', 'I', 'SP', 'DT', 'ST'];
+  const regDom = {};
+  const prevRegVal = {};
+  const regFlashUntil = {};
+
+  for (const name of SYS_REG_NAMES) {
+    const cell = document.createElement('div');
+    cell.className = 'reg-cell sys';
+    cell.innerHTML = `<span class="reg-name">${name}</span><span class="reg-val">--</span>`;
+    elSysRegsGrid.appendChild(cell);
+    regDom[name] = { cell, valEl: cell.querySelector('.reg-val') };
+    prevRegVal[name] = -1;
+    regFlashUntil[name] = 0;
+  }
+
+  for (let i = 0; i < 16; i++) {
+    const rName = `V${i.toString(16).toUpperCase()}`;
+    const cell = document.createElement('div');
+    cell.className = 'reg-cell';
+    cell.innerHTML = `<span class="reg-name">${rName}</span><span class="reg-val">00</span><span class="reg-dec">0</span>`;
+    elVRegsGrid.appendChild(cell);
+    regDom[rName] = {
+      cell,
+      valEl: cell.querySelector('.reg-val'),
+      decEl: cell.querySelector('.reg-dec')
+    };
+    prevRegVal[rName] = -1;
+    regFlashUntil[rName] = 0;
+  }
+
+  function snapshotRegistersForBaseline() {
+    prevRegVal.PC = vm.PC;
+    prevRegVal.I  = vm.I;
+    prevRegVal.SP = vm.SP;
+    prevRegVal.DT = vm.DT;
+    prevRegVal.ST = vm.ST;
+    for (let i = 0; i < 16; i++) {
+      prevRegVal[`V${i.toString(16).toUpperCase()}`] = vm.V[i];
+    }
+    for (const k of Object.keys(regFlashUntil)) {
+      regFlashUntil[k] = 0;
+    }
+  }
+
+  function updateRegistersUI(now, allowFlash = true) {
+    const sysMap = {
+      PC: { v: vm.PC, txt: `0x${hex3(vm.PC)}` },
+      I:  { v: vm.I,  txt: `0x${hex4(vm.I)}` },
+      SP: { v: vm.SP, txt: `${vm.SP}` },
+      DT: { v: vm.DT, txt: `0x${hex2(vm.DT)}` },
+      ST: { v: vm.ST, txt: `0x${hex2(vm.ST)}` }
+    };
+
+    for (const name of SYS_REG_NAMES) {
+      const cur = sysMap[name];
+      const dom = regDom[name];
+      if (prevRegVal[name] !== cur.v) {
+        dom.valEl.textContent = cur.txt;
+        if (allowFlash && prevRegVal[name] !== -1) {
+          regFlashUntil[name] = now + 320;
+        }
+        prevRegVal[name] = cur.v;
+      }
+      dom.cell.classList.toggle('flash', now < regFlashUntil[name]);
+    }
+
+    for (let i = 0; i < 16; i++) {
+      const rName = `V${i.toString(16).toUpperCase()}`;
+      const val = vm.V[i];
+      const dom = regDom[rName];
+      if (prevRegVal[rName] !== val) {
+        dom.valEl.textContent = hex2(val);
+        dom.decEl.textContent = String(val);
+        if (allowFlash && prevRegVal[rName] !== -1) {
+          regFlashUntil[rName] = now + 320;
+        }
+        prevRegVal[rName] = val;
+      }
+      dom.cell.classList.toggle('flash', now < regFlashUntil[rName]);
+    }
+
+    // Call stack frames
+    if (vm.SP === 0) {
+      if (elStackFrames.dataset.sig !== 'empty') {
+        elStackFrames.innerHTML = '<span class="stack-empty">[空栈 SP=0]</span>';
+        elStackFrames.dataset.sig = 'empty';
+      }
+    } else {
+      const parts = [];
+      for (let s = vm.SP - 1; s >= 0; s--) {
+        parts.push(`#${s}:0x${hex3(vm.stack[s])}`);
+      }
+      const sig = parts.join('|');
+      if (elStackFrames.dataset.sig !== sig) {
+        elStackFrames.innerHTML = parts
+          .map(p => `<span class="stack-frame">${p}</span>`)
+          .join('');
+        elStackFrames.dataset.sig = sig;
+      }
+    }
+
+    elCycleBadge.textContent = `CYCLES: ${vm.cycles.toLocaleString()}`;
+  }
+
+  /* ---------- Assembly Editor Syntax Highlighting & Gutter ---------- */
+  function escapeHtml(str) {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  const TOKEN_REGEX = /(;.*$)|(^[ \t]*[A-Za-z_][A-Za-z0-9_]*:)|(\b(?:DB|\.DB)\b)|(\b(?:CLS|RET|SYS|JP|CALL|SE|SNE|LD|ADD|OR|AND|XOR|SUB|SHR|SUBN|SHL|RND|DRW|SKP|SKNP)\b)|(\[I\]|\b(?:V[0-9A-Fa-f]|I|DT|ST|F|B|K)\b)|(\b(?:0x[0-9A-Fa-f]+|0b[01]+|\d+)\b|\$[0-9A-Fa-f]+|%[01]+)/gi;
+
+  function highlightLine(rawLine) {
+    let out = '';
+    let lastIdx = 0;
+    TOKEN_REGEX.lastIndex = 0;
+    let m;
+    while ((m = TOKEN_REGEX.exec(rawLine)) !== null) {
+      if (m.index > lastIdx) {
+        out += escapeHtml(rawLine.slice(lastIdx, m.index));
+      }
+      const txt = escapeHtml(m[0]);
+      if (m[1])      out += `<span class="tok-cmt">${txt}</span>`;
+      else if (m[2]) out += `<span class="tok-lbl">${txt}</span>`;
+      else if (m[3]) out += `<span class="tok-dir">${txt}</span>`;
+      else if (m[4]) out += `<span class="tok-op">${txt}</span>`;
+      else if (m[5]) out += `<span class="tok-reg">${txt}</span>`;
+      else if (m[6]) out += `<span class="tok-num">${txt}</span>`;
+      else           out += txt;
+      lastIdx = TOKEN_REGEX.lastIndex;
+    }
+    if (lastIdx < rawLine.length) {
+      out += escapeHtml(rawLine.slice(lastIdx));
+    }
+    return out;
+  }
+
+  let lastHighlightedCode = null;
+  let lastErrorSig = '';
+  let lastActiveEditorPcLine = -1;
+
+  function renderEditorHighlight(force = false) {
+    const src = elCodeEditor.value;
+    const errSig = Array.from(activeSymbolMeta.errorLines).join(',');
+    const pcLine = activeSymbolMeta.addrToLine.get(vm.PC) || -1;
+
+    if (!force && src === lastHighlightedCode && errSig === lastErrorSig) {
+      if (pcLine !== lastActiveEditorPcLine) {
+        const prevEl = elLineGutter.querySelector('.gutter-row.pc-line');
+        if (prevEl) prevEl.classList.remove('pc-line');
+        if (pcLine > 0 && elLineGutter.children[pcLine - 1]) {
+          elLineGutter.children[pcLine - 1].classList.add('pc-line');
+        }
+        lastActiveEditorPcLine = pcLine;
+      }
+      return;
+    }
+
+    lastHighlightedCode = src;
+    lastErrorSig = errSig;
+    lastActiveEditorPcLine = pcLine;
+
+    const lines = src.split('\n');
+    const htmlLines = new Array(lines.length);
+    const gutterHtml = new Array(lines.length);
+
+    for (let i = 0; i < lines.length; i++) {
+      const ln = i + 1;
+      const isErr = activeSymbolMeta.errorLines.has(ln);
+      const isPc  = ln === pcLine;
+      const colored = highlightLine(lines[i]);
+      htmlLines[i] = isErr ? `<span class="tok-err-line">${colored || ' '}</span>` : colored;
+
+      const cls = ['gutter-row'];
+      if (isErr) cls.push('err');
+      else if (isPc) cls.push('pc-line');
+      gutterHtml[i] = `<div class="${cls.join(' ')}">${ln}</div>`;
+    }
+
+    let joined = htmlLines.join('\n');
+    if (src.endsWith('\n')) joined += ' ';
+    elCodeHighlight.innerHTML = joined;
+    elLineGutter.innerHTML = gutterHtml.join('');
+    syncEditorScroll();
+  }
+
+  function syncEditorScroll() {
+    elCodeHighlight.scrollTop  = elCodeEditor.scrollTop;
+    elCodeHighlight.scrollLeft = elCodeEditor.scrollLeft;
+    elLineGutter.scrollTop     = elCodeEditor.scrollTop;
+  }
+
+  elCodeEditor.addEventListener('input', () => {
+    activeSymbolMeta.errorLines.clear();
+    renderEditorHighlight(true);
+  });
+
+  elCodeEditor.addEventListener('scroll', syncEditorScroll);
+
+  elCodeEditor.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Tab') {
+      ev.preventDefault();
+      const start = elCodeEditor.selectionStart;
+      const end   = elCodeEditor.selectionEnd;
+      const val   = elCodeEditor.value;
+      elCodeEditor.value = val.slice(0, start) + '    ' + val.slice(end);
+      elCodeEditor.selectionStart = elCodeEditor.selectionEnd = start + 4;
+      renderEditorHighlight(true);
+    }
+  });
+
+  function scrollEditorToLine(lineNo) {
+    const targetTop = Math.max(0, (lineNo - 3) * 20);
+    elCodeEditor.scrollTop = targetTop;
+    syncEditorScroll();
+    elCodeEditor.focus();
+  }
+
+  /* ---------- Disassembler & Breakpoint Window ---------- */
+  let disasmRowMap = new Map(); // addr -> HTMLElement
+  let currentPcHighlightAddr = -1;
+
+  function buildDisassemblyView() {
+    elDisasmList.innerHTML = '';
+    disasmRowMap.clear();
+    currentPcHighlightAddr = -1;
+
+    const endAddr = Math.min(MEM_SIZE, Math.max(vm.romEnd + 16, PROG_START + 32, vm.PC + 16));
+    const frag = document.createDocumentFragment();
+
+    let addr = PROG_START;
+    while (addr < endAddr) {
+      const isData = activeSymbolMeta.dataAddrs.has(addr);
+      const row = document.createElement('div');
+      row.className = 'disasm-row';
+      row.dataset.addr = String(addr);
+
+      if (vm.breakpoints.has(addr)) {
+        row.classList.add('has-bp');
+      }
+
+      const labels = activeSymbolMeta.addrToLabels.get(addr);
+      const labelHtml = labels && labels.length
+        ? `<span class="d-lbl">; ${escapeHtml(labels.join(', '))}:</span>`
+        : '';
+
+      if (isData) {
+        const b = vm.memory[addr];
+        row.innerHTML =
+          `<span class="bp-dot"></span>` +
+          `<span class="d-addr">0x${hex3(addr)}</span>` +
+          `<span class="d-bytes">${hex2(b)}</span>` +
+          `<span class="d-inst">DB 0x${hex2(b)}${labelHtml}</span>`;
+        disasmRowMap.set(addr, row);
+        frag.appendChild(row);
+        addr += 1;
+      } else {
+        const b0 = vm.memory[addr];
+        const b1 = addr + 1 < MEM_SIZE ? vm.memory[addr + 1] : 0;
+        const word = (b0 << 8) | b1;
+        const text = disassembleWord(word, activeSymbolMeta.addrToLabels);
+        row.innerHTML =
+          `<span class="bp-dot"></span>` +
+          `<span class="d-addr">0x${hex3(addr)}</span>` +
+          `<span class="d-bytes">${hex2(b0)} ${hex2(b1)}</span>` +
+          `<span class="d-inst">${escapeHtml(text)}${labelHtml}</span>`;
+        disasmRowMap.set(addr, row);
+        frag.appendChild(row);
+        addr += 2;
+      }
+    }
+
+    elDisasmList.appendChild(frag);
+    updateDisasmPcHighlight(true);
+    updateBreakpointBadge();
+  }
+
+  elDisasmList.addEventListener('click', (ev) => {
+    const row = ev.target.closest('.disasm-row');
+    if (!row) return;
+    const addr = Number(row.dataset.addr);
+    if (Number.isNaN(addr)) return;
+
+    if (vm.breakpoints.has(addr)) {
+      vm.breakpoints.delete(addr);
+      row.classList.remove('has-bp');
+    } else {
+      vm.breakpoints.add(addr);
+      row.classList.add('has-bp');
+    }
+    updateBreakpointBadge();
+  });
+
+  function updateBreakpointBadge() {
+    elBpCountBadge.textContent = `断点: ${vm.breakpoints.size}`;
+  }
+
+  function updateDisasmPcHighlight(scrollIntoView = false) {
+    if (vm.PC === currentPcHighlightAddr && !scrollIntoView) return;
+
+    if (currentPcHighlightAddr >= 0) {
+      const oldRow = disasmRowMap.get(currentPcHighlightAddr);
+      if (oldRow) oldRow.classList.remove('is-pc');
+    }
+
+    let targetRow = disasmRowMap.get(vm.PC);
+    // If PC jumped to an unaligned or higher address not yet in table, rebuild table cleanly
+    if (!targetRow && vm.PC >= PROG_START && vm.PC < MEM_SIZE - 1) {
+      if (vm.PC >= vm.romEnd + 16) {
+        buildDisassemblyView();
+        targetRow = disasmRowMap.get(vm.PC);
+      } else {
+        targetRow = disasmRowMap.get(vm.PC - 1);
+      }
+    }
+
+    if (targetRow) {
+      targetRow.classList.add('is-pc');
+      currentPcHighlightAddr = Number(targetRow.dataset.addr);
+      if (scrollIntoView) {
+        const listRect = elDisasmList.getBoundingClientRect();
+        const rowRect  = targetRow.getBoundingClientRect();
+        if (rowRect.top < listRect.top + 24 || rowRect.bottom > listRect.bottom - 24) {
+          elDisasmList.scrollTop = Math.max(0, targetRow.offsetTop - elDisasmList.clientHeight / 2 + 12);
+        }
+      }
+    } else {
+      currentPcHighlightAddr = -1;
+    }
+  }
+
+  /* ---------- 4KB Memory Hex Dump Viewer (0x000 - 0xFFF) ---------- */
+  const hexRowEls = new Array(256);
+
+  function initHexDumpRows() {
+    const frag = document.createDocumentFragment();
+    for (let r = 0; r < 256; r++) {
+      const base = r * 16;
+      const row = document.createElement('div');
+      row.className = 'hex-row';
+      row.dataset.base = String(base);
+      row.innerHTML =
+        `<span class="hex-addr">${hex3(base)}:</span>` +
+        `<span class="hex-bytes"></span>` +
+        `<span class="hex-ascii"></span>`;
+      hexRowEls[r] = {
+        el: row,
+        bytesEl: row.querySelector('.hex-bytes'),
+        asciiEl: row.querySelector('.hex-ascii'),
+        sig: ''
+      };
+      frag.appendChild(row);
+    }
+    elHexdumpList.appendChild(frag);
+  }
+
+  function refreshHexDumpView() {
+    if (activeInspector !== 'hexdump') return;
+    const pc0 = vm.PC;
+    const pc1 = (vm.PC + 1) & 0x0FFF;
+    const idxI = vm.I & 0x0FFF;
+
+    for (let r = 0; r < 256; r++) {
+      const base = r * 16;
+      const rowObj = hexRowEls[r];
+
+      // Build compact signature so unchanged rows skip DOM touch
+      let sig = '';
+      const hasPtr = (pc0 >= base && pc0 < base + 16) ||
+                     (pc1 >= base && pc1 < base + 16) ||
+                     (idxI >= base && idxI < base + 16);
+      for (let c = 0; c < 16; c++) {
+        sig += String.fromCharCode(vm.memory[base + c]);
+      }
+      if (hasPtr) {
+        sig += `|P${pc0}|I${idxI}`;
+      }
+      if (rowObj.sig === sig) continue;
+      rowObj.sig = sig;
+
+      const byteParts = new Array(16);
+      let ascii = '';
+      for (let c = 0; c < 16; c++) {
+        const addr = base + c;
+        const b    = vm.memory[addr];
+        const hx   = hex2(b);
+
+        let cls = '';
+        if (addr === pc0 || addr === pc1) cls = 'hb-pc';
+        else if (addr === idxI)           cls = 'hb-i';
+        else if (addr >= FONT_START && addr < FONT_START + 80) cls = 'hb-font';
+        else if (addr >= PROG_START && addr < vm.romEnd)       cls = 'hb-rom';
+        else if (b === 0)                                      cls = 'hb-zero';
+
+        byteParts[c] = cls ? `<span class="${cls}">${hx}</span>` : hx;
+        ascii += (b >= 32 && b <= 126) ? escapeHtml(String.fromCharCode(b)) : '·';
+      }
+
+      rowObj.bytesEl.innerHTML = byteParts.slice(0, 8).join(' ') + '  ' + byteParts.slice(8).join(' ');
+      rowObj.asciiEl.innerHTML = ascii;
+    }
+  }
+
+  function jumpHexDumpTo(addr) {
+    const clamped = Math.max(0, Math.min(0xFFF, addr));
+    const rowIdx = Math.floor(clamped / 16);
+    const rowObj = hexRowEls[rowIdx];
+    if (rowObj) {
+      elHexdumpList.scrollTop = Math.max(0, rowObj.el.offsetTop - 60);
+    }
+  }
+
+  /* ---------- CRT 64x32 Canvas Renderer ---------- */
+  const crtImageData = crtCtx.createImageData(640, 320);
+  const crtPixels32  = new Uint32Array(crtImageData.data.buffer);
+
+  function packRGBA(r, g, b) {
+    return (255 << 24) | ((b & 0xFF) << 16) | ((g & 0xFF) << 8) | (r & 0xFF);
+  }
+
+  function renderCRT() {
+    const pal = CRT_PALETTES[crtTheme] || CRT_PALETTES.green;
+    const bgCol   = packRGBA(pal.bg[0], pal.bg[1], pal.bg[2]);
+    const gridCol = packRGBA(pal.grid[0], pal.grid[1], pal.grid[2]);
+
+    for (let py = 0; py < 32; py++) {
+      const vramRow = py * 64;
+      const outYBase = py * 10;
+
+      for (let px = 0; px < 64; px++) {
+        const level = afterglowEnabled
+          ? vm.phosphor[vramRow + px]
+          : (vm.vram[vramRow + px] ? 1.0 : 0.0);
+
+        let coreColor = bgCol;
+        if (level > 0.01) {
+          const r = Math.round(pal.bg[0] + (pal.fg[0] - pal.bg[0]) * level);
+          const g = Math.round(pal.bg[1] + (pal.fg[1] - pal.bg[1]) * level);
+          const b = Math.round(pal.bg[2] + (pal.fg[2] - pal.bg[2]) * level);
+          coreColor = packRGBA(r, g, b);
+        }
+
+        const outXBase = px * 10;
+        for (let dy = 0; dy < 10; dy++) {
+          const rowStart = (outYBase + dy) * 640 + outXBase;
+          const isBorderY = dy === 9;
+          for (let dx = 0; dx < 10; dx++) {
+            const isBorder = isBorderY || dx === 9;
+            crtPixels32[rowStart + dx] = (isBorder && level < 0.85) ? gridCol : coreColor;
+          }
+        }
+      }
+    }
+
+    crtCtx.putImageData(crtImageData, 0, 0);
+  }
+
+  /* ---------- Status Bar & Controls Sync ---------- */
+  function syncStatusUI() {
+    elStatusPill.dataset.state = vm.state;
+
+    if (vm.state === 'running') {
+      elStatusText.textContent  = `RUNNING @ 0x${hex3(vm.PC)}`;
+      elBtnRunPause.textContent = '⏸ 暂停';
+    } else if (vm.state === 'breakpoint') {
+      elStatusText.textContent  = `BREAKPOINT @ 0x${hex3(vm.PC)}`;
+      elBtnRunPause.textContent = '▶ 继续运行';
+    } else if (vm.state === 'waitkey') {
+      const regTxt = `V${vm.waitKeyReg.toString(16).toUpperCase()}`;
+      elStatusText.textContent  = `WAIT KEY (FX0A -> ${regTxt})`;
+      elBtnRunPause.textContent = vm.running ? '⏸ 暂停' : '▶ 运行';
+    } else if (vm.state === 'error') {
+      elStatusText.textContent  = `FAULT: ${vm.errorMessage}`;
+      elBtnRunPause.textContent = '▶ 运行';
+    } else {
+      elStatusText.textContent  = `PAUSED @ 0x${hex3(vm.PC)}`;
+      elBtnRunPause.textContent = '▶ 运行';
+    }
+
+    const ringing = vm.ST > 0 && vm.running;
+    buzzer.setBeep(ringing);
+    elBuzzerDot.classList.toggle('ringing', ringing && !buzzer.muted);
+    elBuzzerText.textContent = ringing
+      ? (buzzer.muted ? `ST=${vm.ST} (已静音)` : `ST=${vm.ST} 方波发声中`)
+      : 'ST 蜂鸣器待机';
+  }
+
+  /* ---------- Assembler Compile & Flash Workflow ---------- */
+  function compileAndLoadFromEditor(autoRun = true) {
+    const src = elCodeEditor.value;
+    const res = assembleChip8(src);
+
+    activeSymbolMeta = {
+      addrToLabels: res.addrToLabels,
+      addrToLine: res.addrToLine,
+      lineToAddr: res.lineToAddr,
+      dataAddrs: res.dataAddrs,
+      errorLines: new Set(res.errors.map(e => e.line))
+    };
+
+    renderEditorHighlight(true);
+
+    if (!res.ok) {
+      elCompilerLog.innerHTML = res.errors
+        .map(err => `<div class="log-err" data-line="${err.line}">✕ ${escapeHtml(err.message)} (点击跳转)</div>`)
+        .join('');
+      vm.running = false;
+      vm.state   = 'paused';
+      syncStatusUI();
+      return false;
+    }
+
+    const endHex = hex3(PROG_START + Math.max(0, res.bytes.length - 1));
+    elCompilerLog.innerHTML =
+      `<div class="log-ok">✓ 汇编成功：生成 ${res.bytes.length} 字节机器码 (0x200–0x${endHex})，${res.addrToLabels.size} 个符号标签已写入 4KB 内存。</div>`;
+    elRomSizeBadge.textContent = `${res.bytes.length} Bytes · 0x200`;
+
+    vm.loadROM(res.bytes, autoRun);
+    snapshotRegistersForBaseline();
+    buildDisassemblyView();
+    refreshHexDumpView();
+    renderCRT();
+    updateRegistersUI(performance.now(), false);
+    syncStatusUI();
+    return true;
+  }
+
+  elCompilerLog.addEventListener('click', (ev) => {
+    const errEl = ev.target.closest('.log-err');
+    if (!errEl) return;
+    const ln = Number(errEl.dataset.line);
+    if (ln > 0) scrollEditorToLine(ln);
+  });
+
+  /* ---------- Debug Toolbar Actions ---------- */
+  function toggleRunPause() {
+    buzzer.ensureContext();
+    if (vm.state === 'error') {
+      vm.resetHardware();
+    }
+    if (vm.running) {
+      vm.running = false;
+      vm.state   = vm.waitKeyReg >= 0 ? 'waitkey' : 'paused';
+    } else {
+      if (vm.breakpoints.has(vm.PC)) {
+        vm.skipBpOnce = true;
+      }
+      vm.running = true;
+      vm.state   = vm.waitKeyReg >= 0 ? 'waitkey' : 'running';
+    }
+    syncStatusUI();
+  }
+
+  function doSingleStep() {
+    buzzer.ensureContext();
+    vm.running = false;
+    if (vm.state === 'error') return;
+
+    const executed = vm.stepInstruction(true);
+    if (executed && vm.state !== 'error' && vm.waitKeyReg < 0) {
+      vm.state = vm.breakpoints.has(vm.PC) ? 'breakpoint' : 'paused';
+    }
+
+    const now = performance.now();
+    renderCRT();
+    updateRegistersUI(now, true);
+    updateDisasmPcHighlight(true);
+    renderEditorHighlight(false);
+    refreshHexDumpView();
+    syncStatusUI();
+  }
+
+  function doReset() {
+    const wasRunning = vm.running;
+    vm.resetHardware();
+    vm.running = wasRunning;
+    vm.state   = wasRunning ? 'running' : 'paused';
+    snapshotRegistersForBaseline();
+    renderCRT();
+    updateRegistersUI(performance.now(), false);
+    updateDisasmPcHighlight(true);
+    renderEditorHighlight(false);
+    refreshHexDumpView();
+    syncStatusUI();
+  }
+
+  elBtnRunPause.addEventListener('click', toggleRunPause);
+  elBtnStep.addEventListener('click', doSingleStep);
+  elBtnReset.addEventListener('click', doReset);
+
+  elBtnAssembleRun.addEventListener('click', () => {
+    buzzer.ensureContext();
+    compileAndLoadFromEditor(true);
+  });
+
+  elBtnAssemblePau.addEventListener('click', () => {
+    compileAndLoadFromEditor(false);
+  });
+
+  elSpeedSlider.addEventListener('input', () => {
+    cpuHz = Number(elSpeedSlider.value) || 540;
+    elSpeedVal.textContent = `${cpuHz} Hz`;
+  });
+
+  elBtnMute.addEventListener('click', () => {
+    const muted = buzzer.toggleMute();
+    elBtnMute.textContent = muted ? '🔇 蜂鸣: 静音' : '🔊 蜂鸣: 开';
+    elBtnMute.classList.toggle('btn-active', muted);
+    syncStatusUI();
+  });
+
+  /* ---------- Export & Import Binary .ch8 ROM Files ---------- */
+  elBtnExportCh8.addEventListener('click', () => {
+    const payload = vm.romBuffer.length > 0
+      ? vm.romBuffer
+      : vm.memory.slice(PROG_START, Math.max(PROG_START + 2, vm.romEnd));
+    const blob = new Blob([payload], { type: 'application/octet-stream' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
+    a.download = 'chip8-forge-program.ch8';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  elInputImportCh8.addEventListener('change', async () => {
+    const file = elInputImportCh8.files && elInputImportCh8.files[0];
+    if (!file) return;
+    const buf   = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length === 0) return;
+
+    if (PROG_START + bytes.length > MEM_SIZE) {
+      elCompilerLog.innerHTML =
+        `<div class="log-err">✕ 导入失败：ROM 文件 (${bytes.length} 字节) 超出 CHIP-8 可用内存上限 (3584 字节)。</div>`;
+      return;
+    }
+
+    // Generate clean disassembled listing in editor so the user can inspect or modify it
+    const lines = [
+      `; 已导入外部二进制 ROM: ${file.name} (${bytes.length} 字节)`,
+      `; 已直接烧录至 0x200 并在虚拟 CPU 上启动运行`,
+      ''
+    ];
+    for (let i = 0; i < bytes.length; i += 2) {
+      if (i + 1 < bytes.length) {
+        const w = (bytes[i] << 8) | bytes[i + 1];
+        const inst = disassembleWord(w, null);
+        if (inst.startsWith('DW ')) {
+          lines.push(`    DB 0x${hex2(bytes[i])}, 0x${hex2(bytes[i + 1])} ; @0x${hex3(PROG_START + i)}`);
+        } else {
+          lines.push(`    ${inst.padEnd(22, ' ')} ; @0x${hex3(PROG_START + i)}`);
+        }
+      } else {
+        lines.push(`    DB 0x${hex2(bytes[i])} ; @0x${hex3(PROG_START + i)}`);
+      }
+    }
+
+    document.querySelectorAll('.rom-tab').forEach(b => b.classList.remove('active'));
+    elCodeEditor.value = lines.join('\n');
+    activeSymbolMeta = {
+      addrToLabels: new Map(),
+      addrToLine: new Map(),
+      lineToAddr: new Map(),
+      dataAddrs: new Set(),
+      errorLines: new Set()
+    };
+    renderEditorHighlight(true);
+
+    vm.breakpoints.clear();
+    vm.loadROM(bytes, true);
+    elRomSizeBadge.textContent = `${bytes.length} Bytes · 0x200`;
+    elRomGuideBox.innerHTML = `<strong>当前运行：外部二进制 ROM (${escapeHtml(file.name)})</strong> — 共 ${bytes.length} 字节，已载入 0x200。可使用右侧断点、单步与内存查看器进行实时硬件级调试。`;
+    elCompilerLog.innerHTML = `<div class="log-ok">✓ 成功导入二进制 ROM "${escapeHtml(file.name)}" (${bytes.length} 字节) 并启动虚拟 CPU。</div>`;
+
+    snapshotRegistersForBaseline();
+    buildDisassemblyView();
+    refreshHexDumpView();
+    renderCRT();
+    syncStatusUI();
+    elInputImportCh8.value = '';
+  });
+
+  /* ---------- Built-in ROM Tabs, CRT Theme & Inspector Tabs ---------- */
+  function selectBuiltinRom(romKey, autoRun = true) {
+    const entry = BUILTIN_ROMS[romKey];
+    if (!entry) return;
+    document.querySelectorAll('.rom-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.rom === romKey);
+    });
+    vm.breakpoints.clear();
+    elCodeEditor.value = entry.source;
+    elCodeEditor.scrollTop = 0;
+    elRomGuideBox.innerHTML = entry.guide;
+    compileAndLoadFromEditor(autoRun);
+  }
+
+  document.querySelectorAll('.rom-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      buzzer.ensureContext();
+      selectBuiltinRom(btn.dataset.rom, true);
+    });
+  });
+
+  document.querySelectorAll('[data-theme]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      crtTheme = btn.dataset.theme;
+      document.body.dataset.crt = crtTheme;
+      document.querySelectorAll('[data-theme]').forEach(b => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderCRT();
+    });
+  });
+
+  elBtnScanline.addEventListener('click', () => {
+    scanlinesEnabled = !scanlinesEnabled;
+    elCrtScanlines.classList.toggle('off', !scanlinesEnabled);
+    elBtnScanline.classList.toggle('on', scanlinesEnabled);
+    elBtnScanline.textContent = scanlinesEnabled ? '▤ 扫描线: 开' : '▤ 扫描线: 关';
+  });
+
+  elBtnAfterglow.addEventListener('click', () => {
+    afterglowEnabled = !afterglowEnabled;
+    elBtnAfterglow.classList.toggle('on', afterglowEnabled);
+    elBtnAfterglow.textContent = afterglowEnabled ? '✦ 余晖残影: 开' : '✦ 余晖残影: 关';
+    renderCRT();
+  });
+
+  document.querySelectorAll('[data-view]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeInspector = btn.dataset.view;
+      document.querySelectorAll('[data-view]').forEach(b => {
+        b.classList.toggle('active', b === btn);
+      });
+      document.getElementById('panelDisasm').classList.toggle('active', activeInspector === 'disasm');
+      document.getElementById('panelHexdump').classList.toggle('active', activeInspector === 'hexdump');
+      if (activeInspector === 'hexdump') {
+        refreshHexDumpView();
+      } else {
+        updateDisasmPcHighlight(true);
+      }
+    });
+  });
+
+  elBtnFollowPc.addEventListener('click', () => updateDisasmPcHighlight(true));
+
+  elBtnClearBps.addEventListener('click', () => {
+    vm.breakpoints.clear();
+    elDisasmList.querySelectorAll('.disasm-row.has-bp').forEach(r => r.classList.remove('has-bp'));
+    updateBreakpointBadge();
+  });
+
+  document.querySelectorAll('[data-hexjump]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.hexjump;
+      if (target === 'pc') jumpHexDumpTo(vm.PC);
+      else if (target === 'i') jumpHexDumpTo(vm.I & 0x0FFF);
+      else jumpHexDumpTo(parseInt(target, 16));
+    });
+  });
+
+  /* =========================================================================
+   * 7. DUAL-CLOCK MAIN SCHEDULER (CPU 60-1500Hz vs STRICT 60Hz TIMERS/CRT)
+   * ========================================================================= */
+  let lastFrameTs  = performance.now();
+  let cpuCycleAcc  = 0;
+  let timer60HzAcc = 0;
+  let statTimerAcc = 0;
+  let statFrames   = 0;
+  let statCycles0  = 0;
+
+  function mainLoop(now) {
+    const dtSec = Math.min(0.08, Math.max(0, (now - lastFrameTs) / 1000));
+    lastFrameTs = now;
+
+    // 1. CPU Instruction Clock (60Hz - 1500Hz real-time adjustable)
+    if (vm.running && vm.state === 'running') {
+      cpuCycleAcc += dtSec * cpuHz;
+      const toRun = Math.floor(cpuCycleAcc);
+      cpuCycleAcc -= toRun;
+
+      for (let i = 0; i < toRun; i++) {
+        const ok = vm.stepInstruction(false);
+        if (!ok) {
+          cpuCycleAcc = 0;
+          updateDisasmPcHighlight(true);
+          break;
+        }
+      }
+    } else {
+      cpuCycleAcc = 0;
+    }
+
+    // 2. Strict 60Hz Independent Delay/Sound Timers & Phosphor Decay
+    timer60HzAcc += dtSec * 60;
+    if (timer60HzAcc >= 1.0) {
+      const ticks = Math.floor(timer60HzAcc);
+      timer60HzAcc -= ticks;
+      for (let t = 0; t < ticks; t++) {
+        vm.tickTimers60Hz(afterglowEnabled);
+      }
+    }
+
+    // 3. Refresh CRT Framebuffer & Hardware Inspector Telemetry
+    renderCRT();
+    updateRegistersUI(now, true);
+    updateDisasmPcHighlight(false);
+    renderEditorHighlight(false);
+    if (activeInspector === 'hexdump') {
+      refreshHexDumpView();
+    }
+    syncStatusUI();
+
+    // 4. Live FPS / IPS Telemetry Counter
+    statTimerAcc += dtSec;
+    statFrames++;
+    if (statTimerAcc >= 0.5) {
+      const fps = Math.round(statFrames / statTimerAcc);
+      const ips = Math.round((vm.cycles - statCycles0) / statTimerAcc);
+      elFpsTelemetry.textContent = `${fps} FPS · ${ips} IPS`;
+      statTimerAcc = 0;
+      statFrames   = 0;
+      statCycles0  = vm.cycles;
+    }
+
+    requestAnimationFrame(mainLoop);
+  }
+
+  /* ---------- Boot Workbench: Auto-Load & Auto-Run ROM #1 (Pong) ---------- */
+  initHexDumpRows();
+  selectBuiltinRom('pong', true);
+  jumpHexDumpTo(PROG_START);
+  requestAnimationFrame(mainLoop);
+
+  // Expose read-only diagnostic handle for verification/testing without polluting page UI
+  window.__CHIP8_FORGE__ = {
+    vm,
+    assembleChip8,
+    disassembleWord,
+    selectBuiltinRom,
+    compileAndLoadFromEditor,
+    doSingleStep
+  };
+})();
+</script>
+</body>
+</html>

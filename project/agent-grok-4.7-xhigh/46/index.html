@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>3D 曼德尔球分形雕塑</title>
+  <style>
+    :root {
+      --bg: #07060a;
+      --ink: #f3eadc;
+      --muted: #b7aa98;
+      --gold: #e2b56a;
+      --coral: #d97858;
+      --glass: rgba(14, 12, 16, 0.72);
+      --line: rgba(226, 181, 106, 0.28);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--ink);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    canvas#view {
+      display: block; width: 100%; height: 100%;
+      cursor: grab; touch-action: none;
+    }
+    canvas#view.dragging { cursor: grabbing; }
+    #fail {
+      display: none; position: fixed; inset: 0; z-index: 30;
+      place-items: center; padding: 28px; text-align: center;
+      background: #12080c; color: #ffd8cf; white-space: pre-wrap;
+    }
+    #fail.show { display: grid; }
+    .hud {
+      position: fixed; left: 18px; bottom: 18px; z-index: 10;
+      width: min(340px, calc(100vw - 36px));
+      padding: 16px 16px 14px;
+      background: var(--glass);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      backdrop-filter: blur(16px);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+      user-select: none;
+    }
+    .hud h1 {
+      font-size: 15px; font-weight: 650; letter-spacing: 0.08em;
+      color: var(--gold);
+    }
+    .hud p.sub {
+      margin: 4px 0 12px; font-size: 12px; color: var(--muted); line-height: 1.45;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .label { font-size: 12px; color: var(--muted); letter-spacing: 0.04em; }
+    .value {
+      min-width: 42px; text-align: right; font-variant-numeric: tabular-nums;
+      color: var(--ink); font-size: 13px;
+    }
+    input[type="range"] {
+      width: 100%; margin: 8px 0 12px; appearance: none; height: 4px;
+      border-radius: 99px; background: linear-gradient(90deg, #5a3a2a, var(--gold), #f0d7a4);
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      appearance: none; width: 16px; height: 16px; border-radius: 50%;
+      background: #fff4de; border: 2px solid var(--coral); cursor: pointer;
+      box-shadow: 0 0 0 4px rgba(217, 120, 88, 0.18);
+    }
+    .toggle {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 10px; border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(226, 181, 106, 0.14);
+      cursor: pointer; font-size: 13px;
+    }
+    .toggle input { accent-color: var(--coral); width: 15px; height: 15px; }
+    .hint { margin-top: 10px; font-size: 11px; color: #8f8476; line-height: 1.5; }
+    .live {
+      position: fixed; top: 16px; left: 18px; z-index: 10;
+      font-size: 12px; color: rgba(243, 234, 220, 0.72);
+      letter-spacing: 0.06em; pointer-events: none;
+      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div class="live" id="live">POWER 8.00 · 环绕观察</div>
+  <aside class="hud" id="panel">
+    <h1>曼德尔球分形雕塑</h1>
+    <p class="sub">球坐标幂次距离场 · 光线步进 · 轨道陷阱染色</p>
+    <div class="row">
+      <span class="label">分形幂次 Power</span>
+      <span class="value" id="powerVal">8.0</span>
+    </div>
+    <input id="power" type="range" min="2" max="12" step="0.1" value="8" />
+    <label class="toggle">
+      <input id="breathe" type="checkbox" />
+      自动呼吸变形动画
+    </label>
+    <div class="hint">拖拽 360° 环绕 · 滚轮拉近深入峡谷 · 空格切换呼吸 · R 复位视角</div>
+  </aside>
+  <div id="fail"></div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    const canvas = document.getElementById("view");
+    const failEl = document.getElementById("fail");
+    const powerEl = document.getElementById("power");
+    const powerVal = document.getElementById("powerVal");
+    const breatheEl = document.getElementById("breathe");
+    const liveEl = document.getElementById("live");
+    const panel = document.getElementById("panel");
+
+    const state = {
+      yaw: 0.72,
+      pitch: 0.28,
+      dist: 2.92,
+      power: 8,
+      livePower: 8,
+      breathe: false,
+      dragging: false,
+      lastX: 0,
+      lastY: 0,
+      frames: 0,
+      t0: performance.now()
+    };
+
+    window.__MANDELBULB__ = {
+      ready: false,
+      webgl: false,
+      power: 8,
+      livePower: 8,
+      breathe: false,
+      camera: { yaw: state.yaw, pitch: state.pitch, dist: state.dist },
+      frames: 0,
+      error: ""
+    };
+
+    function showFail(msg) {
+      failEl.textContent = msg;
+      failEl.classList.add("show");
+      window.__MANDELBULB__.error = msg;
+    }
+
+    const gl = canvas.getContext("webgl", {
+      antialias: false,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance"
+    }) || canvas.getContext("experimental-webgl");
+
+    if (!gl) {
+      showFail("当前环境无法创建 WebGL 上下文，无法渲染曼德尔球。");
+      return;
+    }
+    window.__MANDELBULB__.webgl = true;
+
+    const VERT = `
+      attribute vec2 aPos;
+      void main() {
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `;
+
+    const FRAG = `
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
+      precision mediump float;
+      #endif
+
+      uniform vec2 uRes;
+      uniform float uTime;
+      uniform float uPower;
+      uniform float uBreathe;
+      uniform vec3 uCamPos;
+      uniform vec3 uCamTarget;
+      uniform float uDragging;
+
+      float gTrapR;
+      float gTrapAxis;
+      float gTrapPlane;
+      float gIter;
+
+      float saturate(float x) { return clamp(x, 0.0, 1.0); }
+
+      float livePower() {
+        float p = uPower;
+        if (uBreathe > 0.5) {
+          float amp = min(1.85, min(uPower - 2.0, 12.0 - uPower) + 0.55);
+          p = clamp(uPower + amp * sin(uTime * 0.62), 2.0, 12.0);
+        }
+        return p;
+      }
+
+      // 球坐标幂次 Mandelbulb 距离估计：z -> r^n, (theta, phi) -> n*(theta, phi)
+      float mandelbulbDE(vec3 pos) {
+        vec3 z = pos;
+        float dr = 1.0;
+        float r = 0.0;
+        float power = livePower();
+        gTrapR = 1e5;
+        gTrapAxis = 1e5;
+        gTrapPlane = 1e5;
+        gIter = 0.0;
+
+        for (int i = 0; i < 14; i++) {
+          r = length(z);
+          if (r > 2.8) break;
+          gTrapR = min(gTrapR, r);
+          gTrapAxis = min(gTrapAxis, min(min(abs(z.x), abs(z.y)), abs(z.z)));
+          gTrapPlane = min(gTrapPlane, abs(z.y));
+          gIter = float(i);
+
+          float rr = max(r, 1e-6);
+          float theta = acos(clamp(z.z / rr, -1.0, 1.0));
+          float phi = atan(z.y, z.x);
+          float zr = pow(rr, power);
+          dr = min(pow(rr, power - 1.0) * power * dr + 1.0, 1e12);
+
+          theta *= power;
+          phi *= power;
+          float st = sin(theta);
+          z = zr * vec3(st * cos(phi), st * sin(phi), cos(theta));
+          z += pos;
+        }
+
+        r = max(r, 1e-6);
+        return 0.5 * log(r) * r / max(dr, 1e-6);
+      }
+
+      float mapScene(vec3 p) {
+        return mandelbulbDE(p);
+      }
+
+      vec3 calcNormal(vec3 p, float tHit) {
+        float e = max(0.00035, 0.00055 * tHit);
+        vec2 k = vec2(1.0, -1.0);
+        return normalize(
+          k.xyy * mapScene(p + k.xyy * e) +
+          k.yyx * mapScene(p + k.yyx * e) +
+          k.yxy * mapScene(p + k.yxy * e) +
+          k.xxx * mapScene(p + k.xxx * e)
+        );
+      }
+
+      float calcAO(vec3 p, vec3 n) {
+        float occ = 0.0;
+        float sca = 1.0;
+        for (int i = 1; i <= 5; i++) {
+          float h = 0.012 + 0.055 * float(i);
+          float d = mapScene(p + n * h);
+          occ += (h - d) * sca;
+          sca *= 0.72;
+        }
+        return saturate(1.0 - 2.6 * occ);
+      }
+
+      float softShadow(vec3 ro, vec3 rd) {
+        float res = 1.0;
+        float t = 0.02;
+        for (int i = 0; i < 20; i++) {
+          float h = mapScene(ro + rd * t);
+          res = min(res, 10.0 * h / t);
+          t += clamp(h, 0.012, 0.18);
+          if (res < 0.04 || t > 3.6) break;
+        }
+        return saturate(res);
+      }
+
+      vec3 orbitTrapColor(float trapR, float trapAxis, float trapPlane, float iterN, vec3 n) {
+        float tR = saturate(trapR * 0.92);
+        float tA = saturate(trapAxis * 3.4);
+        float tP = saturate(trapPlane * 2.2);
+        float tI = saturate(iterN / 12.0);
+
+        vec3 cavity = vec3(0.10, 0.07, 0.08);
+        vec3 fossil = vec3(0.62, 0.38, 0.24);
+        vec3 bone = vec3(0.93, 0.84, 0.68);
+        vec3 mineral = vec3(0.18, 0.42, 0.44);
+        vec3 temple = vec3(0.78, 0.52, 0.28);
+
+        vec3 albedo = mix(cavity, fossil, smoothstep(0.04, 0.42, tR));
+        albedo = mix(albedo, bone, smoothstep(0.38, 0.86, tR) * 0.85);
+        albedo = mix(albedo, mineral, (1.0 - tA) * 0.55);
+        albedo = mix(albedo, temple, tP * 0.28);
+        albedo *= 0.78 + 0.22 * tI;
+        albedo *= 0.86 + 0.14 * saturate(n.y * 0.5 + 0.5);
+        return albedo;
+      }
+
+      vec3 background(vec3 rd) {
+        float h = saturate(rd.y * 0.5 + 0.5);
+        vec3 col = mix(vec3(0.025, 0.02, 0.03), vec3(0.07, 0.055, 0.05), h);
+        float neb = pow(saturate(1.0 - length(rd.xy * vec2(0.7, 1.0))), 3.0);
+        col += vec3(0.10, 0.05, 0.03) * neb * 0.35;
+        float stars = step(0.9972, fract(sin(dot(rd.xy, vec2(12.9898, 78.233))) * 43758.5453));
+        col += vec3(0.85, 0.78, 0.62) * stars * 0.35;
+        return col;
+      }
+
+      vec3 aces(vec3 x) {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+      }
+
+      void main() {
+        vec2 uv = (gl_FragCoord.xy / uRes) * 2.0 - 1.0;
+        uv.x *= uRes.x / uRes.y;
+
+        vec3 ro = uCamPos;
+        vec3 ww = normalize(uCamTarget - ro);
+        vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
+        vec3 vv = cross(uu, ww);
+        vec3 rd = normalize(uv.x * uu + uv.y * vv + 1.55 * ww);
+
+        float boundR = 1.36;
+        vec3 oc = ro;
+        float b = dot(oc, rd);
+        float c = dot(oc, oc) - boundR * boundR;
+        float disc = b * b - c;
+
+        vec3 col = background(rd);
+        bool hit = false;
+        float tHit = 0.0;
+        vec3 pos = ro;
+        float trapR = 1.0;
+        float trapAxis = 1.0;
+        float trapPlane = 1.0;
+        float iterN = 0.0;
+
+        if (disc > 0.0 || c < 0.0) {
+          float t = 0.0;
+          if (c > 0.0) t = max(-b - sqrt(disc), 0.0);
+          float tMax = (c > 0.0) ? (-b + sqrt(disc)) : 8.0;
+          tMax = min(tMax + 0.35, 10.0);
+
+          float epsBase = mix(0.00055, 0.0009, uDragging);
+          for (int i = 0; i < 112; i++) {
+            pos = ro + rd * t;
+            float d = mapScene(pos);
+            float eps = max(epsBase * t, 0.00028);
+            if (d < eps) {
+              hit = true;
+              tHit = t;
+              trapR = gTrapR;
+              trapAxis = gTrapAxis;
+              trapPlane = gTrapPlane;
+              iterN = gIter;
+              break;
+            }
+            t += max(d * 0.82, eps * 0.65);
+            if (t > tMax) break;
+          }
+
+          if (hit) {
+            float t0 = max(tHit - 0.02, 0.0);
+            float t1 = tHit;
+            for (int k = 0; k < 5; k++) {
+              float tm = 0.5 * (t0 + t1);
+              if (mapScene(ro + rd * tm) < 0.0) t1 = tm; else t0 = tm;
+            }
+            tHit = t1;
+            pos = ro + rd * tHit;
+            trapR = gTrapR;
+            trapAxis = gTrapAxis;
+            trapPlane = gTrapPlane;
+            iterN = gIter;
+
+            vec3 n = calcNormal(pos, tHit);
+            float ao = calcAO(pos, n);
+            vec3 albedo = orbitTrapColor(trapR, trapAxis, trapPlane, iterN, n);
+
+            vec3 lig = normalize(0.52 * uu + 0.80 * vv + 0.28 * ww);
+            vec3 fill = normalize(-0.72 * uu + 0.12 * vv + 0.22 * ww);
+            vec3 rimL = normalize(-0.18 * uu + 0.35 * vv - 0.72 * ww);
+            float sha = mix(0.42, 1.0, softShadow(pos + n * 0.012, lig));
+            float diff = saturate(dot(n, lig));
+            float wrap = saturate(dot(n, lig) * 0.5 + 0.5);
+            float fillD = saturate(dot(n, fill));
+            float rimD = saturate(dot(n, rimL));
+            float hemi = 0.5 + 0.5 * n.y;
+            vec3 halfV = normalize(lig - rd);
+            float spec = pow(saturate(dot(n, halfV)), 38.0) * sha;
+            float fres = pow(1.0 - saturate(dot(n, -rd)), 2.8);
+
+            vec3 lighting = vec3(0.0);
+            lighting += albedo * vec3(1.00, 0.88, 0.70) * diff * sha * 1.28;
+            lighting += albedo * vec3(0.95, 0.74, 0.54) * wrap * 0.26;
+            lighting += albedo * vec3(0.38, 0.48, 0.54) * fillD * 0.38;
+            lighting += albedo * vec3(0.28, 0.22, 0.18) * hemi * 0.42;
+            lighting += albedo * vec3(0.86, 0.62, 0.40) * rimD * 0.22;
+            lighting += vec3(1.00, 0.93, 0.80) * spec * 0.48;
+            lighting += albedo * vec3(0.95, 0.72, 0.46) * fres * 0.26;
+            lighting *= mix(0.38, 1.0, ao);
+
+            float fog = 1.0 - exp(-0.038 * tHit * tHit);
+            col = mix(lighting, background(rd), fog * 0.42);
+          }
+        }
+
+        float vig = smoothstep(1.35, 0.35, length(uv * vec2(0.72, 1.0)));
+        col *= mix(0.72, 1.0, vig);
+        col = aces(col * 1.28);
+        col = pow(col, vec3(0.96));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(sh) || "shader compile failed";
+        gl.deleteShader(sh);
+        throw new Error(log);
+      }
+      return sh;
+    }
+
+    let prog, buf, loc = {};
+    function setupGL() {
+      const vs = compile(gl.VERTEX_SHADER, VERT);
+      const fs = compile(gl.FRAGMENT_SHADER, FRAG);
+      prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(prog) || "program link failed");
+      }
+      gl.useProgram(prog);
+      buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const aPos = gl.getAttribLocation(prog, "aPos");
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+      ["uRes", "uTime", "uPower", "uBreathe", "uCamPos", "uCamTarget", "uDragging"].forEach(function (name) {
+        loc[name] = gl.getUniformLocation(prog, name);
+      });
+    }
+
+    try {
+      setupGL();
+    } catch (err) {
+      showFail("着色器编译失败：\n" + (err && err.message ? err.message : String(err)));
+      return;
+    }
+
+    function dprCap() {
+      const raw = window.devicePixelRatio || 1;
+      return Math.min(raw, state.dragging ? 1.0 : 1.55);
+    }
+
+    function resize() {
+      const dpr = dprCap();
+      const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+      const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    function camPos() {
+      const cp = Math.cos(state.pitch);
+      const sp = Math.sin(state.pitch);
+      return [
+        state.dist * cp * Math.sin(state.yaw),
+        state.dist * sp,
+        state.dist * cp * Math.cos(state.yaw)
+      ];
+    }
+
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function updateLivePower(t) {
+      if (state.breathe) {
+        const amp = Math.min(1.85, Math.min(state.power - 2.0, 12.0 - state.power) + 0.55);
+        state.livePower = clamp(state.power + amp * Math.sin(t * 0.62), 2, 12);
+      } else {
+        state.livePower = state.power;
+      }
+    }
+
+    function syncHud() {
+      powerVal.textContent = state.power.toFixed(1);
+      const shown = state.breathe ? state.livePower : state.power;
+      liveEl.textContent = "POWER " + shown.toFixed(2) + (state.breathe ? " · 呼吸变形中" : " · 环绕观察");
+      const api = window.__MANDELBULB__;
+      api.power = state.power;
+      api.livePower = state.livePower;
+      api.breathe = state.breathe;
+      api.camera = { yaw: state.yaw, pitch: state.pitch, dist: state.dist };
+      api.frames = state.frames;
+    }
+
+    function onPointerDown(e) {
+      if (e.target !== canvas) return;
+      state.dragging = true;
+      canvas.classList.add("dragging");
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    }
+    function onPointerMove(e) {
+      if (!state.dragging) return;
+      const dx = e.clientX - state.lastX;
+      const dy = e.clientY - state.lastY;
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+      state.yaw -= dx * 0.0055;
+      state.pitch = clamp(state.pitch + dy * 0.0055, -1.42, 1.42);
+    }
+    function onPointerUp(e) {
+      state.dragging = false;
+      canvas.classList.remove("dragging");
+      try { canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+    }
+
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("wheel", function (e) {
+      e.preventDefault();
+      const next = state.dist * Math.exp(e.deltaY * 0.00115);
+      state.dist = clamp(next, 1.26, 8.4);
+    }, { passive: false });
+
+    panel.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+    powerEl.addEventListener("input", function () {
+      state.power = clamp(parseFloat(powerEl.value) || 8, 2, 12);
+      updateLivePower((performance.now() - state.t0) * 0.001);
+      syncHud();
+    });
+    breatheEl.addEventListener("change", function () {
+      state.breathe = !!breatheEl.checked;
+      updateLivePower((performance.now() - state.t0) * 0.001);
+      syncHud();
+    });
+
+    window.addEventListener("keydown", function (e) {
+      if (e.code === "Space") {
+        e.preventDefault();
+        breatheEl.checked = !breatheEl.checked;
+        state.breathe = breatheEl.checked;
+        updateLivePower((performance.now() - state.t0) * 0.001);
+        syncHud();
+      } else if (e.key === "r" || e.key === "R") {
+        state.yaw = 0.72;
+        state.pitch = 0.28;
+        state.dist = 2.92;
+      }
+    });
+
+    window.addEventListener("resize", resize);
+    canvas.addEventListener("webglcontextlost", function (e) {
+      e.preventDefault();
+    });
+    canvas.addEventListener("webglcontextrestored", function () {
+      try { setupGL(); } catch (err) { showFail(String(err)); }
+    });
+
+    function frame(now) {
+      resize();
+      const t = (now - state.t0) * 0.001;
+      updateLivePower(t);
+
+      const eye = camPos();
+      gl.useProgram(prog);
+      gl.uniform2f(loc.uRes, canvas.width, canvas.height);
+      gl.uniform1f(loc.uTime, t);
+      gl.uniform1f(loc.uPower, state.power);
+      gl.uniform1f(loc.uBreathe, state.breathe ? 1 : 0);
+      gl.uniform3f(loc.uCamPos, eye[0], eye[1], eye[2]);
+      gl.uniform3f(loc.uCamTarget, 0, 0, 0);
+      gl.uniform1f(loc.uDragging, state.dragging ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      state.frames += 1;
+      if (state.frames === 1) window.__MANDELBULB__.ready = true;
+      if (state.frames % 4 === 0) syncHud();
+      requestAnimationFrame(frame);
+    }
+
+    resize();
+    syncHud();
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>

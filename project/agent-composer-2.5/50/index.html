@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>The Abyssal Dive · 深海下潜 11,000 米</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: auto; }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      color: #e8f4ff;
+      overflow-x: hidden;
+      min-height: 100vh;
+      background: var(--bg-top, #4ec0e4);
+    }
+    :root {
+      --max-depth: 10994;
+      --px-per-m: 3;
+      --accent: #5eead4;
+      --gold: #f5d76e;
+      --hud-bg: rgba(6, 18, 28, 0.62);
+    }
+    #particle-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 2;
+    }
+    body.deep-flashlight #particle-canvas { pointer-events: auto; }
+    .hud {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem 1.5rem;
+      align-items: center;
+      padding: 0.75rem 1.25rem;
+      background: var(--hud-bg);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid rgba(94, 234, 212, 0.2);
+      font-size: 0.85rem;
+    }
+    .hud .title {
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      margin-right: auto;
+    }
+    .hud dl { display: flex; gap: 1rem; flex-wrap: wrap; }
+    .hud dt { opacity: 0.65; font-size: 0.72rem; }
+    .hud dd { font-variant-numeric: tabular-nums; font-weight: 600; }
+    #toggle-cruise {
+      cursor: pointer;
+      border: 1px solid var(--accent);
+      background: transparent;
+      color: var(--accent);
+      padding: 0.35rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+    }
+    #toggle-cruise.active { background: var(--accent); color: #042018; }
+    .depth-ruler {
+      position: fixed;
+      right: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 9;
+      width: 44px;
+      height: min(70vh, 520px);
+      background: rgba(0, 0, 0, 0.35);
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.12);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 8px 4px;
+    }
+    .depth-ruler .tick {
+      position: relative;
+      width: 100%;
+      height: 2px;
+      background: rgba(255,255,255,0.25);
+      border: none;
+      cursor: pointer;
+      padding: 12px 0;
+      background-clip: content-box;
+    }
+    .depth-ruler .tick::after {
+      content: attr(data-label);
+      position: absolute;
+      right: 100%;
+      top: 50%;
+      transform: translateY(-50%);
+      white-space: nowrap;
+      font-size: 0.65rem;
+      padding-right: 6px;
+      opacity: 0.85;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="particle-canvas" aria-hidden="true"></canvas>
+  <header id="hud" class="hud">
+    <div class="title">THE ABYSSAL DIVE</div>
+    <dl>
+      <div><dt>深度</dt><dd><span id="hud-depth">0</span> m</dd></div>
+      <div><dt>静水压</dt><dd><span id="hud-pressure">1.0</span> atm</dd></div>
+      <div><dt>水温(估)</dt><dd><span id="hud-temp">26</span> °C</dd></div>
+      <div><dt>分层</dt><dd id="hud-zone">阳光透光带</dd></div>
+    </dl>
+    <button type="button" id="toggle-cruise">自动巡航下潜</button>
+  </header>
+  <nav id="depth-ruler" class="depth-ruler" aria-label="深度导航">
+    <button type="button" class="tick" data-depth="100" data-label="阳光带 ~100m"></button>
+    <button type="button" class="tick" data-depth="332" data-label="潜水纪录 332m"></button>
+    <button type="button" class="tick" data-depth="2000" data-label="抹香鲸 2000m"></button>
+    <button type="button" class="tick" data-depth="3800" data-label="泰坦尼克 3800m"></button>
+    <button type="button" class="tick" data-depth="4000" data-label="深渊带 4000m"></button>
+    <button type="button" class="tick" data-depth="8178" data-label="狮子鱼纪录 8178m"></button>
+    <button type="button" class="tick" data-depth="10994" data-label="挑战者深渊"></button>
+  </nav>
+  <main id="ocean" class="ocean"></main>
+  <script>
+(() => {
+  const MAX_DEPTH = 10994;
+  const PX_PER_M = 3;
+  const ocean = document.getElementById("ocean");
+  const hudDepth = document.getElementById("hud-depth");
+  const hudPressure = document.getElementById("hud-pressure");
+  const hudTemp = document.getElementById("hud-temp");
+  const hudZone = document.getElementById("hud-zone");
+  const canvas = document.getElementById("particle-canvas");
+  const ctx = canvas.getContext("2d");
+  const toggleCruise = document.getElementById("toggle-cruise");
+
+  let cruiseActive = false;
+  let cruiseRaf = 0;
+  let mouse = { x: 0.5, y: 0.5 };
+
+  const zones = [
+    { max: 200, name: "阳光透光带 Sunlight", c1: [94, 192, 228], c2: [32, 128, 178] },
+    { max: 1000, name: "暮光带 Twilight", c1: [32, 128, 178], c2: [12, 48, 92] },
+    { max: 4000, name: "午夜带 Midnight", c1: [12, 48, 92], c2: [4, 12, 28] },
+    { max: MAX_DEPTH, name: "深渊·超深渊带 Hadal", c1: [4, 12, 28], c2: [0, 0, 4] },
+  ];
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerpColor(c1, c2, t) {
+    return `rgb(${Math.round(lerp(c1[0], c2[0], t))},${Math.round(lerp(c1[1], c2[1], t))},${Math.round(lerp(c1[2], c2[2], t))})`;
+  }
+
+  function getZone(depth) {
+    for (const z of zones) if (depth <= z.max) return z;
+    return zones[zones.length - 1];
+  }
+
+  function getZoneName(depth) {
+    return getZone(depth).name;
+  }
+
+  function depthToProgress(depth) {
+    return Math.min(1, Math.max(0, depth / MAX_DEPTH));
+  }
+
+  function scrollRange() {
+    const bottom = ocean.offsetTop + ocean.offsetHeight - window.innerHeight;
+    return { start: 0, end: Math.max(bottom, 1) };
+  }
+
+  function scrollToDepth(target) {
+    const { start, end } = scrollRange();
+    const y = start + depthToProgress(target) * (end - start);
+    window.scrollTo({ top: y, behavior: "smooth" });
+  }
+
+  function getDepth() {
+    const { start, end } = scrollRange();
+    const t = (window.scrollY - start) / (end - start);
+    return Math.min(MAX_DEPTH, Math.max(0, t * MAX_DEPTH));
+  }
+
+  function pressureAtm(depth) {
+    return 1 + depth / 10;
+  }
+
+  function tempEstimate(depth) {
+    if (depth < 200) return lerp(28, 20, depth / 200);
+    if (depth < 1000) return lerp(20, 6, (depth - 200) / 800);
+    if (depth < 4000) return lerp(6, 2, (depth - 1000) / 3000);
+    return lerp(2, 1.5, (depth - 4000) / (MAX_DEPTH - 4000));
+  }
+
+  function applyBackground(depth) {
+    let prev = 0;
+    for (const z of zones) {
+      if (depth <= z.max) {
+        const t = (depth - prev) / (z.max - prev);
+        const top = lerpColor(z.c1, z.c2, t * 0.5);
+        const bot = lerpColor(z.c1, z.c2, Math.min(1, t * 1.2 + 0.3));
+        document.body.style.background = `linear-gradient(180deg, ${top} 0%, ${bot} 100%)`;
+        document.body.classList.toggle("deep-flashlight", depth >= 4000);
+        return;
+      }
+      prev = z.max;
+    }
+  }
+
+  function updateHud() {
+    const d = getDepth();
+    hudDepth.textContent = Math.round(d).toLocaleString("zh-CN");
+    hudPressure.textContent = pressureAtm(d).toFixed(1);
+    hudTemp.textContent = tempEstimate(d).toFixed(1);
+    hudZone.textContent = getZoneName(d).split(" ")[0];
+    applyBackground(d);
+  }
+
+  function buildOcean() {
+    const track = MAX_DEPTH * PX_PER_M + 1200;
+    ocean.style.cssText = `
+      position: relative;
+      min-height: ${track}px;
+      width: 100%;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 80vh 1.25rem 50vh;
+    `;
+    ocean.dataset.trackPx = String(track);
+  }
+
+  function particleModeAt(depth) {
+    if (depth < 200) return "sun-bubble";
+    if (depth < 4000) return "marine-snow";
+    return "dark-flashlight";
+  }
+
+  function resizeCanvas() {
+    canvas.width = window.innerWidth * devicePixelRatio;
+    canvas.height = window.innerHeight * devicePixelRatio;
+    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  }
+
+  const particles = { rays: [], bubbles: [], snow: [] };
+
+  function initParticles() {
+    particles.rays = Array.from({ length: 5 }, (_, i) => ({
+      x: 0.15 + i * 0.17,
+      w: 0.04 + Math.random() * 0.03,
+      phase: Math.random() * Math.PI * 2,
+    }));
+    particles.bubbles = Array.from({ length: 40 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: 1 + Math.random() * 3,
+      vy: 0.2 + Math.random() * 0.5,
+    }));
+    particles.snow = Array.from({ length: 80 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: 0.5 + Math.random() * 1.5,
+      vy: 0.05 + Math.random() * 0.15,
+    }));
+  }
+
+  let flashPos = { x: 0, y: 0 };
+
+  function setFlashlight(x, y) {
+    flashPos = { x, y };
+  }
+
+  function drawParticles() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const depth = getDepth();
+    const mode = particleModeAt(depth);
+    ctx.clearRect(0, 0, w, h);
+
+    if (mode === "sun-bubble") {
+      const t = performance.now() * 0.001;
+      for (const ray of particles.rays) {
+        const sway = Math.sin(t + ray.phase) * 0.02;
+        const x = (ray.x + sway) * w;
+        const grad = ctx.createLinearGradient(x, 0, x + ray.w * w, h);
+        grad.addColorStop(0, "rgba(255,255,220,0.35)");
+        grad.addColorStop(1, "rgba(255,255,220,0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x + ray.w * w, 0);
+        ctx.lineTo(x + ray.w * w * 2, h);
+        ctx.lineTo(x - ray.w * w, h);
+        ctx.fill();
+      }
+      for (const b of particles.bubbles) {
+        b.y -= b.vy * 0.002;
+        if (b.y < 0) { b.y = 1; b.x = Math.random(); }
+        ctx.strokeStyle = "rgba(255,255,255,0.35)";
+        ctx.beginPath();
+        ctx.arc(b.x * w, b.y * h, b.r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (mode === "marine-snow") {
+      for (const s of particles.snow) {
+        s.y += s.vy * 0.002;
+        if (s.y > 1) { s.y = 0; s.x = Math.random(); }
+        ctx.fillStyle = "rgba(220,230,255,0.45)";
+        ctx.beginPath();
+        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      const gx = flashPos.x || mouse.x * w;
+      const gy = flashPos.y || mouse.y * h;
+      const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, 180);
+      g.addColorStop(0, "rgba(200,255,240,0.22)");
+      g.addColorStop(0.4, "rgba(80,160,140,0.08)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 12; i++) {
+        const fx = (Math.sin(i * 1.7 + depth * 0.001) * 0.4 + 0.5) * w;
+        const fy = ((i * 0.08 + performance.now() * 0.00002) % 1) * h;
+        ctx.fillStyle = "rgba(120,255,200,0.35)";
+        ctx.beginPath();
+        ctx.arc(fx, fy, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    requestAnimationFrame(drawParticles);
+  }
+
+  function cruiseStep() {
+    if (!cruiseActive) return;
+    const { end } = scrollRange();
+    if (window.scrollY < end - 2) {
+      window.scrollBy(0, 1.2);
+      cruiseRaf = requestAnimationFrame(cruiseStep);
+    } else {
+      cruiseActive = false;
+      toggleCruise.classList.remove("active");
+    }
+  }
+
+  document.getElementById("depth-ruler").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-depth]");
+    if (btn) {
+      cruiseActive = false;
+      toggleCruise.classList.remove("active");
+      scrollToDepth(Number(btn.dataset.depth));
+    }
+  });
+
+  toggleCruise.addEventListener("click", () => {
+    cruiseActive = !cruiseActive;
+    toggleCruise.classList.toggle("active", cruiseActive);
+    toggleCruise.textContent = cruiseActive ? "停止巡航" : "自动巡航下潜";
+    if (cruiseActive) {
+      cancelAnimationFrame(cruiseRaf);
+      cruiseStep();
+    }
+  });
+
+  window.addEventListener("scroll", updateHud, { passive: true });
+  window.addEventListener("resize", () => { resizeCanvas(); updateHud(); });
+  window.addEventListener("mousemove", (e) => {
+    mouse.x = e.clientX / window.innerWidth;
+    mouse.y = e.clientY / window.innerHeight;
+    if (getDepth() >= 4000) setFlashlight(e.clientX, e.clientY);
+  });
+
+  const LIFE_NODES = [
+    { depth: 5, id: "manatee", title: "海牛", fact: "温和的浅海草食者，常在 0–10 米间的海湾慢行。", more: "海牛每几分钟就要浮出水面换气，是阳光带最具代表性的巨兽之一。" },
+    { depth: 15, id: "dolphin", title: "宽吻海豚", fact: "高智商的软件动物，利用声呐在透光带高效捕猎。", more: "它们能以 30 km/h 突袭鱼群，是浅海生态的顶级掠食者之一。" },
+    { depth: 40, id: "jellyfish", title: "水母", fact: "95% 以上为海水，随洋流漂浮的凝胶生命。", more: "部分种类依阳光带浮游生物为食，日夜垂直迁徙很常见。" },
+    { depth: 80, id: "coral", title: "珊瑚礁生态", fact: "仅占海洋 0.1% 面积却养育约 25% 海洋物种。", more: "共生虫黄藻需要充足阳光，因此礁体主要分布在 0–50 米。" },
+    { depth: 120, id: "turtle", title: "革龟", fact: "体型最大的海龟，可在温暖透光带长距离洄游。", more: "以水母为主食，潜水通常较浅，但纪录可超过 1000 米。" },
+    { depth: 200, id: "tuna", title: "金枪鱼群", fact: "暮光带边缘仍可见快速游动的银蓝色鱼群。", more: "阳光带与暮光带交界处营养跃层带来丰富饵料。" },
+    { depth: 332, id: "scuba-record", title: "水肺潜水世界纪录", fact: "2014 年 Ahmed Gabr 在红海抵达约 332 米。", more: "这一深度需要混合气体与冗长减压，已接近人类短时间极限。" },
+    { depth: 450, id: "blue-whale", title: "蓝鲸", fact: "地球史上最大的动物，心跳声可在暮光带被水听器捕捉。", more: "它们主要在心层取食磷虾，偶而在透光带水面换气。" },
+    { depth: 265, id: "penguin", title: "帝企鹅", fact: "可潜水至约 500 米级寻找鱿鱼与鱼。", more: "极端耐寒与闭气能力让它们在极地暮光带觅食。" },
+    { depth: 700, id: "lanternfish", title: "灯笼鱼", fact: "暮光带数量最庞大的鱼类之一，自带腹灯。", more: "昼夜垂直迁徙连接表层与深层，是海洋雪的重要来源。" },
+    { depth: 900, id: "giant-squid", title: "大王乌贼", fact: "神秘巨型头足类，标本多来自抹香鲸胃或漂尸。", more: "圆盘眼直径可达 27 cm，在弱光中带微弱游弋。" },
+    { depth: 1200, id: "swordfish", title: "剑鱼", fact: "高速掠食者，可深入中层暖舌区域。", more: "眼睛附近特化加热器官，提高深层视觉对比度。" },
+    { depth: 2000, id: "sperm-whale", title: "抹香鲸", fact: "以大王乌贼为主食的潜水冠军之一。", more: "声学定位可在漆黑中层精准锁定猎物。" },
+    { depth: 2250, id: "sperm-max", title: "抹香鲸最大潜深", fact: "追踪纪录显示可达约 2,250 米。", more: "这一深度水压约为 226 atm，仍属于哺乳动物的奇迹。" },
+    { depth: 2800, id: "viperfish", title: "毒蛇鱼", fact: "獠牙过长需特殊颌骨开合，暮光-午夜带常见。", more: "背鳍诱饵在黑暗中模拟小动物吸引猎物靠近。" },
+    { depth: 3200, id: "bathypelagic", title: "深水层境", fact: "水温降至约 4 °C 附近，代谢放缓的生命舞台。", more: "食物主要依赖海洋雪与鲸落等稀少盛宴。" },
+    { depth: 3800, id: "titanic", title: "泰坦尼克号沉船", fact: "1912 年冰山事故后沉没于大西洋约 3,800 米。", more: "残骸周围栖息着管虫、细菌垫与特化深海蟹类。" },
+    { depth: 2500, id: "anglerfish", title: "鮟鱇鱼 / 琵琶鱼", fact: "经典的生物发光诱饵猎手。", more: "雌鱼背鳍第一棘延长为“钓竿”，细菌共生发光诱捕猎物。" },
+    { depth: 900, id: "vampire-squid", title: "吸血乌贼", fact: "并非吸血鬼，而是深海兜帽头足类。", more: "遇到威胁会翻转斗篷露出刺状感应突起，而非喷墨。" },
+    { depth: 1500, id: "gulper-eel", title: "吞噬鳗", fact: "巨口可吞比自身大的猎物。", more: "长尾末端具生物发光器官，在午夜带缓慢摆动。" },
+    { depth: 2600, id: "megamouth", title: "巨口鲨", fact: "1976 年才被发现的滤食鲨鱼。", more: "嘴部环绕荧光组织，可能吸引磷虾自投罗网。" },
+    { depth: 2100, id: "vents", title: "热液喷口与管虫", fact: "海底火山口涌出硫化物，化能自养生态。", more: "巨型管虫没有消化器官，靠共生细菌获得能量。" },
+    { depth: 3500, id: "ridge", title: "大西洋中脊", fact: "板块分裂处新生的玄武岩海底。", more: "绵延如海底山脉，许多喷口与深渊群落沿其分布。" },
+    { depth: 4200, id: "abyssal-plain", title: "深渊平原", fact: "以沉积物为主的广袤平原，摄食压力驱动特化。", more: "赛氏狮子鱼近年在 8,178 米被证实，打破鱼类深度纪录。" },
+    { depth: 8178, id: "snailfish", title: "狮子鱼超深渊纪录", fact: "马里亚纳附近 8,178 米捕获透明小型狮子鱼。", more: "体内耐压蛋白与柔软骨骼帮助抵御 800+ atm 压力。" },
+    { depth: 8848, id: "everest", title: "珠峰倒置参照", fact: "若将珠穆朗玛峰倒插于此，峰顶仍低于海沟底。", more: "8,848 m 陆顶 vs 10,994 m 海沟底，相差逾 2 公里。" },
+    { depth: 6000, id: "hadal-trench", title: "超深渊带入口", fact: "6,000 米以下进入海沟专属生态。", more: "色素极少、体型娇小，偶有内部发光器官。" },
+    { depth: 10935, id: "challenger", title: "挑战者深渊", fact: "维里迪亚纳深渊中最深处约 10,935–10,994 米。", more: "1960 年特里厄斯特号首次载人到此；2012 年卡梅隆 solo 抵达。" },
+    { depth: 10994, id: "submersibles", title: "奋斗者号 / 深海挑战者", fact: "中国「奋斗者号」与《深海挑战者》刷新载人到访纪录。", more: "钛合金载人舱与浮力材料对抗 1,100 atm，是人类工程与勇气的终点地标。" },
+  ];
+
+  function nodeSvg(id) {
+    const svgs = {
+      manatee: '<ellipse cx="50" cy="55" rx="38" ry="22"/><path d="M12 50 Q5 35 18 28" fill="none" stroke="currentColor" stroke-width="3"/>',
+      dolphin: '<path d="M10 50 Q50 20 90 50 Q50 70 30 55 Z"/><path d="M75 45 L92 35 L80 52 Z"/>',
+      jellyfish: '<path d="M30 35 Q50 10 70 35 L65 55 Q50 75 35 55 Z"/><path d="M40 55 L35 85 M50 55 L50 90 M60 55 L65 82" stroke="currentColor" fill="none"/>',
+      coral: '<path d="M20 80 L30 40 L40 80 M45 80 L55 30 L65 80 M70 80 L80 50 L90 80" stroke="currentColor" fill="none" stroke-width="3"/>',
+      titanic: '<rect x="25" y="45" width="50" height="18" rx="2"/><path d="M30 45 L50 28 L70 45" fill="none" stroke="currentColor"/>',
+      "blue-whale": '<ellipse cx="50" cy="50" rx="42" ry="18"/><path d="M8 50 Q0 42 5 38"/>',
+      "scuba-record": '<circle cx="50" cy="40" r="14"/><path d="M35 55 H65 V75 H35 Z" opacity="0.8"/><path d="M42 75 V85 M58 75 V85" stroke="currentColor" fill="none"/>',
+      "giant-squid": '<ellipse cx="55" cy="52" rx="22" ry="14"/><path d="M20 50 Q8 35 15 25 M20 55 Q5 60 12 70" stroke="currentColor" fill="none" stroke-width="2"/>',
+      anglerfish: '<ellipse cx="58" cy="55" rx="20" ry="12"/><path d="M72 40 Q80 15 68 25" stroke="currentColor" fill="none" stroke-width="2"/><circle cx="68" cy="25" r="5" fill="var(--accent)"/>',
+      "gulper-eel": '<path d="M25 60 Q70 30 85 50" stroke="currentColor" fill="none" stroke-width="4"/><ellipse cx="22" cy="62" rx="16" ry="20"/>',
+      snailfish: '<ellipse cx="50" cy="58" rx="24" ry="10" opacity="0.85"/><circle cx="72" cy="52" r="3"/>',
+      submersibles: '<rect x="30" y="48" width="40" height="22" rx="6"/><ellipse cx="50" cy="45" rx="12" ry="8"/><circle cx="50" cy="58" r="6" fill="#042018" opacity="0.5"/>',
+      default: '<circle cx="50" cy="50" r="28" opacity="0.5"/><circle cx="65" cy="40" r="4" fill="var(--accent)"/>',
+    };
+    return svgs[id] || svgs.default;
+  }
+
+  function renderNodes() {
+    const style = document.createElement("style");
+    style.textContent = `
+      .life-node {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(340px, 92vw);
+        padding: 1rem 1.1rem;
+        background: rgba(0, 12, 24, 0.55);
+        border: 1px solid rgba(94, 234, 212, 0.25);
+        border-radius: 12px;
+        backdrop-filter: blur(8px);
+        opacity: 0;
+        transition: opacity 0.6s, transform 0.6s;
+      }
+      .life-node.visible {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
+        animation: drift 4s ease-in-out infinite;
+      }
+      .life-node:not(.visible) { transform: translateX(-50%) translateY(24px); }
+      @keyframes drift {
+        0%, 100% { translate: 0 0; }
+        50% { translate: 6px -4px; }
+      }
+      .life-node .node-svg { width: 100px; height: 80px; color: var(--accent); margin-bottom: 0.5rem; }
+      .life-node h3 { font-size: 1.05rem; color: var(--gold); }
+      .life-node .depth-tag { font-size: 0.75rem; opacity: 0.7; }
+      .node-more-btn {
+        margin-top: 0.5rem;
+        background: transparent;
+        border: 1px solid rgba(255,255,255,0.3);
+        color: inherit;
+        padding: 0.25rem 0.6rem;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 0.78rem;
+      }
+      .node-facts { max-height: 0; overflow: hidden; opacity: 0; transition: 0.35s; font-size: 0.85rem; margin-top: 0; }
+      .node-facts.open { max-height: 120px; opacity: 1; margin-top: 0.5rem; }
+      .finale-panel {
+        position: absolute;
+        left: 50%;
+        bottom: 15vh;
+        transform: translateX(-50%);
+        text-align: center;
+        padding: 2rem;
+        border: 2px solid var(--gold);
+        border-radius: 16px;
+        background: rgba(0,0,0,0.6);
+        max-width: 420px;
+      }
+      #finale-badge { font-size: 2rem; color: var(--gold); }
+      #surface-btn {
+        margin-top: 1rem;
+        padding: 0.6rem 1.2rem;
+        border: none;
+        border-radius: 999px;
+        background: var(--accent);
+        color: #042018;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    `;
+    document.head.appendChild(style);
+
+    LIFE_NODES.forEach((node, i) => {
+      const el = document.createElement("article");
+      el.className = "life-node";
+      el.dataset.depth = String(node.depth);
+      el.style.top = `${node.depth * PX_PER_M + 80}px`;
+      el.style.zIndex = String(10 + i);
+      const side = i % 2 === 1 ? "12vw" : "-12vw";
+      el.style.left = `calc(50% + ${side})`;
+      const svgInner = nodeSvg(node.id).replace(/var\(--accent\)/g, "#5eead4");
+      el.innerHTML = `
+        <svg class="node-svg" viewBox="0 0 100 100" fill="currentColor" aria-hidden="true">${svgInner}</svg>
+        <div class="depth-tag">${node.depth.toLocaleString("zh-CN")} m</div>
+        <h3>${node.title}</h3>
+        <p>${node.fact}</p>
+        <button type="button" class="node-more-btn">更多冷知识</button>
+        <div class="node-facts"><p>${node.more}</p></div>
+      `;
+      el.querySelector(".node-more-btn").addEventListener("click", () => {
+        el.querySelector(".node-facts").classList.toggle("open");
+      });
+      ocean.appendChild(el);
+    });
+
+    const finale = document.createElement("div");
+    finale.className = "finale-panel";
+    finale.innerHTML = `
+      <div id="finale-badge">🌊 抵达挑战者深渊</div>
+      <p>10,994 m · 静水压逾 1,100 atm · 感谢下潜</p>
+      <button type="button" id="surface-btn">快速浮出水面</button>
+    `;
+    ocean.appendChild(finale);
+    document.getElementById("surface-btn").addEventListener("click", () => {
+      cruiseActive = false;
+      toggleCruise.classList.remove("active");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  function observeNodes() {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (en.isIntersecting) en.target.classList.add("visible");
+      });
+    }, { root: null, threshold: 0.25 });
+    document.querySelectorAll(".life-node").forEach((n) => io.observe(n));
+  }
+
+  buildOcean();
+  renderNodes();
+  initParticles();
+  resizeCanvas();
+  drawParticles();
+  observeNodes();
+  updateHud();
+
+  window.AbyssalDive = {
+    ready: true,
+    MAX_DEPTH,
+    getDepth,
+    getZoneName,
+    particleModeAt,
+    setFlashlight,
+  };
+  Object.defineProperty(window.AbyssalDive, "cruiseActive", {
+    get: () => cruiseActive,
+  });
+})();
+  </script>
+</body>
+</html>

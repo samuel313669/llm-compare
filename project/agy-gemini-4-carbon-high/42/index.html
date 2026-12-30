@@ -1,0 +1,2069 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>复古 3D 射线投射迷宫 · Wolf3D / DOOM DDA Raycaster</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-void: #05060a;
+      --hud-metal: #171a24;
+      --hud-border: #3a4158;
+      --crimson: #e63946;
+      --amber: #f4be37;
+      --emerald: #2ec4b6;
+      --cyan: #56cfe1;
+      --text-main: #eef2f8;
+      --text-dim: #9aa5bc;
+      --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+      --font-sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-void);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .viewport-wrap {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      background: #000;
+    }
+
+    .screen-container {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      overflow: hidden;
+      background: #05060a;
+    }
+
+    #gameCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: crosshair;
+    }
+
+    /* Subtle CRT scanline texture overlay */
+    .crt-scanlines {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0) 0px,
+        rgba(0, 0, 0, 0) 2px,
+        rgba(0, 0, 0, 0.14) 3px
+      );
+      z-index: 3;
+    }
+
+    /* Top-left Tactical Controls & Objective Bar */
+    .top-bar {
+      position: absolute;
+      top: 14px;
+      left: 16px;
+      z-index: 6;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: auto;
+      max-width: calc(100vw - 240px);
+    }
+
+    .objective-card {
+      background: rgba(11, 14, 22, 0.82);
+      border: 1px solid rgba(244, 190, 55, 0.42);
+      border-left: 3px solid var(--amber);
+      border-radius: 8px;
+      padding: 8px 13px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .game-title {
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 0.95rem;
+      letter-spacing: 0.06em;
+      color: var(--amber);
+      text-shadow: 0 0 10px rgba(244, 190, 55, 0.35);
+    }
+
+    .level-pill {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      background: rgba(230, 57, 70, 0.22);
+      border: 1px solid rgba(230, 57, 70, 0.55);
+      color: #ff8a93;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-weight: 700;
+    }
+
+    .controls-hint {
+      margin-top: 4px;
+      font-size: 0.75rem;
+      color: var(--text-dim);
+      line-height: 1.45;
+    }
+
+    .controls-hint kbd {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 3px;
+      padding: 0 5px;
+      color: #fff;
+    }
+
+    .quick-actions {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .hud-btn {
+      background: rgba(18, 22, 34, 0.88);
+      border: 1px solid rgba(154, 165, 188, 0.35);
+      color: var(--text-main);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .hud-btn:hover {
+      border-color: var(--amber);
+      color: var(--amber);
+      background: rgba(34, 40, 58, 0.92);
+    }
+
+    .hud-btn.active {
+      border-color: var(--emerald);
+      color: var(--emerald);
+    }
+
+    /* Event Toast Banner */
+    .toast-msg {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 7;
+      pointer-events: none;
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      font-weight: 700;
+      padding: 6px 16px;
+      border-radius: 999px;
+      background: rgba(12, 16, 26, 0.86);
+      border: 1px solid rgba(244, 190, 55, 0.5);
+      color: var(--amber);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      text-shadow: 0 1px 4px #000;
+    }
+
+    .toast-msg.visible {
+      opacity: 1;
+    }
+
+    /* Classic DOOM / Wolf3D Bottom Status Bar */
+    .status-bar {
+      height: 66px;
+      background: linear-gradient(180deg, #232838 0%, #141722 45%, #0d0f17 100%);
+      border-top: 3px solid #454e6b;
+      box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.08);
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      align-items: center;
+      padding: 0 12px;
+      z-index: 10;
+    }
+
+    .stat-cell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border-right: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 4px 6px;
+    }
+
+    .stat-cell:last-child {
+      border-right: none;
+    }
+
+    .stat-val {
+      font-family: var(--font-mono);
+      font-size: 1.38rem;
+      font-weight: 900;
+      letter-spacing: 0.04em;
+      color: var(--amber);
+      text-shadow: 0 2px 0 #000;
+      line-height: 1.1;
+    }
+
+    .stat-val.hp-good { color: #4ade80; }
+    .stat-val.hp-warn { color: #facc15; }
+    .stat-val.hp-crit { color: #ef4444; }
+    .stat-val.ammo-val { color: #60a5fa; }
+    .stat-val.exit-val { color: #2ec4b6; font-size: 1.05rem; }
+
+    .stat-lbl {
+      font-family: var(--font-mono);
+      font-size: 0.67rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: #8f9bb5;
+      margin-top: 2px;
+      text-transform: uppercase;
+    }
+
+    /* End-state Victory / Game Over Modal */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      background: rgba(5, 7, 13, 0.84);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-box {
+      width: min(440px, 100%);
+      background: linear-gradient(165deg, #171c2b, #0c0f18);
+      border: 2px solid var(--amber);
+      border-radius: 14px;
+      padding: 26px 24px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85);
+    }
+
+    .modal-box.defeat {
+      border-color: var(--crimson);
+    }
+
+    .modal-title {
+      font-family: var(--font-mono);
+      font-size: 1.7rem;
+      font-weight: 900;
+      letter-spacing: 0.06em;
+      color: var(--amber);
+      margin-bottom: 6px;
+    }
+
+    .modal-box.defeat .modal-title {
+      color: var(--crimson);
+    }
+
+    .modal-sub {
+      font-size: 0.88rem;
+      color: var(--text-dim);
+      margin-bottom: 18px;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    .summary-item {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 8px;
+      padding: 10px;
+    }
+
+    .summary-item span {
+      display: block;
+      font-size: 0.72rem;
+      color: var(--text-dim);
+    }
+
+    .summary-item strong {
+      font-family: var(--font-mono);
+      font-size: 1.2rem;
+      color: #fff;
+    }
+
+    .modal-actions {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+    }
+
+    .cta-btn {
+      flex: 1;
+      background: var(--amber);
+      color: #0b0d14;
+      border: none;
+      border-radius: 8px;
+      padding: 11px 16px;
+      font-size: 0.9rem;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 0.14s ease, filter 0.14s ease;
+    }
+
+    .cta-btn:hover {
+      transform: translateY(-1px);
+      filter: brightness(1.08);
+    }
+
+    .cta-btn.secondary {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text-main);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    @media (max-width: 720px) {
+      .status-bar {
+        grid-template-columns: repeat(3, 1fr);
+        height: 92px;
+        padding: 4px 6px;
+      }
+      .stat-val { font-size: 1.08rem; }
+      .controls-hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="viewport-wrap">
+    <div class="screen-container" id="screenContainer">
+      <canvas id="gameCanvas" aria-label="复古 3D DDA 射线投射迷宫第一人称画面"></canvas>
+      <div class="crt-scanlines"></div>
+
+      <!-- Top-left Controls & Mission Info -->
+      <div class="top-bar">
+        <div class="objective-card">
+          <div class="title-row">
+            <span class="game-title">WOLF-DOOM // DDA RAYCASTER</span>
+            <span class="level-pill" id="levelBadge">SECTOR 01</span>
+          </div>
+          <div class="controls-hint">
+            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动平移 &middot;
+            <kbd>&larr;</kbd><kbd>&rarr;</kbd> / <kbd>Q</kbd><kbd>E</kbd> / 鼠标 转向 &middot;
+            <kbd>空格</kbd> / 左键 射击 &middot; 寻找绿色 <strong style="color:#2ec4b6;">EXIT</strong> 传送门通关
+          </div>
+        </div>
+        <div class="quick-actions">
+          <button class="hud-btn" id="lockMouseBtn">锁定鼠标视角 (Pointer Lock)</button>
+          <button class="hud-btn active" id="soundToggleBtn">音效: ON</button>
+          <button class="hud-btn" id="restartTopBtn">重置本关</button>
+        </div>
+      </div>
+
+      <div class="toast-msg" id="toastMsg">拾取医疗包 +25 HP</div>
+
+      <!-- Victory / Game Over Modal -->
+      <div class="modal-backdrop" id="endModal">
+        <div class="modal-box" id="endModalBox">
+          <div class="modal-title" id="endTitle">SECTOR CLEARED!</div>
+          <div class="modal-sub" id="endSubtitle">成功突破迷宫防线并抵达出口传送门</div>
+          <div class="summary-grid">
+            <div class="summary-item">
+              <span>总得分 SCORE</span>
+              <strong id="sumScore">0</strong>
+            </div>
+            <div class="summary-item">
+              <span>歼灭敌军 KILLS</span>
+              <strong id="sumKills">0 / 0</strong>
+            </div>
+            <div class="summary-item">
+              <span>通关用时 TIME</span>
+              <strong id="sumTime">00:00</strong>
+            </div>
+            <div class="summary-item">
+              <span>命中率 ACCURACY</span>
+              <strong id="sumAcc">100%</strong>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button class="cta-btn" id="nextLevelBtn">进入下一迷宫</button>
+            <button class="cta-btn secondary" id="replayLevelBtn">重玩本关</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Classic DOOM Status Bar -->
+    <footer class="status-bar">
+      <div class="stat-cell">
+        <span class="stat-val hp-good" id="hudHealth">100%</span>
+        <span class="stat-lbl">生命 HEALTH</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-val ammo-val" id="hudAmmo">32</span>
+        <span class="stat-lbl">弹药 AMMO</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-val" id="hudScore">00000</span>
+        <span class="stat-lbl">得分 SCORE</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-val" id="hudKills">0 / 8</span>
+        <span class="stat-lbl">歼敌 KILLS</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-val exit-val" id="hudExitDist">18.4m</span>
+        <span class="stat-lbl">出口距离 EXIT</span>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-val" id="hudFps">60</span>
+        <span class="stat-lbl">帧率 FPS</span>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      // ============================================================================
+      // 1. Internal Software Framebuffer Configuration & Endianness Packing
+      // ============================================================================
+      const FB_W = 480;   // Crisp retro SVGA horizontal ray count
+      const FB_H = 270;   // 16:9 internal pixel buffer -> 129,600 pixels @ 60 FPS
+      const TEX_SIZE = 64;
+
+      const canvas = document.getElementById("gameCanvas");
+      const ctx = canvas.getContext("2d", { alpha: false });
+
+      // Offscreen pixel buffer canvas blitted crisp to full viewport
+      const bufferCanvas = document.createElement("canvas");
+      bufferCanvas.width = FB_W;
+      bufferCanvas.height = FB_H;
+      const bufferCtx = bufferCanvas.getContext("2d", { alpha: false });
+      const imgData = bufferCtx.createImageData(FB_W, FB_H);
+      const fb32 = new Uint32Array(imgData.data.buffer);
+      const zBuffer = new Float64Array(FB_W);
+
+      const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 4;
+
+      function packRGB(r, g, b) {
+        const cr = r < 0 ? 0 : r > 255 ? 255 : r | 0;
+        const cg = g < 0 ? 0 : g > 255 ? 255 : g | 0;
+        const cb = b < 0 ? 0 : b > 255 ? 255 : b | 0;
+        return IS_LITTLE_ENDIAN
+          ? ((255 << 24) | (cb << 16) | (cg << 8) | cr) >>> 0
+          : ((cr << 24) | (cg << 16) | (cb << 8) | 255) >>> 0;
+      }
+
+      // Fast color shading with distance fog & dynamic muzzle-flash illumination
+      function shadeColor(packed, lightFactor) {
+        const f = lightFactor < 0 ? 0 : lightFactor > 1.35 ? 1.35 : lightFactor;
+        let r, g, b;
+        if (IS_LITTLE_ENDIAN) {
+          r = packed & 0xff;
+          g = (packed >> 8) & 0xff;
+          b = (packed >> 16) & 0xff;
+        } else {
+          r = (packed >>> 24) & 0xff;
+          g = (packed >> 16) & 0xff;
+          b = (packed >> 8) & 0xff;
+        }
+        // Blend into deep dungeon fog (#06080e)
+        const fogR = 6, fogG = 8, fogB = 14;
+        const nr = fogR + (r - fogR) * f;
+        const ng = fogG + (g - fogG) * f;
+        const nb = fogB + (b - fogB) * f;
+        return packRGB(nr, ng, nb);
+      }
+
+      // Deterministic PRNG for procedural pixel textures
+      let seedVal = 133742;
+      function rand01() {
+        seedVal = (seedVal * 1664525 + 1013904223) >>> 0;
+        return seedVal / 4294967296;
+      }
+
+      // ============================================================================
+      // 2. Procedural 64x64 Wall, Floor, Ceiling & Sprite Pixel Textures
+      // ============================================================================
+      // Wall types: 1 = Red Dungeon Brick, 2 = Gray Cut Fortress Stone,
+      //             3 = Steel Bunker Hazard Wall, 4 = Glowing Emerald/Gold EXIT Gate
+      const wallTextures = {};
+      const floorTex = new Uint32Array(TEX_SIZE * TEX_SIZE);
+      const ceilTex = new Uint32Array(TEX_SIZE * TEX_SIZE);
+
+      function generateWorldTextures() {
+        // --- Wall 1: Reddish-Brown Dungeon Brick ---
+        const tBrick = new Uint32Array(TEX_SIZE * TEX_SIZE);
+        for (let y = 0; y < TEX_SIZE; y++) {
+          const row = (y / 8) | 0;
+          const rowY = y % 8;
+          const offset = (row % 2) * 8;
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const bx = (x + offset) % 16;
+            const brickId = row * 11 + (((x + offset) / 16) | 0) * 7;
+            const isMortar = rowY === 0 || bx === 0;
+            const noise = (rand01() - 0.5) * 22;
+            if (isMortar) {
+              const m = 44 + noise * 0.5;
+              tBrick[y * TEX_SIZE + x] = packRGB(m + 4, m + 2, m);
+            } else {
+              const tint = ((brickId * 29) % 26) - 13;
+              const bevel = rowY === 1 ? 18 : rowY === 7 ? -20 : 0;
+              const r = 138 + tint + bevel + noise;
+              const g = 54 + (tint >> 1) + (bevel >> 1) + noise * 0.6;
+              const b = 42 + (bevel >> 1) + noise * 0.5;
+              tBrick[y * TEX_SIZE + x] = packRGB(r, g, b);
+            }
+          }
+        }
+        wallTextures[1] = tBrick;
+
+        // --- Wall 2: Fortress Cut Blue-Gray Ashlar Stone ---
+        const tStone = new Uint32Array(TEX_SIZE * TEX_SIZE);
+        for (let y = 0; y < TEX_SIZE; y++) {
+          const row = (y / 16) | 0;
+          const ry = y % 16;
+          const shift = (row % 2) * 16;
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const sx = (x + shift) % 32;
+            const blockHash = ((row * 17 + (((x + shift) / 32) | 0) * 31) % 20) - 10;
+            const joint = ry === 0 || ry === 15 || sx === 0 || sx === 31;
+            const grain = (rand01() - 0.5) * 18;
+            if (joint) {
+              tStone[y * TEX_SIZE + x] = packRGB(28 + grain * 0.4, 33 + grain * 0.4, 42 + grain * 0.4);
+            } else {
+              const hi = (ry === 1 || sx === 1) ? 18 : (ry === 14 || sx === 30) ? -18 : 0;
+              const base = 92 + blockHash + hi + grain;
+              // Occasional moss speck near lower courses
+              const moss = (y > 44 && rand01() < 0.08) ? 24 : 0;
+              tStone[y * TEX_SIZE + x] = packRGB(base - moss * 0.4, base + 5 + moss, base + 16 - moss * 0.5);
+            }
+          }
+        }
+        wallTextures[2] = tStone;
+
+        // --- Wall 3: Tech Bunker Brushed Steel + Hazard Stripes + Emblem ---
+        const tTech = new Uint32Array(TEX_SIZE * TEX_SIZE);
+        for (let y = 0; y < TEX_SIZE; y++) {
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const streak = (rand01() - 0.5) * 10;
+            if (y < 7 || y >= 57) {
+              // Diagonal yellow-black hazard trim
+              const stripe = ((x + y) >> 2) & 1;
+              if (stripe) {
+                tTech[y * TEX_SIZE + x] = packRGB(215 + streak, 168 + streak, 24);
+              } else {
+                tTech[y * TEX_SIZE + x] = packRGB(26 + streak, 28 + streak, 32);
+              }
+            } else {
+              const border = x === 0 || x === 63 || y === 7 || y === 56 || x === 31 || x === 32;
+              const rivet = ((x === 4 || x === 59) && (y === 11 || y === 52));
+              // Center tactical amber display screen
+              const inScreen = x >= 20 && x <= 43 && y >= 22 && y <= 41;
+              if (rivet) {
+                tTech[y * TEX_SIZE + x] = packRGB(180, 190, 208);
+              } else if (inScreen) {
+                const scan = (y & 1) ? 0.8 : 1.0;
+                const gridLine = (x === 20 || x === 43 || y === 22 || y === 41);
+                if (gridLine) {
+                  tTech[y * TEX_SIZE + x] = packRGB(40, 95, 110);
+                } else {
+                  const wave = Math.abs((y - 31) - Math.round(Math.sin(x * 0.45) * 5)) <= 1;
+                  tTech[y * TEX_SIZE + x] = wave
+                    ? packRGB(90, 245, 220)
+                    : packRGB(14 * scan, 48 * scan, 58 * scan);
+                }
+              } else if (border) {
+                tTech[y * TEX_SIZE + x] = packRGB(36, 42, 54);
+              } else {
+                tTech[y * TEX_SIZE + x] = packRGB(74 + streak, 84 + streak, 102 + streak);
+              }
+            }
+          }
+        }
+        wallTextures[3] = tTech;
+
+        // --- Wall 4: Illuminated EXIT Portal Gate ---
+        const tExit = new Uint32Array(TEX_SIZE * TEX_SIZE);
+        for (let y = 0; y < TEX_SIZE; y++) {
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const dx = x - 31.5;
+            const dy = y - 33;
+            const r = Math.hypot(dx, dy);
+            const frame = x < 6 || x >= 58 || y < 6;
+            if (frame) {
+              const gold = ((x + y) & 4) ? 195 : 135;
+              tExit[y * TEX_SIZE + x] = packRGB(gold, gold * 0.78, 36);
+            } else if (r < 22) {
+              const ring = Math.sin(r * 0.65) * 0.5 + 0.5;
+              const core = Math.max(0, 1 - r / 22);
+              tExit[y * TEX_SIZE + x] = packRGB(
+                35 + core * 180,
+                185 + ring * 55,
+                165 + core * 85
+              );
+            } else {
+              tExit[y * TEX_SIZE + x] = packRGB(26, 48, 46);
+            }
+          }
+        }
+        wallTextures[4] = tExit;
+
+        // --- Floor Texture: Flagstone Hex/Checkered Dungeon Slate ---
+        for (let y = 0; y < TEX_SIZE; y++) {
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const gx = x % 32;
+            const gy = y % 32;
+            const checker = (((x >> 5) + (y >> 5)) & 1) ? 8 : -4;
+            const seam = gx === 0 || gy === 0;
+            const n = (rand01() - 0.5) * 12;
+            if (seam) {
+              floorTex[y * TEX_SIZE + x] = packRGB(22, 25, 33);
+            } else {
+              floorTex[y * TEX_SIZE + x] = packRGB(52 + checker + n, 56 + checker + n, 68 + checker + n);
+            }
+          }
+        }
+
+        // --- Ceiling Texture: Ribbed Dark Industrial Vault + Light Grate ---
+        for (let y = 0; y < TEX_SIZE; y++) {
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const beam = (x < 4 || x >= 60 || y < 4 || y >= 60);
+            const lamp = (x >= 26 && x <= 37 && y >= 26 && y <= 37);
+            const n = (rand01() - 0.5) * 8;
+            if (lamp) {
+              ceilTex[y * TEX_SIZE + x] = packRGB(145, 165, 190);
+            } else if (beam) {
+              ceilTex[y * TEX_SIZE + x] = packRGB(20 + n, 22 + n, 29 + n);
+            } else {
+              const rib = (y % 8 === 0) ? -7 : 0;
+              ceilTex[y * TEX_SIZE + x] = packRGB(34 + rib + n, 38 + rib + n, 50 + rib + n);
+            }
+          }
+        }
+      }
+
+      // ============================================================================
+      // 3. Procedural 64x64 2D Pixel-Art Billboard Sprites (0 = Transparent)
+      // ============================================================================
+      const spriteSheets = {};
+
+      function createSpriteCanvas(drawFn) {
+        const buf = new Uint32Array(TEX_SIZE * TEX_SIZE); // 0 = transparent pixel
+        const plot = (x, y, r, g, b) => {
+          if (x >= 0 && x < TEX_SIZE && y >= 0 && y < TEX_SIZE) {
+            buf[y * TEX_SIZE + x] = packRGB(r, g, b);
+          }
+        };
+        const rect = (x0, y0, w, h, r, g, b) => {
+          for (let yy = y0; yy < y0 + h; yy++) {
+            for (let xx = x0; xx < x0 + w; xx++) {
+              plot(xx, yy, r, g, b);
+            }
+          }
+        };
+        const circle = (cx, cy, rad, r, g, b) => {
+          const r2 = rad * rad;
+          for (let yy = Math.floor(cy - rad); yy <= Math.ceil(cy + rad); yy++) {
+            for (let xx = Math.floor(cx - rad); xx <= Math.ceil(cx + rad); xx++) {
+              if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) <= r2) {
+                plot(xx, yy, r, g, b);
+              }
+            }
+          }
+        };
+        drawFn({ plot, rect, circle });
+        return buf;
+      }
+
+      function buildGuardSprite(stepPhase, hitFlash = false) {
+        return createSpriteCanvas(({ rect, circle, plot }) => {
+          const tint = (r, g, b) => hitFlash ? [255, 240, 220] : [r, g, b];
+          // Boots & marching legs
+          const leftY = stepPhase === 0 ? 46 : 43;
+          const rightY = stepPhase === 0 ? 43 : 46;
+          rect(22, leftY, 7, 14, ...tint(52, 62, 54));
+          rect(35, rightY, 7, 14, ...tint(52, 62, 54));
+          rect(21, leftY + 11, 8, 5, ...tint(28, 30, 34));
+          rect(35, rightY + 11, 8, 5, ...tint(28, 30, 34));
+
+          // Torso & tactical chestplate
+          rect(20, 24, 24, 21, ...tint(68, 86, 72));
+          rect(23, 26, 18, 15, ...tint(92, 112, 98));
+          // Belt & buckle
+          rect(20, 42, 24, 3, ...tint(36, 32, 28));
+          rect(30, 42, 4, 3, ...tint(218, 175, 52));
+
+          // Shoulders & arms holding plasma rifle
+          rect(14, 25, 6, 14, ...tint(64, 80, 68));
+          rect(44, 25, 6, 14, ...tint(64, 80, 68));
+          rect(17, 34, 30, 5, ...tint(38, 42, 52)); // Rifle body
+          rect(28, 35, 6, 2, ...tint(245, 90, 70));  // Weapon core glow
+
+          // Helmet & glowing crimson visor
+          circle(32, 16, 9, ...tint(76, 92, 84));
+          rect(23, 10, 18, 5, ...tint(96, 114, 104));
+          rect(25, 15, 14, 4, ...(hitFlash ? [255, 255, 255] : [235, 42, 52]));
+          plot(27, 16, 255, 190, 190);
+        });
+      }
+
+      function buildDemonSprite(stepPhase, hitFlash = false) {
+        return createSpriteCanvas(({ rect, circle }) => {
+          const tint = (r, g, b) => hitFlash ? [255, 235, 235] : [r, g, b];
+          const lOff = stepPhase === 0 ? 0 : -3;
+          const rOff = stepPhase === 0 ? -3 : 0;
+          // Muscular legs & claws
+          rect(20, 44 + lOff, 8, 15, ...tint(138, 30, 42));
+          rect(36, 44 + rOff, 8, 15, ...tint(138, 30, 42));
+          // Broad demonic torso
+          circle(32, 31, 14, ...tint(168, 38, 50));
+          circle(32, 32, 9, ...tint(198, 62, 62));
+          // Horned head
+          circle(32, 16, 9, ...tint(155, 32, 44));
+          rect(20, 6, 4, 8, ...tint(220, 205, 175));
+          rect(40, 6, 4, 8, ...tint(220, 205, 175));
+          // Glowing golden eyes & fangs
+          rect(26, 14, 4, 3, ...(hitFlash ? [255, 255, 255] : [255, 220, 45]));
+          rect(34, 14, 4, 3, ...(hitFlash ? [255, 255, 255] : [255, 220, 45]));
+          // Claws raised
+          rect(11, 24 - lOff, 7, 13, ...tint(152, 34, 46));
+          rect(46, 24 - rOff, 7, 13, ...tint(152, 34, 46));
+          rect(11, 36 - lOff, 5, 4, ...tint(255, 145, 50));
+          rect(48, 36 - rOff, 5, 4, ...tint(255, 145, 50));
+        });
+      }
+
+      function buildCorpseSprite(isDemon) {
+        return createSpriteCanvas(({ rect, circle }) => {
+          const c1 = isDemon ? [125, 26, 36] : [58, 72, 62];
+          const c2 = isDemon ? [90, 16, 24] : [130, 24, 30];
+          circle(32, 56, 14, ...c2);
+          rect(14, 51, 36, 9, ...c1);
+          circle(22, 53, 6, ...c1);
+        });
+      }
+
+      function generateSprites() {
+        spriteSheets.guard0 = buildGuardSprite(0, false);
+        spriteSheets.guard1 = buildGuardSprite(1, false);
+        spriteSheets.guardHit = buildGuardSprite(0, true);
+        spriteSheets.guardDead = buildCorpseSprite(false);
+
+        spriteSheets.demon0 = buildDemonSprite(0, false);
+        spriteSheets.demon1 = buildDemonSprite(1, false);
+        spriteSheets.demonHit = buildDemonSprite(0, true);
+        spriteSheets.demonDead = buildCorpseSprite(true);
+
+        // Medkit (+25 HP)
+        spriteSheets.medkit = createSpriteCanvas(({ rect }) => {
+          rect(17, 34, 30, 24, 226, 232, 240);
+          rect(19, 36, 26, 20, 248, 250, 255);
+          rect(25, 30, 14, 4, 140, 152, 168);
+          // Bold Red Cross
+          rect(29, 39, 6, 14, 228, 38, 52);
+          rect(25, 43, 14, 6, 228, 38, 52);
+        });
+
+        // Ammo Crate (+16 Ammo)
+        spriteSheets.ammo = createSpriteCanvas(({ rect }) => {
+          rect(16, 36, 32, 22, 64, 82, 52);
+          rect(18, 38, 28, 18, 84, 106, 66);
+          rect(16, 41, 32, 3, 46, 58, 38);
+          // Brass bullet icons
+          for (let b = 0; b < 4; b++) {
+            const bx = 22 + b * 6;
+            rect(bx, 45, 3, 8, 224, 178, 54);
+            rect(bx, 43, 3, 2, 245, 215, 110);
+          }
+        });
+
+        // Golden Bonus Chalice (+250 Score)
+        spriteSheets.treasure = createSpriteCanvas(({ rect, circle }) => {
+          rect(24, 53, 16, 5, 214, 162, 36);
+          rect(30, 44, 4, 10, 235, 188, 52);
+          circle(32, 37, 9, 250, 208, 64);
+          rect(23, 28, 18, 6, 255, 232, 110);
+          rect(30, 34, 4, 4, 46, 210, 190); // Emerald gem
+        });
+
+        // Floating EXIT Hologram Beacon
+        spriteSheets.exitBeacon = createSpriteCanvas(({ circle, rect }) => {
+          circle(32, 32, 18, 24, 168, 152);
+          circle(32, 32, 13, 62, 238, 212);
+          circle(32, 32, 7, 225, 255, 245);
+          rect(22, 52, 20, 4, 215, 175, 48);
+        });
+      }
+
+      // ============================================================================
+      // 4. Web Audio API — Procedural Retro FPS Sound Synthesizer
+      // ============================================================================
+      const sfx = {
+        ctx: null,
+        enabled: true,
+        ensure() {
+          if (!this.enabled) return null;
+          if (!this.ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return null;
+            this.ctx = new AC();
+          }
+          if (this.ctx.state === "suspended") {
+            this.ctx.resume().catch(() => {});
+          }
+          return this.ctx;
+        },
+        shoot() {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+
+          // 1. White-noise shotgun blast burst
+          const bufLen = Math.floor(ac.sampleRate * 0.22);
+          const noiseBuf = ac.createBuffer(1, bufLen, ac.sampleRate);
+          const data = noiseBuf.getChannelData(0);
+          for (let i = 0; i < bufLen; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufLen, 1.8);
+          }
+          const noise = ac.createBufferSource();
+          noise.buffer = noiseBuf;
+
+          const filter = ac.createBiquadFilter();
+          filter.type = "bandpass";
+          filter.frequency.setValueAtTime(1100, now);
+          filter.frequency.exponentialRampToValueAtTime(240, now + 0.2);
+          filter.Q.value = 0.8;
+
+          const nGain = ac.createGain();
+          nGain.gain.setValueAtTime(0.34, now);
+          nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+
+          noise.connect(filter);
+          filter.connect(nGain);
+          nGain.connect(ac.destination);
+          noise.start(now);
+
+          // 2. Low-end punch oscillator
+          const osc = ac.createOscillator();
+          const oGain = ac.createGain();
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(185, now);
+          osc.frequency.exponentialRampToValueAtTime(38, now + 0.16);
+          oGain.gain.setValueAtTime(0.30, now);
+          oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+          osc.connect(oGain);
+          oGain.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        },
+        dryFire() {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(780, now);
+          g.gain.setValueAtTime(0.09, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+          osc.connect(g);
+          g.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + 0.05);
+        },
+        enemyHit(killed) {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(killed ? 240 : 320, now);
+          osc.frequency.exponentialRampToValueAtTime(killed ? 55 : 140, now + (killed ? 0.28 : 0.11));
+          g.gain.setValueAtTime(0.18, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + (killed ? 0.29 : 0.12));
+          osc.connect(g);
+          g.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + (killed ? 0.3 : 0.13));
+        },
+        pickup() {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+          [523.25, 659.25, 783.99].forEach((freq, idx) => {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = "triangle";
+            osc.frequency.setValueAtTime(freq, now + idx * 0.055);
+            g.gain.setValueAtTime(0.14, now + idx * 0.055);
+            g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.055 + 0.12);
+            osc.connect(g);
+            g.connect(ac.destination);
+            osc.start(now + idx * 0.055);
+            osc.stop(now + idx * 0.055 + 0.13);
+          });
+        },
+        hurt() {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(125, now);
+          osc.frequency.exponentialRampToValueAtTime(48, now + 0.18);
+          g.gain.setValueAtTime(0.2, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+          osc.connect(g);
+          g.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + 0.2);
+        },
+        victory() {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+          [440, 554.37, 659.25, 880].forEach((freq, idx) => {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = "triangle";
+            const t0 = now + idx * 0.09;
+            osc.frequency.setValueAtTime(freq, t0);
+            g.gain.setValueAtTime(0.18, t0);
+            g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.32);
+            osc.connect(g);
+            g.connect(ac.destination);
+            osc.start(t0);
+            osc.stop(t0 + 0.34);
+          });
+        }
+      };
+
+      // ============================================================================
+      // 5. Multi-Level Handcrafted & Verified 20x20 Dungeon Maps
+      // ============================================================================
+      const LEVELS = [
+        {
+          name: "SECTOR 01 · 古堡前哨",
+          start: { x: 2.5, y: 2.5, angle: 0 },
+          exit: { x: 18.2, y: 17.5 },
+          grid: [
+            [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+            [2,0,0,0,0,2,0,0,0,0,0,0,3,0,0,0,0,0,0,2],
+            [2,0,0,0,0,0,0,0,1,0,1,0,3,0,2,2,0,2,0,2],
+            [2,0,0,0,0,2,0,1,1,0,1,0,0,0,2,0,0,2,0,2],
+            [2,2,0,2,2,2,0,0,0,0,0,0,3,0,0,0,0,0,0,2],
+            [1,0,0,0,0,1,1,1,0,1,1,1,3,3,0,3,3,3,0,2],
+            [1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,3,0,2],
+            [1,0,1,0,0,1,0,2,2,0,2,2,0,1,1,1,0,0,0,2],
+            [1,0,0,0,0,1,0,2,0,0,0,2,0,1,0,0,0,1,0,2],
+            [1,1,0,1,1,1,0,0,0,0,0,0,0,0,0,3,0,1,0,2],
+            [2,0,0,0,0,0,0,2,0,0,0,2,0,1,0,0,0,1,0,2],
+            [2,0,2,2,0,1,0,2,2,0,2,2,0,1,1,0,1,1,0,2],
+            [2,0,2,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,2],
+            [2,0,0,0,0,1,1,1,0,1,1,3,3,3,0,3,3,1,1,2],
+            [2,0,1,1,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,2],
+            [2,0,0,1,0,2,2,0,2,2,0,0,0,2,2,0,3,3,0,2],
+            [2,2,0,0,0,2,0,0,0,2,0,3,0,2,0,0,0,3,0,2],
+            [2,0,0,1,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,4],
+            [2,0,0,1,0,2,0,0,0,2,0,3,0,2,0,0,0,3,4,4],
+            [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+          ],
+          enemies: [
+            { x: 6.5, y: 2.5, kind: "guard" },
+            { x: 9.5, y: 4.5, kind: "guard" },
+            { x: 3.5, y: 7.5, kind: "guard" },
+            { x: 9.5, y: 9.5, kind: "demon" },
+            { x: 15.5, y: 4.5, kind: "guard" },
+            { x: 15.5, y: 10.5, kind: "demon" },
+            { x: 7.5, y: 16.5, kind: "guard" },
+            { x: 16.2, y: 16.8, kind: "demon" }
+          ],
+          items: [
+            { x: 11.5, y: 1.5, kind: "ammo" },
+            { x: 1.5, y: 8.5, kind: "medkit" },
+            { x: 9.5, y: 8.5, kind: "treasure" },
+            { x: 18.5, y: 2.5, kind: "medkit" },
+            { x: 3.5, y: 12.5, kind: "ammo" },
+            { x: 15.5, y: 8.5, kind: "ammo" },
+            { x: 1.8, y: 17.5, kind: "treasure" },
+            { x: 12.5, y: 14.5, kind: "medkit" },
+            { x: 14.8, y: 17.5, kind: "ammo" }
+          ]
+        },
+        {
+          name: "SECTOR 02 · 核心反应堆",
+          start: { x: 2.5, y: 17.5, angle: -Math.PI / 2 },
+          exit: { x: 17.8, y: 2.2 },
+          grid: [
+            [3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],
+            [3,0,0,0,3,0,0,0,0,0,3,0,0,0,0,3,0,0,4,3],
+            [3,0,2,0,0,0,2,2,0,0,0,0,1,1,0,0,0,0,4,3],
+            [3,0,2,0,3,0,2,0,0,2,3,0,1,0,0,3,0,3,3,3],
+            [3,0,0,0,3,0,0,0,0,0,3,0,0,0,0,3,0,0,0,3],
+            [3,3,0,3,3,1,1,0,1,1,3,3,0,3,3,3,1,1,0,3],
+            [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+            [1,0,1,1,0,2,0,3,3,0,3,3,0,2,0,1,1,1,0,1],
+            [1,0,1,0,0,2,0,3,0,0,0,3,0,2,0,0,0,1,0,1],
+            [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1],
+            [1,1,0,1,1,2,0,3,0,0,0,3,0,2,0,0,0,1,0,1],
+            [2,0,0,0,0,2,0,3,3,0,3,3,0,2,0,1,1,1,0,1],
+            [2,0,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2],
+            [2,0,0,2,0,1,1,0,1,1,1,0,2,2,0,2,2,0,2,2],
+            [2,2,0,0,0,1,0,0,0,0,1,0,0,0,0,0,2,0,0,2],
+            [2,0,0,2,0,0,0,3,3,0,0,0,2,0,3,0,0,0,0,2],
+            [2,0,0,2,2,2,0,0,0,0,2,2,2,0,3,0,2,2,0,2],
+            [2,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,2],
+            [2,0,0,2,0,0,0,2,0,0,2,0,0,0,3,0,0,0,0,2],
+            [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+          ],
+          enemies: [
+            { x: 2.5, y: 14.5, kind: "guard" },
+            { x: 7.5, y: 16.5, kind: "guard" },
+            { x: 9.5, y: 9.5, kind: "demon" },
+            { x: 3.5, y: 8.5, kind: "demon" },
+            { x: 14.5, y: 15.5, kind: "guard" },
+            { x: 16.5, y: 9.5, kind: "demon" },
+            { x: 7.5, y: 3.5, kind: "guard" },
+            { x: 13.5, y: 3.5, kind: "demon" },
+            { x: 16.5, y: 2.5, kind: "demon" }
+          ],
+          items: [
+            { x: 5.5, y: 17.5, kind: "ammo" },
+            { x: 8.5, y: 14.5, kind: "medkit" },
+            { x: 9.5, y: 8.5, kind: "treasure" },
+            { x: 1.5, y: 6.5, kind: "medkit" },
+            { x: 12.5, y: 12.5, kind: "ammo" },
+            { x: 18.5, y: 12.5, kind: "medkit" },
+            { x: 2.5, y: 1.5, kind: "treasure" },
+            { x: 12.5, y: 6.5, kind: "ammo" },
+            { x: 16.5, y: 4.5, kind: "medkit" }
+          ]
+        }
+      ];
+
+      // ============================================================================
+      // 6. Game World & Player State
+      // ============================================================================
+      const keys = Object.create(null);
+      let toastTimer = null;
+
+      const game = {
+        levelIdx: 0,
+        map: [],
+        mapW: 20,
+        mapH: 20,
+        exitPos: { x: 18.2, y: 17.5 },
+
+        // Player kinematics & camera plane (FOV ~66 deg, ZERO fisheye)
+        posX: 2.5,
+        posY: 2.5,
+        dirX: 1,
+        dirY: 0,
+        planeX: 0,
+        planeY: 0.66,
+        angle: 0,
+
+        // Combat & stats
+        health: 100,
+        ammo: 32,
+        score: 0,
+        kills: 0,
+        totalEnemies: 0,
+        shotsFired: 0,
+        shotsHit: 0,
+        elapsedSec: 0,
+        hasInteracted: false, // Grace patrol mode until first key/click so player won't die idle
+
+        // Weapon & screen FX
+        walkPhase: 0,
+        fireAnim: 0,          // > 0 during recoil & pump animation
+        muzzleFlash: 0,       // > 0 during bright flash & dynamic dungeon light
+        hurtFlash: 0,         // Red vignette alpha
+        pickupFlash: 0,       // Emerald/gold vignette alpha
+        smokeParticles: [],
+
+        // Entities
+        enemies: [],
+        items: [],
+        state: "playing"      // "playing" | "victory" | "gameover"
+      };
+
+      function setPlayerAngle(rad) {
+        game.angle = rad;
+        game.dirX = Math.cos(rad);
+        game.dirY = Math.sin(rad);
+        game.planeX = -game.dirY * 0.66;
+        game.planeY = game.dirX * 0.66;
+      }
+
+      function showToast(text, color = "#f4be37") {
+        const el = document.getElementById("toastMsg");
+        el.textContent = text;
+        el.style.color = color;
+        el.style.borderColor = color;
+        el.classList.add("visible");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove("visible"), 1600);
+      }
+
+      function loadLevel(idx, keepScore = false) {
+        const lvl = LEVELS[idx % LEVELS.length];
+        game.levelIdx = idx % LEVELS.length;
+        game.map = lvl.grid.map((row) => row.slice());
+        game.mapH = game.map.length;
+        game.mapW = game.map[0].length;
+        game.exitPos = { x: lvl.exit.x, y: lvl.exit.y };
+
+        game.posX = lvl.start.x;
+        game.posY = lvl.start.y;
+        setPlayerAngle(lvl.start.angle);
+
+        game.health = 100;
+        game.ammo = 32;
+        if (!keepScore) game.score = 0;
+        game.kills = 0;
+        game.shotsFired = 0;
+        game.shotsHit = 0;
+        game.elapsedSec = 0;
+        game.fireAnim = 0;
+        game.muzzleFlash = 0;
+        game.hurtFlash = 0;
+        game.pickupFlash = 0;
+        game.state = "playing";
+
+        game.enemies = lvl.enemies.map((e, id) => ({
+          id,
+          x: e.x,
+          y: e.y,
+          anchorX: e.x,
+          anchorY: e.y,
+          kind: e.kind,
+          hp: e.kind === "demon" ? 3 : 2,
+          speed: e.kind === "demon" ? 1.85 : 1.32,
+          alive: true,
+          alerted: false,
+          hitTimer: 0,
+          attackCooldown: 0.6,
+          animTime: id * 0.7
+        }));
+        game.totalEnemies = game.enemies.length;
+
+        game.items = lvl.items.map((it) => ({
+          x: it.x,
+          y: it.y,
+          kind: it.kind,
+          collected: false
+        }));
+
+        document.getElementById("levelBadge").textContent = lvl.name;
+        document.getElementById("endModal").classList.remove("open");
+        updateStatusHUD(60);
+      }
+
+      // ============================================================================
+      // 7. Wall-Sliding Collision & Line-of-Sight Helper
+      // ============================================================================
+      function isWallAt(wx, wy) {
+        const mx = Math.floor(wx);
+        const my = Math.floor(wy);
+        if (mx < 0 || mx >= game.mapW || my < 0 || my >= game.mapH) return true;
+        return game.map[my][mx] > 0;
+      }
+
+      function canOccupy(nx, ny, radius) {
+        return (
+          !isWallAt(nx - radius, ny - radius) &&
+          !isWallAt(nx + radius, ny - radius) &&
+          !isWallAt(nx - radius, ny + radius) &&
+          !isWallAt(nx + radius, ny + radius)
+        );
+      }
+
+      function moveWithWallSlide(entity, dx, dy, radius) {
+        if (canOccupy(entity.x + dx, entity.y, radius)) {
+          entity.x += dx;
+        }
+        if (canOccupy(entity.x, entity.y + dy, radius)) {
+          entity.y += dy;
+        }
+      }
+
+      function hasLineOfSight(x0, y0, x1, y1) {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const dist = Math.hypot(dx, dy);
+        const steps = Math.ceil(dist * 5);
+        for (let i = 1; i < steps; i++) {
+          const u = i / steps;
+          if (isWallAt(x0 + dx * u, y0 + dy * u)) return false;
+        }
+        return true;
+      }
+
+      // ============================================================================
+      // 8. Combat — Hitscan Weapon Firing against Z-Occluded Enemies
+      // ============================================================================
+      function fireWeapon() {
+        if (game.state !== "playing") return;
+        if (game.fireAnim > 0.14) return; // Rate of fire cooldown
+        game.hasInteracted = true;
+
+        if (game.ammo <= 0) {
+          sfx.dryFire();
+          showToast("弹药耗尽！寻找迷宫中的绿色弹药箱", "#ef4444");
+          game.fireAnim = 0.16;
+          return;
+        }
+
+        game.ammo--;
+        game.shotsFired++;
+        game.fireAnim = 0.30;
+        game.muzzleFlash = 0.11;
+        sfx.shoot();
+
+        // Spawn barrel smoke particles
+        for (let i = 0; i < 6; i++) {
+          game.smokeParticles.push({
+            ox: (Math.random() - 0.5) * 24,
+            oy: -Math.random() * 14,
+            vx: (Math.random() - 0.5) * 45,
+            vy: -35 - Math.random() * 45,
+            life: 0.35 + Math.random() * 0.2
+          });
+        }
+
+        // Alert nearby enemies on gunfire
+        for (const e of game.enemies) {
+          if (e.alive && Math.hypot(e.x - game.posX, e.y - game.posY) < 10.5) {
+            e.alerted = true;
+          }
+        }
+
+        // Center ray wall distance via DDA (so shots NEVER pierce walls!)
+        const wallDistCenter = zBuffer[FB_W >> 1] || 30;
+
+        // Find closest enemy intersecting aim cone in front of wallDistCenter
+        let bestEnemy = null;
+        let bestDist = wallDistCenter;
+
+        for (const e of game.enemies) {
+          if (!e.alive) continue;
+          const vx = e.x - game.posX;
+          const vy = e.y - game.posY;
+          const forwardDist = vx * game.dirX + vy * game.dirY;
+          if (forwardDist <= 0.15 || forwardDist >= bestDist) continue;
+
+          const lateralOffset = Math.abs(vx * (-game.dirY) + vy * game.dirX);
+          const hitRadius = e.kind === "demon" ? 0.44 : 0.38;
+          if (lateralOffset <= hitRadius && hasLineOfSight(game.posX, game.posY, e.x, e.y)) {
+            bestDist = forwardDist;
+            bestEnemy = e;
+          }
+        }
+
+        if (bestEnemy) {
+          game.shotsHit++;
+          bestEnemy.hp--;
+          bestEnemy.hitTimer = 0.16;
+          bestEnemy.alerted = true;
+
+          if (bestEnemy.hp <= 0) {
+            bestEnemy.alive = false;
+            game.kills++;
+            const pts = bestEnemy.kind === "demon" ? 200 : 100;
+            game.score += pts;
+            sfx.enemyHit(true);
+            showToast(`击毙${bestEnemy.kind === "demon" ? "猩红恶魔" : "巡逻卫兵"} +${pts} PTS`, "#f4be37");
+          } else {
+            game.score += 25;
+            sfx.enemyHit(false);
+          }
+        }
+      }
+
+      // ============================================================================
+      // 9. Core Software Renderer: Floor/Ceiling + DDA Walls + Z-Buffered Sprites
+      // ============================================================================
+      function render3DScene(nowSec) {
+        const halfH = FB_H >> 1;
+        const flashBoost = game.muzzleFlash > 0 ? 0.28 : 0;
+
+        // --- A. Perspective-Correct Floor & Ceiling Raycasting ---
+        const rayDirX0 = game.dirX - game.planeX;
+        const rayDirY0 = game.dirY - game.planeY;
+        const rayDirX1 = game.dirX + game.planeX;
+        const rayDirY1 = game.dirY + game.planeY;
+        const stepScaleX = (rayDirX1 - rayDirX0) / FB_W;
+        const stepScaleY = (rayDirY1 - rayDirY0) / FB_W;
+
+        for (let y = halfH + 1; y < FB_H; y++) {
+          const p = y - halfH;
+          const rowDistance = (0.5 * FB_H) / p;
+          const fog = Math.min(1.15, Math.exp(-rowDistance * 0.16) + flashBoost * Math.exp(-rowDistance * 0.28));
+
+          let floorX = game.posX + rowDistance * rayDirX0;
+          let floorY = game.posY + rowDistance * rayDirY0;
+          const fStepX = rowDistance * stepScaleX;
+          const fStepY = rowDistance * stepScaleY;
+
+          const floorRowOffset = y * FB_W;
+          const ceilRowOffset = (FB_H - 1 - y) * FB_W;
+
+          for (let x = 0; x < FB_W; x++) {
+            const tx = ((floorX * TEX_SIZE) | 0) & (TEX_SIZE - 1);
+            const ty = ((floorY * TEX_SIZE) | 0) & (TEX_SIZE - 1);
+            const tIdx = (ty << 6) + tx;
+
+            fb32[floorRowOffset + x] = shadeColor(floorTex[tIdx], fog * 0.92);
+            fb32[ceilRowOffset + x] = shadeColor(ceilTex[tIdx], fog * 0.78);
+
+            floorX += fStepX;
+            floorY += fStepY;
+          }
+        }
+
+        // Horizon center scanline fill
+        const horizonColor = packRGB(6, 8, 14);
+        const hOffset = halfH * FB_W;
+        for (let x = 0; x < FB_W; x++) {
+          fb32[hOffset + x] = horizonColor;
+        }
+
+        // --- B. Classic Grid DDA Wall Raycasting (Zero Fisheye!) ---
+        for (let x = 0; x < FB_W; x++) {
+          const cameraX = (2 * x) / FB_W - 1;
+          const rayDirX = game.dirX + game.planeX * cameraX;
+          const rayDirY = game.dirY + game.planeY * cameraX;
+
+          let mapX = Math.floor(game.posX);
+          let mapY = Math.floor(game.posY);
+
+          const deltaDistX = rayDirX === 0 ? 1e30 : Math.abs(1 / rayDirX);
+          const deltaDistY = rayDirY === 0 ? 1e30 : Math.abs(1 / rayDirY);
+
+          let stepX, stepY, sideDistX, sideDistY;
+          if (rayDirX < 0) {
+            stepX = -1;
+            sideDistX = (game.posX - mapX) * deltaDistX;
+          } else {
+            stepX = 1;
+            sideDistX = (mapX + 1.0 - game.posX) * deltaDistX;
+          }
+          if (rayDirY < 0) {
+            stepY = -1;
+            sideDistY = (game.posY - mapY) * deltaDistY;
+          } else {
+            stepY = 1;
+            sideDistY = (mapY + 1.0 - game.posY) * deltaDistY;
+          }
+
+          let hit = 0;
+          let side = 0;
+          let steps = 0;
+
+          while (hit === 0 && steps < 64) {
+            steps++;
+            if (sideDistX < sideDistY) {
+              sideDistX += deltaDistX;
+              mapX += stepX;
+              side = 0;
+            } else {
+              sideDistY += deltaDistY;
+              mapY += stepY;
+              side = 1;
+            }
+            if (mapX < 0 || mapX >= game.mapW || mapY < 0 || mapY >= game.mapH) {
+              hit = 2;
+              break;
+            }
+            const cell = game.map[mapY][mapX];
+            if (cell > 0) {
+              hit = cell;
+            }
+          }
+
+          // Orthogonal camera-plane distance -> strictly eliminates fisheye distortion
+          let perpWallDist = side === 0 ? (sideDistX - deltaDistX) : (sideDistY - deltaDistY);
+          if (perpWallDist < 0.05) perpWallDist = 0.05;
+          zBuffer[x] = perpWallDist;
+
+          const lineHeight = (FB_H / perpWallDist) | 0;
+          let drawStart = (-lineHeight >> 1) + halfH;
+          if (drawStart < 0) drawStart = 0;
+          let drawEnd = (lineHeight >> 1) + halfH;
+          if (drawEnd >= FB_H) drawEnd = FB_H - 1;
+
+          // Exact wall hit coordinate for u-texel
+          let wallX = side === 0
+            ? game.posY + perpWallDist * rayDirY
+            : game.posX + perpWallDist * rayDirX;
+          wallX -= Math.floor(wallX);
+
+          let texX = (wallX * TEX_SIZE) | 0;
+          if ((side === 0 && rayDirX > 0) || (side === 1 && rayDirY < 0)) {
+            texX = TEX_SIZE - texX - 1;
+          }
+
+          const tex = wallTextures[hit] || wallTextures[1];
+          // Directional N/S vs E/W shading + distance fog + glowing EXIT self-illumination
+          const orientShade = side === 1 ? 0.68 : 1.0;
+          const baseFog = Math.exp(-perpWallDist * 0.135);
+          const light = hit === 4
+            ? Math.min(1.25, 0.55 + 0.55 * baseFog + Math.sin(nowSec * 4) * 0.1)
+            : Math.min(1.25, orientShade * baseFog + flashBoost * Math.exp(-perpWallDist * 0.25));
+
+          const stepTex = TEX_SIZE / Math.max(lineHeight, 1);
+          let texPos = (drawStart - halfH + (lineHeight >> 1)) * stepTex;
+
+          for (let y = drawStart; y <= drawEnd; y++) {
+            const texY = (texPos | 0) & (TEX_SIZE - 1);
+            texPos += stepTex;
+            const rawColor = tex[(texY << 6) + texX];
+            fb32[y * FB_W + x] = shadeColor(rawColor, light);
+          }
+        }
+
+        // --- C. 2D Billboard Sprites with Strict Per-Column Z-Buffer Occlusion ---
+        const renderList = [];
+
+        for (const e of game.enemies) {
+          let sheet;
+          if (!e.alive) {
+            sheet = e.kind === "demon" ? spriteSheets.demonDead : spriteSheets.guardDead;
+          } else if (e.hitTimer > 0) {
+            sheet = e.kind === "demon" ? spriteSheets.demonHit : spriteSheets.guardHit;
+          } else {
+            const frame = ((e.animTime * 4) | 0) & 1;
+            sheet = e.kind === "demon"
+              ? (frame ? spriteSheets.demon1 : spriteSheets.demon0)
+              : (frame ? spriteSheets.guard1 : spriteSheets.guard0);
+          }
+          const dx = e.x - game.posX;
+          const dy = e.y - game.posY;
+          renderList.push({
+            x: e.x,
+            y: e.y,
+            distSq: dx * dx + dy * dy,
+            tex: sheet,
+            selfLit: e.hitTimer > 0 ? 1.25 : 0,
+            vShift: 0
+          });
+        }
+
+        for (const it of game.items) {
+          if (it.collected) continue;
+          const dx = it.x - game.posX;
+          const dy = it.y - game.posY;
+          const bob = Math.sin(nowSec * 3.5 + it.x) * 10;
+          renderList.push({
+            x: it.x,
+            y: it.y,
+            distSq: dx * dx + dy * dy,
+            tex: spriteSheets[it.kind],
+            selfLit: 0.25,
+            vShift: bob
+          });
+        }
+
+        // Floating EXIT beacon in front of exit portal
+        {
+          const dx = game.exitPos.x - game.posX;
+          const dy = game.exitPos.y - game.posY;
+          renderList.push({
+            x: game.exitPos.x,
+            y: game.exitPos.y,
+            distSq: dx * dx + dy * dy,
+            tex: spriteSheets.exitBeacon,
+            selfLit: 0.85,
+            vShift: Math.sin(nowSec * 4) * 12
+          });
+        }
+
+        // Painter's order: farthest to nearest
+        renderList.sort((a, b) => b.distSq - a.distSq);
+
+        const invDet = 1.0 / (game.planeX * game.dirY - game.dirX * game.planeY);
+
+        for (let i = 0; i < renderList.length; i++) {
+          const sp = renderList[i];
+          const relX = sp.x - game.posX;
+          const relY = sp.y - game.posY;
+
+          const transformX = invDet * (game.dirY * relX - game.dirX * relY);
+          const transformY = invDet * (-game.planeY * relX + game.planeX * relY);
+          if (transformY <= 0.14) continue; // Behind camera
+
+          const spriteScreenX = ((FB_W * 0.5) * (1 + transformX / transformY)) | 0;
+          const spriteH = Math.abs((FB_H / transformY) | 0);
+          const spriteW = spriteH;
+          const vMoveScreen = (sp.vShift / transformY) | 0;
+
+          let drawStartY = (-spriteH >> 1) + halfH + vMoveScreen;
+          const rawStartY = drawStartY;
+          if (drawStartY < 0) drawStartY = 0;
+          let drawEndY = (spriteH >> 1) + halfH + vMoveScreen;
+          if (drawEndY >= FB_H) drawEndY = FB_H - 1;
+
+          const rawStartX = (-spriteW >> 1) + spriteScreenX;
+          let drawStartX = rawStartX;
+          if (drawStartX < 0) drawStartX = 0;
+          let drawEndX = (spriteW >> 1) + spriteScreenX;
+          if (drawEndX >= FB_W) drawEndX = FB_W - 1;
+
+          const spFog = Math.min(1.25, Math.exp(-transformY * 0.125) + sp.selfLit + flashBoost * 0.5);
+
+          for (let stripe = drawStartX; stripe <= drawEndX; stripe++) {
+            // Strict Z-Buffer check against wall distance so sprites NEVER clip/bleed through walls
+            if (transformY >= zBuffer[stripe]) continue;
+
+            const texX = (((stripe - rawStartX) * TEX_SIZE) / spriteW) | 0;
+            if (texX < 0 || texX >= TEX_SIZE) continue;
+
+            for (let y = drawStartY; y <= drawEndY; y++) {
+              const texY = (((y - rawStartY) * TEX_SIZE) / spriteH) | 0;
+              if (texY < 0 || texY >= TEX_SIZE) continue;
+              const col = sp.tex[(texY << 6) + texX];
+              if (col !== 0) {
+                fb32[y * FB_W + stripe] = shadeColor(col, spFog);
+              }
+            }
+          }
+        }
+
+        // Blit software pixel buffer to viewport canvas
+        bufferCtx.putImageData(imgData, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(bufferCanvas, 0, 0, canvas.width, canvas.height);
+      }
+
+      // ============================================================================
+      // 10. Overlay Rendering: Retro Pixel Weapon, Muzzle Flash, Crosshair & Minimap
+      // ============================================================================
+      function drawRetroWeaponAndFX() {
+        const W = canvas.width;
+        const H = canvas.height;
+        const scale = Math.max(2.2, Math.min(W, H) / 215);
+
+        // Tactical Crosshair at center
+        const cx = W * 0.5;
+        const cy = H * 0.5;
+        ctx.save();
+        ctx.strokeStyle = game.muzzleFlash > 0 ? "#ffe066" : "rgba(90, 242, 220, 0.78)";
+        ctx.lineWidth = 2;
+        const gap = 6 + (game.fireAnim > 0 ? 5 : 0);
+        ctx.beginPath();
+        ctx.moveTo(cx - gap - 8, cy); ctx.lineTo(cx - gap, cy);
+        ctx.moveTo(cx + gap, cy);     ctx.lineTo(cx + gap + 8, cy);
+        ctx.moveTo(cx, cy - gap - 8); ctx.lineTo(cx, cy - gap);
+        ctx.moveTo(cx, cy + gap);     ctx.lineTo(cx, cy + gap + 8);
+        ctx.stroke();
+        ctx.restore();
+
+        // Weapon walk bob & recoil kick
+        const bobX = Math.sin(game.walkPhase) * 9 * scale * 0.3;
+        const bobY = Math.abs(Math.cos(game.walkPhase)) * 6 * scale * 0.3;
+        const recoilY = game.fireAnim > 0 ? Math.sin((game.fireAnim / 0.30) * Math.PI) * 16 * scale * 0.45 : 0;
+
+        const wx = Math.round(W * 0.5 + bobX);
+        const wy = Math.round(H + bobY + recoilY * 0.5);
+
+        ctx.save();
+        const px = (gx, gy, gw, gh, color) => {
+          ctx.fillStyle = color;
+          ctx.fillRect(
+            Math.round(wx + gx * scale),
+            Math.round(wy + gy * scale - recoilY),
+            Math.ceil(gw * scale),
+            Math.ceil(gh * scale)
+          );
+        };
+
+        // 1. Pixel-Art Jagged Muzzle Flash
+        if (game.muzzleFlash > 0) {
+          px(-24, -74, 48, 22, "rgba(255, 140, 25, 0.55)");
+          px(-18, -82, 36, 26, "#ff9f1c");
+          px(-28, -70, 56, 12, "#ffbf3c");
+          px(-11, -88, 22, 30, "#ffe66d");
+          px(-6,  -75, 12, 16, "#ffffff");
+        }
+
+        // 2. Barrel Smoke Puffs
+        for (const p of game.smokeParticles) {
+          const alpha = Math.max(0, p.life * 1.4);
+          ctx.fillStyle = `rgba(210, 218, 230, ${alpha.toFixed(2)})`;
+          ctx.fillRect(wx + p.ox * scale * 0.4, wy - 56 * scale + p.oy * scale * 0.4, 5 * scale, 5 * scale);
+        }
+
+        // 3. Pixel-Art DOOM Combat Shotgun / Heavy Pulse Blaster
+        // Twin barrels & front sight
+        px(-7, -56, 6, 18, "#3e4556");
+        px(1,  -56, 6, 18, "#2e3442");
+        px(-5, -55, 2, 16, "#78849e"); // Barrel highlight
+        px(3,  -55, 2, 16, "#5d6880");
+        px(-1, -60, 2, 5,  "#f4be37"); // Glowing front iron sight
+
+        // Heatshield shroud & glowing energy vents
+        px(-11, -40, 22, 16, "#252a36");
+        px(-9,  -38, 18, 12, "#3a4254");
+        px(-7,  -36, 3,  3,  "#2ec4b6");
+        px(-7,  -31, 3,  3,  "#2ec4b6");
+        px(4,   -36, 3,  3,  "#2ec4b6");
+        px(4,   -31, 3,  3,  "#2ec4b6");
+
+        // Pump foregrip & receiver Stock
+        const pumpOffset = (game.fireAnim > 0.06 && game.fireAnim < 0.22) ? 4 : 0;
+        px(-14, -26 + pumpOffset, 28, 12, "#5c3a24"); // Classic walnut/polymer foregrip
+        px(-12, -24 + pumpOffset, 24, 8,  "#7a4e32");
+        px(-16, -15, 32, 16, "#1b1f2a"); // Heavy receiver base
+        px(-12, -13, 24, 13, "#2d3344");
+        // Gloved marine hands gripping foregrip
+        px(-18, -20 + pumpOffset, 6, 10, "#4a5546");
+        px(12,  -20 + pumpOffset, 6, 10, "#3b4538");
+        ctx.restore();
+
+        // Screen Damage / Pickup Vignette Flashes
+        if (game.hurtFlash > 0) {
+          ctx.fillStyle = `rgba(225, 28, 38, ${(game.hurtFlash * 0.45).toFixed(3)})`;
+          ctx.fillRect(0, 0, W, H);
+        }
+        if (game.pickupFlash > 0) {
+          ctx.fillStyle = `rgba(52, 235, 180, ${(game.pickupFlash * 0.28).toFixed(3)})`;
+          ctx.fillRect(0, 0, W, H);
+        }
+      }
+
+      function drawMinimap() {
+        const W = canvas.width;
+        const mapPx = Math.min(188, Math.max(132, Math.floor(Math.min(W, canvas.height) * 0.25)));
+        const cell = mapPx / game.mapW;
+        const ox = W - mapPx - 16;
+        const oy = 14;
+
+        ctx.save();
+        // Translucent radar frame
+        ctx.fillStyle = "rgba(8, 11, 18, 0.74)";
+        ctx.strokeStyle = "rgba(120, 145, 185, 0.45)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(ox - 6, oy - 6, mapPx + 12, mapPx + 24, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        // Grid walls
+        for (let y = 0; y < game.mapH; y++) {
+          for (let x = 0; x < game.mapW; x++) {
+            const tile = game.map[y][x];
+            if (tile === 0) continue;
+            if (tile === 4) ctx.fillStyle = "#2ec4b6";
+            else if (tile === 1) ctx.fillStyle = "rgba(175, 76, 62, 0.85)";
+            else if (tile === 3) ctx.fillStyle = "rgba(115, 132, 165, 0.85)";
+            else ctx.fillStyle = "rgba(88, 102, 128, 0.85)";
+            ctx.fillRect(ox + x * cell, oy + y * cell, Math.ceil(cell - 0.4), Math.ceil(cell - 0.4));
+          }
+        }
+
+        // Ray-clipped Player FOV Cone Sector (实时视野扇形)
+        ctx.fillStyle = "rgba(244, 190, 55, 0.24)";
+        ctx.strokeStyle = "rgba(244, 190, 55, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const px = ox + game.posX * cell;
+        const py = oy + game.posY * cell;
+        ctx.moveTo(px, py);
+        const sampleRays = 24;
+        for (let i = 0; i <= sampleRays; i++) {
+          const col = Math.min(FB_W - 1, Math.floor((i / sampleRays) * (FB_W - 1)));
+          const camX = (2 * col) / FB_W - 1;
+          const rdx = game.dirX + game.planeX * camX;
+          const rdy = game.dirY + game.planeY * camX;
+          const d = Math.min(zBuffer[col] || 6, 7.5);
+          ctx.lineTo(ox + (game.posX + rdx * d) * cell, oy + (game.posY + rdy * d) * cell);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Pickups on minimap
+        for (const it of game.items) {
+          if (it.collected) continue;
+          ctx.fillStyle = it.kind === "medkit" ? "#4ade80" : it.kind === "ammo" ? "#60a5fa" : "#facc15";
+          ctx.fillRect(ox + it.x * cell - 1.8, oy + it.y * cell - 1.8, 3.6, 3.6);
+        }
+
+        // Pulsing EXIT marker
+        ctx.fillStyle = "#2ec4b6";
+        ctx.beginPath();
+        ctx.arc(ox + game.exitPos.x * cell, oy + game.exitPos.y * cell, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Enemy radar blips
+        for (const e of game.enemies) {
+          if (!e.alive) continue;
+          ctx.fillStyle = e.kind === "demon" ? "#ff3b5c" : "#fb923c";
+          ctx.beginPath();
+          ctx.arc(ox + e.x * cell, oy + e.y * cell, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Player dot & direction arrow
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Minimap legend footer
+        ctx.font = "bold 10px monospace";
+        ctx.fillStyle = "#b5c2d9";
+        ctx.fillText("RADAR // 绿点=EXIT 红点=敌军", ox, oy + mapPx + 13);
+        ctx.restore();
+      }
+
+      // ============================================================================
+      // 11. Simulation Step: Movement, Enemy AI, Pickups & Exit Victory Check
+      // ============================================================================
+      function updateSimulation(dt) {
+        if (game.state !== "playing") return;
+        game.elapsedSec += dt;
+
+        // Decay animations & screen flashes
+        if (game.fireAnim > 0) game.fireAnim = Math.max(0, game.fireAnim - dt);
+        if (game.muzzleFlash > 0) game.muzzleFlash = Math.max(0, game.muzzleFlash - dt);
+        if (game.hurtFlash > 0) game.hurtFlash = Math.max(0, game.hurtFlash - dt * 2.2);
+        if (game.pickupFlash > 0) game.pickupFlash = Math.max(0, game.pickupFlash - dt * 2.4);
+
+        for (let i = game.smokeParticles.length - 1; i >= 0; i--) {
+          const p = game.smokeParticles[i];
+          p.ox += p.vx * dt;
+          p.oy += p.vy * dt;
+          p.life -= dt;
+          if (p.life <= 0) game.smokeParticles.splice(i, 1);
+        }
+
+        // --- Player Turning & WASD Movement with Wall Sliding ---
+        const turnSpeed = 2.45 * dt;
+        let turnDir = 0;
+        if (keys["ArrowLeft"] || keys["KeyQ"]) turnDir -= 1;
+        if (keys["ArrowRight"] || keys["KeyE"]) turnDir += 1;
+        if (turnDir !== 0) {
+          game.hasInteracted = true;
+          setPlayerAngle(game.angle + turnDir * turnSpeed);
+        }
+
+        let moveForward = 0;
+        let moveStrafe = 0;
+        if (keys["KeyW"] || keys["ArrowUp"]) moveForward += 1;
+        if (keys["KeyS"] || keys["ArrowDown"]) moveForward -= 1;
+        if (keys["KeyD"]) moveStrafe += 1;
+        if (keys["KeyA"]) moveStrafe -= 1;
+
+        if (moveForward !== 0 || moveStrafe !== 0) {
+          game.hasInteracted = true;
+          const len = Math.hypot(moveForward, moveStrafe);
+          const nf = moveForward / len;
+          const ns = moveStrafe / len;
+          const moveSpeed = 3.65 * dt;
+
+          const dx = (game.dirX * nf - game.dirY * ns) * moveSpeed;
+          const dy = (game.dirY * nf + game.dirX * ns) * moveSpeed;
+
+          const pObj = { x: game.posX, y: game.posY };
+          moveWithWallSlide(pObj, dx, dy, 0.25);
+          game.posX = pObj.x;
+          game.posY = pObj.y;
+          game.walkPhase += dt * 9.5;
+        }
+
+        if (keys["Space"]) {
+          fireWeapon();
+        }
+
+        // --- Pickups Collection ---
+        for (const it of game.items) {
+          if (it.collected) continue;
+          if (Math.hypot(it.x - game.posX, it.y - game.posY) < 0.62) {
+            if (it.kind === "medkit") {
+              if (game.health >= 100) continue; // Save medkit if already full HP
+              game.health = Math.min(100, game.health + 25);
+              showToast("拾取急救血包 +25 HP", "#4ade80");
+            } else if (it.kind === "ammo") {
+              game.ammo += 16;
+              showToast("拾取军用弹药箱 +16 AMMO", "#60a5fa");
+            } else if (it.kind === "treasure") {
+              game.score += 250;
+              showToast("发现黄金圣杯 +250 SCORE", "#f4be37");
+            }
+            it.collected = true;
+            game.pickupFlash = 0.85;
+            sfx.pickup();
+          }
+        }
+
+        // --- Enemy AI Movement, Wall-Sliding Chase & Melee/Close Attack ---
+        for (let i = 0; i < game.enemies.length; i++) {
+          const e = game.enemies[i];
+          if (!e.alive) continue;
+          if (e.hitTimer > 0) e.hitTimer = Math.max(0, e.hitTimer - dt);
+          if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+          e.animTime += dt;
+
+          const dx = game.posX - e.x;
+          const dy = game.posY - e.y;
+          const dist = Math.hypot(dx, dy);
+
+          // Before player interacts, patrol gently around anchor so live demo stays active & safe
+          if (!game.hasInteracted) {
+            const patrolX = e.anchorX + Math.cos(e.animTime * 1.1) * 0.35 - e.x;
+            const patrolY = e.anchorY + Math.sin(e.animTime * 1.1) * 0.35 - e.y;
+            moveWithWallSlide(e, patrolX * dt * 2, patrolY * dt * 2, 0.28);
+            continue;
+          }
+
+          if (!e.alerted && dist < 8.5 && hasLineOfSight(e.x, e.y, game.posX, game.posY)) {
+            e.alerted = true;
+          }
+
+          if (e.alerted) {
+            if (dist > 0.72) {
+              let vx = (dx / dist) * e.speed * dt;
+              let vy = (dy / dist) * e.speed * dt;
+
+              // Soft separation between living enemies
+              for (let j = 0; j < game.enemies.length; j++) {
+                if (i === j || !game.enemies[j].alive) continue;
+                const o = game.enemies[j];
+                const sx = e.x - o.x;
+                const sy = e.y - o.y;
+                const sd = Math.hypot(sx, sy);
+                if (sd > 0.01 && sd < 0.65) {
+                  vx += (sx / sd) * 0.9 * dt;
+                  vy += (sy / sd) * 0.9 * dt;
+                }
+              }
+              moveWithWallSlide(e, vx, vy, 0.28);
+            }
+
+            // Enemy strike when in close range
+            if (dist < 0.95 && e.attackCooldown <= 0) {
+              const dmg = e.kind === "demon" ? 14 : 9;
+              game.health = Math.max(0, game.health - dmg);
+              game.hurtFlash = 1.0;
+              e.attackCooldown = 0.95;
+              sfx.hurt();
+
+              if (game.health <= 0) {
+                triggerEndScreen(false);
+                return;
+              }
+            }
+          }
+        }
+
+        // --- Check Exit Portal Victory ---
+        const exitDist = Math.hypot(game.exitPos.x - game.posX, game.exitPos.y - game.posY);
+        if (exitDist < 0.88) {
+          game.score += 500;
+          sfx.victory();
+          triggerEndScreen(true);
+        }
+      }
+
+      function triggerEndScreen(victory) {
+        game.state = victory ? "victory" : "gameover";
+        if (document.pointerLockElement === canvas) {
+          document.exitPointerLock();
+        }
+
+        const box = document.getElementById("endModalBox");
+        box.classList.toggle("defeat", !victory);
+        document.getElementById("endTitle").textContent = victory ? "SECTOR CLEARED!" : "MARINE DOWN";
+        document.getElementById("endSubtitle").textContent = victory
+          ? "成功突破 3D 迷宫防线并抵达出口传送门 (+500 通关奖励)"
+          : "你在迷宫交火中阵亡，重整装备再次突围";
+
+        document.getElementById("sumScore").textContent = String(game.score);
+        document.getElementById("sumKills").textContent = `${game.kills} / ${game.totalEnemies}`;
+        const mins = String(Math.floor(game.elapsedSec / 60)).padStart(2, "0");
+        const secs = String(Math.floor(game.elapsedSec % 60)).padStart(2, "0");
+        document.getElementById("sumTime").textContent = `${mins}:${secs}`;
+        const acc = game.shotsFired > 0 ? Math.round((game.shotsHit / game.shotsFired) * 100) : 100;
+        document.getElementById("sumAcc").textContent = `${acc}%`;
+
+        const nextBtn = document.getElementById("nextLevelBtn");
+        nextBtn.style.display = victory ? "inline-block" : "none";
+        document.getElementById("endModal").classList.add("open");
+      }
+
+      function updateStatusHUD(fps) {
+        const hpEl = document.getElementById("hudHealth");
+        hpEl.textContent = `${game.health}%`;
+        hpEl.className = "stat-val " + (game.health > 60 ? "hp-good" : game.health > 25 ? "hp-warn" : "hp-crit");
+
+        document.getElementById("hudAmmo").textContent = String(game.ammo);
+        document.getElementById("hudScore").textContent = String(game.score).padStart(5, "0");
+        document.getElementById("hudKills").textContent = `${game.kills} / ${game.totalEnemies}`;
+
+        const dExit = Math.hypot(game.exitPos.x - game.posX, game.exitPos.y - game.posY);
+        document.getElementById("hudExitDist").textContent = `${dExit.toFixed(1)}m`;
+        document.getElementById("hudFps").textContent = String(fps);
+      }
+
+      // ============================================================================
+      // 12. Input Events (WASD, Arrows, Pointer Lock, Mouse Drag Look & Click Shoot)
+      // ============================================================================
+      function resizeViewport() {
+        const container = document.getElementById("screenContainer");
+        const rect = container.getBoundingClientRect();
+        canvas.width = Math.max(480, Math.floor(rect.width));
+        canvas.height = Math.max(270, Math.floor(rect.height));
+      }
+
+      window.addEventListener("resize", resizeViewport);
+
+      window.addEventListener("keydown", (e) => {
+        keys[e.code] = true;
+        if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
+          e.preventDefault();
+        }
+      });
+
+      window.addEventListener("keyup", (e) => {
+        keys[e.code] = false;
+      });
+
+      // Mouse shooting & drag-turn fallback when Pointer Lock is not engaged
+      let isMouseDragging = false;
+      let lastMouseX = 0;
+
+      canvas.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        isMouseDragging = true;
+        lastMouseX = e.clientX;
+        fireWeapon();
+      });
+
+      window.addEventListener("mouseup", () => {
+        isMouseDragging = false;
+      });
+
+      window.addEventListener("mousemove", (e) => {
+        if (game.state !== "playing") return;
+        if (document.pointerLockElement === canvas) {
+          game.hasInteracted = true;
+          setPlayerAngle(game.angle + e.movementX * 0.0028);
+        } else if (isMouseDragging) {
+          const dx = e.clientX - lastMouseX;
+          lastMouseX = e.clientX;
+          if (Math.abs(dx) > 0) {
+            game.hasInteracted = true;
+            setPlayerAngle(game.angle + dx * 0.0045);
+          }
+        }
+      });
+
+      document.getElementById("lockMouseBtn").addEventListener("click", () => {
+        if (canvas.requestPointerLock) {
+          canvas.requestPointerLock();
+        }
+      });
+
+      document.addEventListener("pointerlockchange", () => {
+        const locked = document.pointerLockElement === canvas;
+        const btn = document.getElementById("lockMouseBtn");
+        btn.classList.toggle("active", locked);
+        btn.textContent = locked ? "已锁定鼠标 (ESC 退出)" : "锁定鼠标视角 (Pointer Lock)";
+      });
+
+      document.getElementById("soundToggleBtn").addEventListener("click", (e) => {
+        sfx.enabled = !sfx.enabled;
+        e.currentTarget.classList.toggle("active", sfx.enabled);
+        e.currentTarget.textContent = `音效: ${sfx.enabled ? "ON" : "OFF"}`;
+      });
+
+      document.getElementById("restartTopBtn").addEventListener("click", () => {
+        loadLevel(game.levelIdx, false);
+      });
+
+      document.getElementById("replayLevelBtn").addEventListener("click", () => {
+        loadLevel(game.levelIdx, false);
+      });
+
+      document.getElementById("nextLevelBtn").addEventListener("click", () => {
+        loadLevel(game.levelIdx + 1, true);
+      });
+
+      // ============================================================================
+      // 13. 60 FPS Main Game Loop
+      // ============================================================================
+      let prevTime = performance.now();
+      let fpsFrames = 0;
+      let fpsAccum = 0;
+      let currentFps = 60;
+
+      function loop(now) {
+        const dt = Math.min((now - prevTime) / 1000, 0.05);
+        prevTime = now;
+
+        fpsFrames++;
+        fpsAccum += dt;
+        if (fpsAccum >= 0.4) {
+          currentFps = Math.min(60, Math.round(fpsFrames / fpsAccum));
+          fpsFrames = 0;
+          fpsAccum = 0;
+        }
+
+        updateSimulation(dt);
+        render3DScene(now * 0.001);
+        drawRetroWeaponAndFX();
+        drawMinimap();
+        updateStatusHUD(currentFps);
+
+        requestAnimationFrame(loop);
+      }
+
+      // Initialize procedural pixel assets & start live 3D engine immediately
+      generateWorldTextures();
+      generateSprites();
+      resizeViewport();
+      loadLevel(0, false);
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

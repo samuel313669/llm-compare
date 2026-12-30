@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>K8sChaos Sim · 集群调度与混沌工程自愈沙盒</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar panel">
+    <div class="brand">
+      <svg class="brand-icon" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 4 42 14v20L24 44 6 34V14L24 4Z" fill="none" stroke="#2dd4bf" stroke-width="1.6"/>
+        <circle cx="24" cy="24" r="6" fill="#2dd4bf" opacity=".25"/>
+        <path d="M24 12v6M24 30v6M12 24h6M30 24h6" stroke="#45d0ff" stroke-width="1.2"/>
+      </svg>
+      <div>
+        <div class="brand-title">K8sChaos <span>Sim</span></div>
+        <div class="brand-sub">Kubernetes 集群调度 · 混沌工程 · 自愈沙盒</div>
+      </div>
+    </div>
+    <div class="tele-row">
+      <div class="tele"><span class="lbl">RPS</span><span class="val mono" id="hdrRps">—</span></div>
+      <div class="tele"><span class="lbl">副本健康率</span><span class="val mono ok" id="hdrHealthy">—</span></div>
+      <div class="tele"><span class="lbl">成功率</span><span class="val mono" id="hdrSuccess">—</span></div>
+      <div class="tele"><span class="lbl">Pending</span><span class="val mono warn" id="hdrPending">0</span></div>
+    </div>
+    <div class="clock mono" id="simClock">T+00:00</div>
+  </header>
+
+  <section class="cp-row panel" id="controlPlane" aria-label="控制平面">
+    <div class="cp-item" data-cp="api"><span class="hb"></span><span>API Server</span></div>
+    <div class="cp-item" data-cp="sched"><span class="hb"></span><span>Scheduler</span></div>
+    <div class="cp-item" data-cp="ctrl"><span class="hb"></span><span>Controller</span></div>
+    <div class="cp-item" data-cp="etcd"><span class="hb"></span><span>etcd</span></div>
+  </section>
+
+  <div class="main-grid">
+    <section class="canvas panel" id="clusterCanvas">
+      <div class="ingress-bar" id="ingressBar">
+        <div class="ingress-label">Ingress / Service Proxy</div>
+        <svg class="ingress-svg" id="ingressSvg" viewBox="0 0 800 48" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="nodes-grid" id="nodesGrid"></div>
+      <div class="pending-box" id="pendingBox">
+        <div class="pending-title">待调度队列 Pending</div>
+        <ul class="pending-list" id="pendingList"></ul>
+      </div>
+    </section>
+
+    <aside class="side panel">
+      <div class="tabs">
+        <button type="button" class="tab is-active" data-tab="workload">工作负载</button>
+        <button type="button" class="tab" data-tab="hpa">HPA</button>
+        <button type="button" class="tab" data-tab="release">发布</button>
+        <button type="button" class="tab" data-tab="chaos">混沌</button>
+      </div>
+      <div class="tab-panel is-active" id="tab-workload">
+        <form id="wlForm" class="stack-form">
+          <label>名称<input name="name" required placeholder="my-svc"></label>
+          <label>副本<input name="replicas" type="number" min="0" max="40" value="2"></label>
+          <label>版本<select name="version"><option>v1</option><option>v2</option></select></label>
+          <div class="pair"><label>CPU 请求<input name="cpuReq" type="number" step="0.05" value="0.15"></label>
+          <label>CPU 上限<input name="cpuLim" type="number" step="0.05" value="0.4"></label></div>
+          <div class="pair"><label>内存请求 Mi<input name="memReq" type="number" value="128"></label>
+          <label>内存上限 Mi<input name="memLim" type="number" value="256"></label></div>
+          <button class="btn primary" type="submit">应用部署 / 伸缩</button>
+        </form>
+        <div class="preset-chips" id="presetChips"></div>
+      </div>
+      <div class="tab-panel" id="tab-hpa">
+        <form id="hpaForm" class="stack-form">
+          <label>工作负载<select name="wl" id="hpaWl"></select></label>
+          <label class="check"><input type="checkbox" name="enabled"> 启用 HPA</label>
+          <div class="pair"><label>最小副本<input name="min" type="number" value="1"></label>
+          <label>最大副本<input name="max" type="number" value="12"></label></div>
+          <label>目标 CPU 利用率<input name="target" type="range" min="0.3" max="0.95" step="0.05" value="0.65"><span class="mono" id="hpaTargetLbl">65%</span></label>
+          <label>冷却秒<input name="cooldown" type="number" value="8"></label>
+          <button class="btn" type="submit">保存 HPA</button>
+        </form>
+      </div>
+      <div class="tab-panel" id="tab-release">
+        <form id="rollForm" class="stack-form">
+          <label>工作负载<select name="wl" id="rollWl"></select></label>
+          <label>新版本<select name="ver"><option>v2</option><option>v3</option></select></label>
+          <div class="pair"><label>maxSurge<input name="surge" type="number" value="1"></label>
+          <label>maxUnavailable<input name="unavail" type="number" value="0"></label></div>
+          <button class="btn primary" type="button" id="btnRoll">滚动更新</button>
+        </form>
+        <hr class="sep">
+        <div class="canary-block">
+          <div class="subhead">金丝雀发布</div>
+          <label>工作负载<select id="canaryWl"></select></label>
+          <div class="canary-btns">
+            <button type="button" class="btn sm" data-w="10">10%</button>
+            <button type="button" class="btn sm" data-w="50">50%</button>
+            <button type="button" class="btn sm" data-w="100">100%</button>
+          </div>
+          <div class="canary-actions">
+            <button type="button" class="btn ok" id="btnPromote">全量晋级</button>
+            <button type="button" class="btn danger" id="btnRollback">秒级回滚</button>
+          </div>
+          <div class="mono canary-stat" id="canaryStat">权重 0%</div>
+        </div>
+      </div>
+      <div class="tab-panel" id="tab-chaos">
+        <div class="chaos-grid">
+          <button type="button" class="chaos-btn danger" id="btnKillNode2">Kill Node #2</button>
+          <button type="button" class="chaos-btn" id="btnRecoverNode2">恢复 Node #2</button>
+          <button type="button" class="chaos-btn warn" id="btnOOM">OOM 选中副本</button>
+          <button type="button" class="chaos-btn" id="btnClearOOM">清理 OOM</button>
+          <button type="button" class="chaos-btn spike" id="btnSpike">5× 流量洪峰</button>
+        </div>
+        <p class="hint">先点击节点内副本卡片以选中，再注入 OOM。</p>
+      </div>
+      <div class="charts" id="chartsPanel">
+        <canvas id="chartCanvas" width="320" height="160" aria-label="集群指标"></canvas>
+      </div>
+    </aside>
+  </div>
+
+  <section class="events panel">
+    <div class="evt-toolbar">
+      <span class="evt-title">kubectl events</span>
+      <button type="button" class="chip-filter is-active" data-filter="all">全部</button>
+      <button type="button" class="chip-filter" data-filter="node">节点</button>
+      <button type="button" class="chip-filter" data-filter="pod">副本</button>
+      <button type="button" class="chip-filter" data-filter="event">事件</button>
+      <input type="text" id="evtCmd" class="evt-cmd mono" placeholder=":describe / :get nodes / :get pods">
+    </div>
+    <div class="evt-log mono" id="evtLog"></div>
+  </section>
+</div>
+
+<div class="drawer" id="podDrawer" aria-hidden="true">
+  <div class="drawer-inner panel">
+    <button type="button" class="drawer-close" id="drawerClose">×</button>
+    <h2 class="drawer-title mono" id="drawerTitle">Pod</h2>
+    <div id="drawerBody"></div>
+  </div>
+</div>
+
+<script>
+/*__CORE__*/
+</script>
+<script>
+/*__APP__*/
+</script>
+</body>
+</html>

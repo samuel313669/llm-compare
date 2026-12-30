@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D 落日游乐园过山车第一人称模拟器</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #140b24;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #f8f4ff;
+      user-select: none;
+    }
+    canvas { display: block; }
+    .hud-panel {
+      position: fixed;
+      z-index: 10;
+      background: rgba(18, 12, 34, 0.56);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 198, 160, 0.24);
+      border-radius: 14px;
+      padding: 12px 16px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    }
+    #hud-title {
+      top: 16px;
+      left: 16px;
+    }
+    #hud-title h1 {
+      font-size: 15px;
+      letter-spacing: 0.5px;
+      color: #ffe2c6;
+      font-weight: 700;
+    }
+    #hud-section {
+      font-size: 12px;
+      color: #ff9f7c;
+      margin-top: 4px;
+      font-weight: 600;
+    }
+    #hud-telemetry {
+      bottom: 16px;
+      left: 16px;
+      display: flex;
+      gap: 20px;
+      align-items: baseline;
+    }
+    .metric-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: rgba(255, 228, 210, 0.65);
+    }
+    .metric-value {
+      font-size: 26px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+      color: #fff6ec;
+    }
+    .metric-unit {
+      font-size: 11px;
+      color: rgba(255, 228, 210, 0.72);
+      margin-left: 2px;
+    }
+    #hud-controls {
+      bottom: 16px;
+      right: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      max-width: 340px;
+      justify-content: flex-end;
+    }
+    button.hud-btn {
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffeede;
+      border: 1px solid rgba(255, 200, 170, 0.25);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.18s, border-color 0.18s;
+    }
+    button.hud-btn:hover {
+      background: rgba(255, 160, 120, 0.24);
+    }
+    button.hud-btn.active {
+      background: rgba(255, 120, 82, 0.72);
+      border-color: rgba(255, 220, 190, 0.7);
+      color: #fff;
+      font-weight: 600;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud-title" class="hud-panel">
+    <h1>落日游乐园 · 3D 过山车模拟</h1>
+    <div id="hud-section">车站出发 · Station</div>
+  </div>
+
+  <div id="hud-telemetry" class="hud-panel">
+    <div>
+      <div class="metric-label">速度 SPEED</div>
+      <div class="metric-value"><span id="val-speed">27</span><span class="metric-unit">km/h</span></div>
+    </div>
+    <div>
+      <div class="metric-label">海拔 ALTITUDE</div>
+      <div class="metric-value"><span id="val-alt">6.0</span><span class="metric-unit">m</span></div>
+    </div>
+    <div>
+      <div class="metric-label">过载 G-FORCE</div>
+      <div class="metric-value"><span id="val-g">1.0</span><span class="metric-unit">G</span></div>
+    </div>
+  </div>
+
+  <div id="hud-controls" class="hud-panel">
+    <button class="hud-btn active" data-cam="fp">第一排乘客</button>
+    <button class="hud-btn" data-cam="chase">追车视角</button>
+    <button class="hud-btn" data-cam="orbit">自由漫游</button>
+    <button class="hud-btn" id="btn-audio">音效：开</button>
+    <button class="hud-btn" id="btn-pause">暂停</button>
+    <button class="hud-btn" id="btn-reset">重置</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ==================== 1. 精密闭环 3D 过山车轨道建模 ====================
+    const TRACK_CONFIG = {
+      samples: 1400,
+      railGauge: 1.35,        // 左右主轨间距
+      railRadius: 0.11,       // 圆管主轨半径
+      spineOffset: -0.58,     // 中心脊椎梁相对轨面偏移
+      spineRadius: 0.22,      // 中心脊椎梁半径
+      tieSpacing: 1.6,        // 横梁枕木固定弧长间距
+      pillarSpacing: 14.0,    // 钢结构立柱弧长间距
+      stationY: 6.0,
+    };
+
+    function buildTrackControlPoints() {
+      const pts = [];
+
+      // 车站与出发段 (along +Z)
+      pts.push(
+        new THREE.Vector3(0, 6.0, -34),
+        new THREE.Vector3(0, 6.0, -18),
+        new THREE.Vector3(0, 6.2, -4)
+      );
+
+      // 1) 链条爬升大坡 (Chain Lift Hill) -> y = 52
+      pts.push(
+        new THREE.Vector3(0, 12.0, 12),
+        new THREE.Vector3(0, 26.0, 36),
+        new THREE.Vector3(0, 40.0, 60),
+        new THREE.Vector3(0, 50.0, 78)
+      );
+
+      // 2) 高空悬停 (Sky Crest)
+      pts.push(
+        new THREE.Vector3(0, 52.2, 92),
+        new THREE.Vector3(1.5, 51.6, 102)
+      );
+
+      // 3) 70° 惊险大俯冲 (70° Drop)
+      pts.push(
+        new THREE.Vector3(4, 42.0, 111),
+        new THREE.Vector3(6, 25.0, 116),
+        new THREE.Vector3(8, 10.5, 124),
+        new THREE.Vector3(10, 4.8, 138)
+      );
+
+      // 4) 侧倾高速弯道 (Banked High-Speed Turn) 引导进入垂直大回环
+      pts.push(
+        new THREE.Vector3(24, 5.2, 154),
+        new THREE.Vector3(46, 6.5, 158),
+        new THREE.Vector3(66, 7.2, 146),
+        new THREE.Vector3(76, 6.2, 124),
+        new THREE.Vector3(74, 5.2, 100)
+      );
+
+      // 5) 360° 垂直大回环 (Vertical Loop, 带轻微 X 偏移避免进出轨道相撞)
+      const loopCenterY = 21.5;
+      const loopCenterZ = 66.0;
+      const loopRadius = 16.0;
+      const loopStartX = 72.0;
+      const loopEndX = 63.0;
+      const loopSteps = 20;
+      for (let i = 0; i <= loopSteps; i++) {
+        const f = i / loopSteps;
+        const theta = -Math.PI / 2 + f * Math.PI * 2;
+        const x = THREE.MathUtils.lerp(loopStartX, loopEndX, f);
+        // 轻微椭圆化 (clothoid-like) 降低谷底 G 值并确保顶部速度充沛
+        const rZ = loopRadius * (0.92 + 0.08 * Math.sin(f * Math.PI));
+        const rY = loopRadius * 0.98;
+        const y = loopCenterY + Math.sin(theta) * rY;
+        const z = loopCenterZ - Math.cos(theta) * rZ;
+        pts.push(new THREE.Vector3(x, y, z));
+      }
+
+      // 回环出口顺接段
+      pts.push(
+        new THREE.Vector3(60, 5.8, 38),
+        new THREE.Vector3(54, 7.5, 16)
+      );
+
+      // 6) 连续起伏驼峰 (Airtime Hills) + 霓虹隧道段
+      pts.push(
+        new THREE.Vector3(46, 22.0, -4),
+        new THREE.Vector3(38, 7.0, -24),
+        new THREE.Vector3(30, 17.5, -42),
+        new THREE.Vector3(20, 6.2, -58),
+        new THREE.Vector3(6, 13.0, -68),
+        new THREE.Vector3(-6, 6.8, -62)
+      );
+
+      // 7) 刹车进站 (Brake Run -> Station)
+      pts.push(
+        new THREE.Vector3(-8, 6.2, -48),
+        new THREE.Vector3(-3, 6.0, -40)
+      );
+
+      return pts;
+    }
+
+    /**
+     * 计算无麻花扭曲的平行运输标架 (Parallel Transport / Bishop Frame)
+     * 并在闭环处平滑消除相位差，叠加侧倾弯道插值。
+     */
+    function computeTrackFrames(curve, sampleCount) {
+      const points = [];
+      const tangents = [];
+      const normals = [];   // Up direction (perpendicular to tangent)
+      const binormals = []; // Right direction (T x N)
+      const arcLengths = [0];
+
+      for (let i = 0; i < sampleCount; i++) {
+        const u = i / sampleCount;
+        points.push(curve.getPointAt(u));
+        tangents.push(curve.getTangentAt(u).normalize());
+        if (i > 0) {
+          arcLengths.push(arcLengths[i - 1] + points[i].distanceTo(points[i - 1]));
+        }
+      }
+      const totalLength = arcLengths[sampleCount - 1] + points[sampleCount - 1].distanceTo(points[0]);
+
+      // 初始参考上向量 (0, 1, 0)
+      let up = new THREE.Vector3(0, 1, 0);
+      up.sub(tangents[0].clone().multiplyScalar(up.dot(tangents[0]))).normalize();
+      normals.push(up.clone());
+
+      // 平行运输递推
+      const rotAxis = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      for (let i = 1; i < sampleCount; i++) {
+        const prevT = tangents[i - 1];
+        const currT = tangents[i];
+        rotAxis.crossVectors(prevT, currT);
+        const sinAngle = rotAxis.length();
+        const prevN = normals[i - 1].clone();
+        if (sinAngle > 1e-6) {
+          rotAxis.normalize();
+          const angle = Math.acos(THREE.MathUtils.clamp(prevT.dot(currT), -1, 1));
+          quat.setFromAxisAngle(rotAxis, angle);
+          prevN.applyQuaternion(quat).normalize();
+        }
+        // 正交化防漂移
+        prevN.sub(currT.clone().multiplyScalar(prevN.dot(currT))).normalize();
+        normals.push(prevN);
+      }
+
+      // 闭环扭转角误差补偿：确保 u=0 与 u=1 首尾无缝对齐
+      const lastT = tangents[sampleCount - 1];
+      const firstT = tangents[0];
+      const closedN = normals[sampleCount - 1].clone();
+      rotAxis.crossVectors(lastT, firstT);
+      if (rotAxis.length() > 1e-6) {
+        rotAxis.normalize();
+        const angle = Math.acos(THREE.MathUtils.clamp(lastT.dot(firstT), -1, 1));
+        quat.setFromAxisAngle(rotAxis, angle);
+        closedN.applyQuaternion(quat).normalize();
+      }
+      closedN.sub(firstT.clone().multiplyScalar(closedN.dot(firstT))).normalize();
+      const sinTwist = firstT.dot(new THREE.Vector3().crossVectors(closedN, normals[0]));
+      const cosTwist = THREE.MathUtils.clamp(closedN.dot(normals[0]), -1, 1);
+      const twistError = Math.atan2(sinTwist, cosTwist);
+
+      for (let i = 0; i < sampleCount; i++) {
+        const f = i / sampleCount;
+        const correction = twistError * f;
+        quat.setFromAxisAngle(tangents[i], correction);
+        normals[i].applyQuaternion(quat).normalize();
+      }
+
+      // 计算平滑侧倾角（根据水平曲率自动压弯，但在大回环处减弱以保持纯净倒立）
+      const bankAngles = new Array(sampleCount).fill(0);
+      for (let i = 0; i < sampleCount; i++) {
+        const prev = tangents[(i - 2 + sampleCount) % sampleCount];
+        const next = tangents[(i + 2) % sampleCount];
+        const dT = next.clone().sub(prev);
+        // 仅在高速度水平转弯时施加侧倾
+        const lateral = dT.x * -tangents[i].z + dT.z * tangents[i].x;
+        const isLoopOrLift = Math.abs(tangents[i].y) > 0.55 || points[i].y > 38;
+        const rawBank = isLoopOrLift ? 0 : THREE.MathUtils.clamp(lateral * 4.5, -0.78, 0.78);
+        bankAngles[i] = rawBank;
+      }
+      // 两次滑动平均让侧倾绝对丝滑
+      for (let pass = 0; pass < 3; pass++) {
+        const smoothed = new Array(sampleCount);
+        for (let i = 0; i < sampleCount; i++) {
+          let sum = 0;
+          for (let k = -8; k <= 8; k++) {
+            sum += bankAngles[(i + k + sampleCount) % sampleCount];
+          }
+          smoothed[i] = sum / 17;
+        }
+        for (let i = 0; i < sampleCount; i++) bankAngles[i] = smoothed[i];
+      }
+
+      for (let i = 0; i < sampleCount; i++) {
+        if (Math.abs(bankAngles[i]) > 1e-4) {
+          quat.setFromAxisAngle(tangents[i], bankAngles[i]);
+          normals[i].applyQuaternion(quat).normalize();
+        }
+        const b = new THREE.Vector3().crossVectors(tangents[i], normals[i]).normalize();
+        binormals.push(b);
+      }
+
+      return { points, tangents, normals, binormals, arcLengths, totalLength };
+    }
+
+    function sampleFrameAtDistance(frames, dist) {
+      const { points, tangents, normals, binormals, arcLengths, totalLength } = frames;
+      let d = dist % totalLength;
+      if (d < 0) d += totalLength;
+      const n = points.length;
+      // 二分查找
+      let lo = 0, hi = n - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (arcLengths[mid] <= d) lo = mid;
+        else hi = mid - 1;
+      }
+      const i0 = lo;
+      const i1 = (lo + 1) % n;
+      const s0 = arcLengths[i0];
+      const s1 = i1 === 0 ? totalLength : arcLengths[i1];
+      const t = s1 > s0 ? (d - s0) / (s1 - s0) : 0;
+
+      const pos = points[i0].clone().lerp(points[i1], t);
+      const tan = tangents[i0].clone().lerp(tangents[i1], t).normalize();
+      const norm = normals[i0].clone().lerp(normals[i1], t).normalize();
+      const bin = new THREE.Vector3().crossVectors(tan, norm).normalize();
+      return { pos, tan, norm, bin, d, u: d / totalLength };
+    }
+
+    function buildRailGeometry(frames, offsetX, offsetY, radius) {
+      const { points, normals, binormals } = frames;
+      const n = points.length;
+      const radialSegments = 10;
+      const positions = [];
+      const uvs = [];
+      const indices = [];
+
+      for (let i = 0; i <= n; i++) {
+        const idx = i % n;
+        const center = points[idx].clone()
+          .addScaledVector(binormals[idx], offsetX)
+          .addScaledVector(normals[idx], offsetY);
+        const b = binormals[idx];
+        const up = normals[idx];
+
+        for (let j = 0; j <= radialSegments; j++) {
+          const theta = (j / radialSegments) * Math.PI * 2;
+          const cos = Math.cos(theta);
+          const sin = Math.sin(theta);
+          const vx = center.x + (b.x * cos + up.x * sin) * radius;
+          const vy = center.y + (b.y * cos + up.y * sin) * radius;
+          const vz = center.z + (b.z * cos + up.z * sin) * radius;
+          positions.push(vx, vy, vz);
+          uvs.push(i / 40, j / radialSegments);
+        }
+      }
+
+      const stride = radialSegments + 1;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < radialSegments; j++) {
+          const a = i * stride + j;
+          const b = (i + 1) * stride + j;
+          const c = (i + 1) * stride + j + 1;
+          const d = i * stride + j + 1;
+          indices.push(a, b, d);
+          indices.push(b, c, d);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // 初始化场景
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1f1436);
+
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1200);
+    camera.position.set(110, 62, 175);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(25, 22, 60);
+
+    // 基础光照
+    scene.add(new THREE.HemisphereLight(0xffb38a, 0x32225a, 0.9));
+    const sunLight = new THREE.DirectionalLight(0xffcfa0, 2.2);
+    sunLight.position.set(-120, 95, 160);
+    scene.add(sunLight);
+
+    // 地面
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(900, 900),
+      new THREE.MeshStandardMaterial({ color: 0x241b35, roughness: 0.95 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    // 生成轨道
+    const controlPoints = buildTrackControlPoints();
+    const trackCurve = new THREE.CatmullRomCurve3(controlPoints, true, 'catmullrom', 0.45);
+    const frames = computeTrackFrames(trackCurve, TRACK_CONFIG.samples);
+
+    const railMat = new THREE.MeshStandardMaterial({
+      color: 0xe6e8f2,
+      metalness: 0.85,
+      roughness: 0.22,
+    });
+    const spineMat = new THREE.MeshStandardMaterial({
+      color: 0xff5a52,
+      metalness: 0.55,
+      roughness: 0.35,
+    });
+    const supportMat = new THREE.MeshStandardMaterial({
+      color: 0x5c6278,
+      metalness: 0.6,
+      roughness: 0.42,
+    });
+
+    const halfGauge = TRACK_CONFIG.railGauge * 0.5;
+    scene.add(new THREE.Mesh(buildRailGeometry(frames, -halfGauge, 0, TRACK_CONFIG.railRadius), railMat));
+    scene.add(new THREE.Mesh(buildRailGeometry(frames,  halfGauge, 0, TRACK_CONFIG.railRadius), railMat));
+    scene.add(new THREE.Mesh(buildRailGeometry(frames, 0, TRACK_CONFIG.spineOffset, TRACK_CONFIG.spineRadius), spineMat));
+
+    // 横梁枕木 (InstancedMesh)
+    const tieCount = Math.floor(frames.totalLength / TRACK_CONFIG.tieSpacing);
+    const tieGeo = new THREE.BoxGeometry(TRACK_CONFIG.railGauge + 0.34, 0.14, 0.18);
+    const tieInst = new THREE.InstancedMesh(tieGeo, spineMat, tieCount);
+    const dummy = new THREE.Object3D();
+    const basisMat = new THREE.Matrix4();
+    for (let i = 0; i < tieCount; i++) {
+      const f = sampleFrameAtDistance(frames, i * TRACK_CONFIG.tieSpacing);
+      dummy.position.copy(f.pos).addScaledVector(f.norm, TRACK_CONFIG.spineOffset * 0.55);
+      basisMat.makeBasis(f.bin, f.norm, f.tan);
+      dummy.quaternion.setFromRotationMatrix(basisMat);
+      dummy.updateMatrix();
+      tieInst.setMatrixAt(i, dummy.matrix);
+    }
+    tieInst.instanceMatrix.needsUpdate = true;
+    scene.add(tieInst);
+
+    // 钢结构支撑立柱 (InstancedMesh)
+    const pillarGeo = new THREE.CylinderGeometry(0.32, 0.42, 1.0, 10);
+    const pillarPositions = [];
+    for (let d = 0; d < frames.totalLength; d += TRACK_CONFIG.pillarSpacing) {
+      const f = sampleFrameAtDistance(frames, d);
+      const anchor = f.pos.clone().addScaledVector(f.norm, TRACK_CONFIG.spineOffset);
+      // 跳过大回环倒立顶部，以免立柱穿过轨道
+      if (anchor.y > 2.0 && f.norm.y > -0.15) {
+        pillarPositions.push(anchor);
+      }
+    }
+    const pillarInst = new THREE.InstancedMesh(pillarGeo, supportMat, pillarPositions.length);
+    pillarPositions.forEach((p, idx) => {
+      dummy.position.set(p.x, p.y * 0.5, p.z);
+      dummy.quaternion.identity();
+      dummy.scale.set(1, p.y, 1);
+      dummy.updateMatrix();
+      pillarInst.setMatrixAt(idx, dummy.matrix);
+    });
+    pillarInst.instanceMatrix.needsUpdate = true;
+    scene.add(pillarInst);
+
+    // ==================== 2. 能量守恒动力学、列车与第一人称座舱 ====================
+    const PHYSICS = {
+      g: 9.81,
+      liftSpeed: 7.4,          // 链条爬坡匀速 (m/s)
+      minFreeSpeed: 9.2,       // 自由滑行最低安全速度（确保顺利通过大回环）
+      maxSpeed: 39.0,          // 最大极速 (~140 km/h)
+      dragCoeff: 0.00055,      // 微量空气阻力
+      carSpacing: 3.1,         // 车厢弧长间距
+      carCount: 4,             // 1节车头 + 3节相连车厢
+    };
+
+    function createCoasterCar(isLead) {
+      const car = new THREE.Group();
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: isLead ? 0xff4c4c : 0xff6b4a,
+        metalness: 0.45,
+        roughness: 0.28,
+      });
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: 0xf4f5fb,
+        metalness: 0.72,
+        roughness: 0.2,
+      });
+      const darkMat = new THREE.MeshStandardMaterial({
+        color: 0x1b1e2a,
+        metalness: 0.65,
+        roughness: 0.4,
+      });
+      const cushionMat = new THREE.MeshStandardMaterial({
+        color: 0x262038,
+        roughness: 0.85,
+      });
+      const glowMat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
+
+      // 底盘与车身
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.34, 2.5), darkMat);
+      chassis.position.set(0, 0.38, 0);
+      car.add(chassis);
+
+      const shell = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.52, 2.35), bodyMat);
+      shell.position.set(0, 0.76, -0.05);
+      car.add(shell);
+
+      // 座椅靠背
+      const seatBack = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.72, 0.24), cushionMat);
+      seatBack.position.set(0, 1.12, -0.82);
+      car.add(seatBack);
+
+      // 安全压杆 (Lap bar)
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.38, 12), trimMat);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(0, 1.18, 0.32);
+      car.add(bar);
+
+      // 侧面护栏
+      const sideBarGeo = new THREE.BoxGeometry(0.1, 0.36, 2.1);
+      for (const sx of [-0.79, 0.79]) {
+        const sb = new THREE.Mesh(sideBarGeo, trimMat);
+        sb.position.set(sx, 1.06, -0.05);
+        car.add(sb);
+      }
+
+      // 轮组 (Bogies)
+      const wheelGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.16, 12);
+      wheelGeo.rotateZ(Math.PI / 2);
+      for (const wx of [-halfGauge, halfGauge]) {
+        for (const wz of [-0.85, 0.85]) {
+          const wheel = new THREE.Mesh(wheelGeo, darkMat);
+          wheel.position.set(wx, 0.12, wz);
+          car.add(wheel);
+        }
+      }
+
+      if (isLead) {
+        // 车头前保险杠与流线鼻锥（第一人称视角前下方清晰可见！）
+        const nose = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.44, 0.95), bodyMat);
+        nose.position.set(0, 0.78, 1.48);
+        nose.rotation.x = 0.22;
+        car.add(nose);
+
+        const bumper = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.72, 14), trimMat);
+        bumper.rotation.z = Math.PI / 2;
+        bumper.position.set(0, 0.62, 1.98);
+        car.add(bumper);
+
+        const frontGrabBar = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.045, 10, 24, Math.PI), trimMat);
+        frontGrabBar.position.set(0, 1.04, 1.02);
+        car.add(frontGrabBar);
+
+        // 双车头灯
+        for (const lx of [-0.52, 0.52]) {
+          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), glowMat);
+          lamp.position.set(lx, 0.82, 1.92);
+          car.add(lamp);
+        }
+      }
+
+      return car;
+    }
+
+    const trainCars = [];
+    for (let i = 0; i < PHYSICS.carCount; i++) {
+      const car = createCoasterCar(i === 0);
+      scene.add(car);
+      trainCars.push(car);
+    }
+
+    function getTrackSection(u) {
+      if (u < 0.05) return '车站出发 · Station';
+      if (u < 0.215) return '链条爬升大坡 · Chain Lift';
+      if (u < 0.26) return '高空悬停 · Sky Crest';
+      if (u < 0.345) return '70° 惊险大俯冲 · Mega Drop';
+      if (u < 0.47) return '侧倾高速弯道 · Banked Turn';
+      if (u < 0.675) return '360° 垂直大回环 · Vertical Loop';
+      if (u < 0.89) return '连续起伏驼峰 · Airtime Hills';
+      return '刹车进站 · Brake Run';
+    }
+
+    const state = {
+      dist: 6.0,
+      speed: PHYSICS.liftSpeed,
+      gForce: 1.0,
+      altitude: TRACK_CONFIG.stationY,
+      section: '车站出发 · Station',
+      paused: false,
+      cameraMode: 'fp', // 'fp' | 'chase' | 'orbit'
+      totalEnergy: 0,
+      prevTan: new THREE.Vector3(0, 0, 1),
+    };
+
+    function updateTrainPhysics(dt) {
+      if (state.paused) return;
+      const safeDt = Math.min(dt, 0.05);
+      const currFrame = sampleFrameAtDistance(frames, state.dist);
+      const u = currFrame.u;
+      state.section = getTrackSection(u);
+
+      if (u >= 0.04 && u < 0.215) {
+        // 链条爬坡段：匀速牵引
+        state.speed = PHYSICS.liftSpeed;
+      } else if (u >= 0.89 || u < 0.04) {
+        // 刹车进站段：平滑减速
+        state.speed = THREE.MathUtils.lerp(state.speed, PHYSICS.liftSpeed, safeDt * 2.2);
+      } else {
+        // 自由滑行段：能量守恒 v = sqrt(v0^2 + 2g*dh) 叠加微量空气阻力
+        const nextDistApprox = state.dist + state.speed * safeDt;
+        const nextFrame = sampleFrameAtDistance(frames, nextDistApprox);
+        const dh = currFrame.pos.y - nextFrame.pos.y;
+        let vSq = state.speed * state.speed + 2 * PHYSICS.g * dh;
+        vSq = Math.max(PHYSICS.minFreeSpeed * PHYSICS.minFreeSpeed, vSq);
+        const drag = PHYSICS.dragCoeff * vSq * safeDt * 60;
+        const vNext = Math.sqrt(Math.max(PHYSICS.minFreeSpeed * PHYSICS.minFreeSpeed, vSq)) * (1 - drag);
+        state.speed = THREE.MathUtils.clamp(vNext, PHYSICS.minFreeSpeed, PHYSICS.maxSpeed);
+      }
+
+      state.dist = (state.dist + state.speed * safeDt) % frames.totalLength;
+      const head = sampleFrameAtDistance(frames, state.dist);
+      state.altitude = head.pos.y;
+
+      // 计算法向过载 G 值
+      const dTan = head.tan.clone().sub(state.prevTan).divideScalar(Math.max(safeDt, 0.001));
+      state.prevTan.copy(head.tan);
+      const accelNormal = dTan.dot(head.norm) * state.speed;
+      const rawG = (accelNormal + PHYSICS.g * head.norm.y) / PHYSICS.g;
+      state.gForce = THREE.MathUtils.lerp(state.gForce, THREE.MathUtils.clamp(rawG, -1.2, 4.8), Math.min(1, safeDt * 8));
+
+      // 更新每节车厢姿态
+      for (let i = 0; i < trainCars.length; i++) {
+        const cf = sampleFrameAtDistance(frames, state.dist - i * PHYSICS.carSpacing);
+        const car = trainCars[i];
+        car.position.copy(cf.pos).addScaledVector(cf.norm, 0.25);
+        basisMat.makeBasis(cf.bin, cf.norm, cf.tan);
+        car.quaternion.setFromRotationMatrix(basisMat);
+      }
+
+      return head;
+    }
+
+    // ==================== 3. 唯美黄昏游乐园环境 ====================
+    scene.fog = new THREE.FogExp2(0x3a1f4a, 0.0024);
+
+    // 橘粉紫渐变天空盒 (Shader Sky Dome)
+    const skyGeo = new THREE.SphereGeometry(680, 32, 20);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor:    { value: new THREE.Color(0x160f36) },
+        midColor:    { value: new THREE.Color(0x6b2f6c) },
+        horizonColor:{ value: new THREE.Color(0xff7e4f) },
+        sunDir:      { value: new THREE.Vector3(-0.55, 0.14, 0.82).normalize() },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 midColor;
+        uniform vec3 horizonColor;
+        uniform vec3 sunDir;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 dir = normalize(vWorldPos);
+          float h = clamp(dir.y, 0.0, 1.0);
+          vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
+          col = mix(col, topColor, smoothstep(0.22, 0.78, h));
+          float sunDot = max(dot(dir, sunDir), 0.0);
+          col += vec3(1.0, 0.68, 0.35) * pow(sunDot, 22.0) * 0.65;
+          col += vec3(1.0, 0.92, 0.78) * smoothstep(0.9965, 0.9992, sunDot) * 1.6;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+    // 湖泊反光
+    const lake = new THREE.Mesh(
+      new THREE.CircleGeometry(180, 48),
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2c5e,
+        emissive: 0x2c1638,
+        emissiveIntensity: 0.45,
+        metalness: 0.9,
+        roughness: 0.14,
+      })
+    );
+    lake.rotation.x = -Math.PI / 2;
+    lake.position.set(-145, 0.18, 95);
+    scene.add(lake);
+
+    // 远处群山剪影
+    const mtnMat = new THREE.MeshStandardMaterial({
+      color: 0x2a1a42,
+      roughness: 1.0,
+      flatShading: true,
+    });
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2;
+      const dist = 290 + (i % 3) * 48;
+      const h = 48 + ((i * 37) % 75);
+      const r = 52 + ((i * 19) % 45);
+      const mtn = new THREE.Mesh(new THREE.ConeGeometry(r, h, 6 + (i % 3)), mtnMat);
+      mtn.position.set(Math.cos(angle) * dist, h * 0.45, Math.sin(angle) * dist);
+      mtn.rotation.y = i * 1.1;
+      scene.add(mtn);
+    }
+
+    // 低多边形树木 (InstancedMesh)
+    const treeCount = 180;
+    const trunkInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.28, 0.42, 3.2, 6),
+      new THREE.MeshStandardMaterial({ color: 0x3d2824, roughness: 0.95 }),
+      treeCount
+    );
+    const crownInst = new THREE.InstancedMesh(
+      new THREE.ConeGeometry(2.2, 6.2, 6),
+      new THREE.MeshStandardMaterial({ color: 0x254042, roughness: 0.9, flatShading: true }),
+      treeCount
+    );
+    let placed = 0;
+    let seed = 42;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    while (placed < treeCount) {
+      const tx = (rand() - 0.5) * 380;
+      const tz = (rand() - 0.5) * 380 + 40;
+      // 避开轨道中心区域与湖泊
+      const inTrackBox = tx > -28 && tx < 95 && tz > -82 && tz < 175;
+      const inLake = Math.hypot(tx + 145, tz - 95) < 185;
+      if (inTrackBox || inLake) continue;
+      const s = 0.75 + rand() * 0.9;
+      dummy.position.set(tx, 1.6 * s, tz);
+      dummy.rotation.set(0, rand() * Math.PI, 0);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(placed, dummy.matrix);
+      dummy.position.set(tx, 5.2 * s, tz);
+      dummy.updateMatrix();
+      crownInst.setMatrixAt(placed, dummy.matrix);
+      placed++;
+    }
+    trunkInst.instanceMatrix.needsUpdate = true;
+    crownInst.instanceMatrix.needsUpdate = true;
+    scene.add(trunkInst, crownInst);
+
+    // 旋转的发光摩天轮剪影
+    const ferrisGroup = new THREE.Group();
+    ferrisGroup.position.set(-72, 0, 128);
+    ferrisGroup.rotation.y = 0.55;
+    const ferrisMat = new THREE.MeshBasicMaterial({ color: 0x1b1130 });
+    const ferrisNeon = new THREE.MeshBasicMaterial({ color: 0xff8c66 });
+    const ferrisLegGeo = new THREE.CylinderGeometry(0.65, 1.0, 44, 8);
+    for (const sx of [-11, 11]) {
+      const leg = new THREE.Mesh(ferrisLegGeo, ferrisMat);
+      leg.position.set(sx, 20, 0);
+      leg.rotation.z = sx > 0 ? 0.36 : -0.36;
+      ferrisGroup.add(leg);
+    }
+    const wheelGroup = new THREE.Group();
+    wheelGroup.position.set(0, 38, 0);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(28, 0.55, 8, 48), ferrisNeon);
+    wheelGroup.add(rim);
+    const rimInner = new THREE.Mesh(new THREE.TorusGeometry(20, 0.35, 8, 48), ferrisMat);
+    wheelGroup.add(rimInner);
+    const spokeGeo = new THREE.CylinderGeometry(0.18, 0.18, 56, 6);
+    const podMat = new THREE.MeshBasicMaterial({ color: 0xffe29a });
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const spoke = new THREE.Mesh(spokeGeo, ferrisMat);
+      spoke.rotation.z = a;
+      wheelGroup.add(spoke);
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.1, 2.1), podMat);
+      pod.position.set(Math.cos(a) * 28, Math.sin(a) * 28, 0);
+      wheelGroup.add(pod);
+    }
+    ferrisGroup.add(wheelGroup);
+    scene.add(ferrisGroup);
+
+    // 霓虹发光隧道环 (位于连续起伏驼峰段)
+    const neonColors = [0xff4fd8, 0x3ef3ff, 0xffaa3e, 0x9b5cff];
+    const tunnelRingGeo = new THREE.TorusGeometry(3.35, 0.14, 10, 32);
+    for (let i = 0; i < 16; i++) {
+      const u = 0.72 + (i / 16) * 0.12;
+      const f = sampleFrameAtDistance(frames, u * frames.totalLength);
+      const ringMat = new THREE.MeshBasicMaterial({ color: neonColors[i % neonColors.length] });
+      const ring = new THREE.Mesh(tunnelRingGeo, ringMat);
+      ring.position.copy(f.pos).addScaledVector(f.norm, 1.35);
+      basisMat.makeBasis(f.bin, f.norm, f.tan);
+      ring.quaternion.setFromRotationMatrix(basisMat);
+      scene.add(ring);
+    }
+
+    // ==================== 4. 多视角切换、HUD 与 Web Audio 音效 ====================
+    const elSpeed = document.getElementById('val-speed');
+    const elAlt = document.getElementById('val-alt');
+    const elG = document.getElementById('val-g');
+    const elSection = document.getElementById('hud-section');
+    const btnAudio = document.getElementById('btn-audio');
+    const btnPause = document.getElementById('btn-pause');
+    const btnReset = document.getElementById('btn-reset');
+    const camButtons = Array.from(document.querySelectorAll('[data-cam]'));
+
+    function setCameraMode(mode) {
+      state.cameraMode = mode;
+      controls.enabled = mode === 'orbit';
+      camButtons.forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
+      if (mode === 'orbit') {
+        camera.fov = 60;
+        camera.updateProjectionMatrix();
+        controls.target.copy(trainCars[0].position);
+      }
+    }
+
+    camButtons.forEach((btn) => {
+      btn.addEventListener('click', () => setCameraMode(btn.dataset.cam));
+    });
+
+    btnPause.addEventListener('click', () => {
+      state.paused = !state.paused;
+      btnPause.textContent = state.paused ? '继续' : '暂停';
+    });
+
+    btnReset.addEventListener('click', () => {
+      state.dist = 6.0;
+      state.speed = PHYSICS.liftSpeed;
+      state.gForce = 1.0;
+      state.paused = false;
+      btnPause.textContent = '暂停';
+    });
+
+    // Web Audio 合成轨道轰隆风声与链条爬坡“咔哒”声
+    const audio = {
+      ctx: null,
+      windGain: null,
+      windFilter: null,
+      muted: false,
+      chainTimer: 0,
+    };
+
+    function ensureAudio() {
+      if (audio.ctx) {
+        if (audio.ctx.state === 'suspended') audio.ctx.resume();
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const bufferSize = ctx.sampleRate * 2;
+      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const output = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) output[i] = Math.random() * 2 - 1;
+
+      const whiteNoise = ctx.createBufferSource();
+      whiteNoise.buffer = noiseBuffer;
+      whiteNoise.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 180;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0;
+
+      whiteNoise.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      whiteNoise.start();
+
+      audio.ctx = ctx;
+      audio.windFilter = filter;
+      audio.windGain = gain;
+    }
+
+    function playChainClick() {
+      if (!audio.ctx || audio.muted) return;
+      const now = audio.ctx.currentTime;
+      const osc = audio.ctx.createOscillator();
+      const g = audio.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.045);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+      osc.connect(g);
+      g.connect(audio.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.06);
+    }
+
+    function updateAudio(dt, u) {
+      if (!audio.ctx) return;
+      const speedNorm = THREE.MathUtils.clamp(state.speed / PHYSICS.maxSpeed, 0, 1);
+      const targetVol = (audio.muted || state.paused) ? 0 : 0.04 + speedNorm * 0.22;
+      audio.windGain.gain.setTargetAtTime(targetVol, audio.ctx.currentTime, 0.08);
+      audio.windFilter.frequency.setTargetAtTime(140 + speedNorm * 680, audio.ctx.currentTime, 0.08);
+
+      if (!audio.muted && !state.paused && u >= 0.04 && u < 0.215) {
+        audio.chainTimer += dt;
+        if (audio.chainTimer >= 0.28) {
+          audio.chainTimer = 0;
+          playChainClick();
+        }
+      }
+    }
+
+    btnAudio.addEventListener('click', () => {
+      ensureAudio();
+      audio.muted = !audio.muted;
+      btnAudio.textContent = audio.muted ? '音效：关' : '音效：开';
+    });
+    window.addEventListener('pointerdown', () => ensureAudio(), { once: true });
+
+    const clock = new THREE.Clock();
+    const camPos = new THREE.Vector3();
+    const camLook = new THREE.Vector3();
+    const chaseTarget = new THREE.Vector3();
+
+    setCameraMode('fp');
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+      const head = updateTrainPhysics(dt) || sampleFrameAtDistance(frames, state.dist);
+
+      // 摩天轮缓缓旋转
+      wheelGroup.rotation.z += dt * 0.14;
+
+      // 更新视角
+      if (state.cameraMode === 'fp') {
+        const shake = state.paused ? 0 : Math.pow(state.speed / PHYSICS.maxSpeed, 2) * 0.05;
+        const sx = (Math.random() - 0.5) * shake;
+        const sy = (Math.random() - 0.5) * shake;
+        camPos.copy(head.pos).addScaledVector(head.norm, 1.56 + sy).addScaledVector(head.bin, sx).addScaledVector(head.tan, 0.28);
+        camLook.copy(camPos).addScaledVector(head.tan, 16.0).addScaledVector(head.norm, -0.8);
+        camera.position.copy(camPos);
+        camera.up.copy(head.norm);
+        camera.lookAt(camLook);
+
+        const targetFov = 64 + (state.speed / PHYSICS.maxSpeed) * 20;
+        camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 6));
+        camera.updateProjectionMatrix();
+      } else if (state.cameraMode === 'chase') {
+        const back = sampleFrameAtDistance(frames, state.dist - 12.5);
+        chaseTarget.copy(back.pos).addScaledVector(back.norm, 5.2).addScaledVector(back.bin, 2.2);
+        camera.position.lerp(chaseTarget, Math.min(1, dt * 6));
+        camera.up.set(0, 1, 0);
+        camera.lookAt(head.pos.clone().addScaledVector(head.norm, 1.0));
+        camera.fov = THREE.MathUtils.lerp(camera.fov, 60, Math.min(1, dt * 6));
+        camera.updateProjectionMatrix();
+      } else {
+        camera.up.set(0, 1, 0);
+        controls.update();
+      }
+
+      // 更新 HUD
+      elSpeed.textContent = Math.round(state.speed * 3.6);
+      elAlt.textContent = state.altitude.toFixed(1);
+      elG.textContent = state.gForce.toFixed(1);
+      elG.style.color = state.gForce < 0.35 ? '#7ef9ff' : (state.gForce > 2.6 ? '#ff6f61' : '#fff6ec');
+      elSection.textContent = state.section;
+
+      updateAudio(dt, head.u);
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>

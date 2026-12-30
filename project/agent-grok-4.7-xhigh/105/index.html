@@ -1,0 +1,1345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CRDT Sync Lab · 双端本地实时协同文档编辑器</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-2: #0c1220;
+      --ink: #e8eefc;
+      --muted: #8b97b3;
+      --line: rgba(148, 168, 214, 0.16);
+      --alice: #818cf8;
+      --alice-2: #6366f1;
+      --alice-glow: rgba(99, 102, 241, 0.45);
+      --bob: #34d399;
+      --bob-2: #10b981;
+      --bob-glow: rgba(16, 185, 129, 0.42);
+      --warn: #fbbf24;
+      --danger: #fb7185;
+      --ok: #4ade80;
+      --panel: rgba(12, 18, 32, 0.82);
+      --mono: "Cascadia Code", "Sarasa Mono SC", "Consolas", "Microsoft YaHei UI", monospace;
+      --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+    }
+    body {
+      overflow: hidden;
+      background-image:
+        radial-gradient(ellipse at 12% -10%, rgba(99, 102, 241, 0.18), transparent 42%),
+        radial-gradient(ellipse at 90% 0%, rgba(16, 185, 129, 0.14), transparent 40%),
+        linear-gradient(180deg, #080d18 0%, #070b14 100%);
+    }
+
+    .app {
+      height: 100%;
+      display: grid;
+      grid-template-rows: auto auto 1fr auto;
+      gap: 10px;
+      padding: 12px 14px 12px;
+    }
+
+    header.top {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      letter-spacing: 0.04em;
+      font-weight: 700;
+    }
+    .brand p {
+      margin: 3px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .hash-row {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .hash-chip {
+      border: 1px solid var(--line);
+      background: rgba(255,255,255,0.03);
+      padding: 6px 8px;
+      border-radius: 8px;
+    }
+    .hash-chip b { color: var(--ink); font-weight: 600; }
+
+    .badge {
+      min-width: 280px;
+      text-align: center;
+      border-radius: 999px;
+      padding: 10px 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      border: 1px solid transparent;
+      box-shadow: 0 0 24px rgba(0,0,0,0.25);
+    }
+    .badge.ok {
+      color: #052e16;
+      background: linear-gradient(180deg, #86efac, #4ade80);
+      border-color: #bbf7d0;
+      box-shadow: 0 0 28px rgba(74, 222, 128, 0.35);
+    }
+    .badge.bad {
+      color: #422006;
+      background: linear-gradient(180deg, #fde68a, #fbbf24);
+      border-color: #fcd34d;
+      box-shadow: 0 0 28px rgba(251, 191, 36, 0.32);
+    }
+    .badge small {
+      display: block;
+      font-weight: 600;
+      letter-spacing: 0;
+      font-size: 11px;
+      margin-top: 2px;
+      opacity: 0.8;
+    }
+
+    .banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: linear-gradient(90deg, rgba(127, 29, 29, 0.92), rgba(153, 27, 27, 0.78));
+      border: 1px solid rgba(251, 113, 133, 0.55);
+      color: #ffe4e6;
+      font-weight: 700;
+    }
+    .banner.show { display: flex; }
+    .bubbles { display: flex; gap: 8px; }
+    .bubble {
+      background: rgba(0,0,0,0.28);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .stage {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 280px 1fr;
+      gap: 10px;
+    }
+
+    .pane, .net, .inspect {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      backdrop-filter: blur(10px);
+    }
+    .pane {
+      min-width: 0;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      overflow: hidden;
+    }
+    .pane.alice { box-shadow: inset 0 0 0 1px rgba(99,102,241,0.18), 0 0 30px rgba(99,102,241,0.08); }
+    .pane.bob { box-shadow: inset 0 0 0 1px rgba(16,185,129,0.18), 0 0 30px rgba(16,185,129,0.08); }
+    .pane.flash-alice { animation: flashA 0.55s ease; }
+    .pane.flash-bob { animation: flashB 0.55s ease; }
+    @keyframes flashA { 0% { box-shadow: 0 0 0 2px var(--alice); } 100% { box-shadow: inset 0 0 0 1px rgba(99,102,241,0.18); } }
+    @keyframes flashB { 0% { box-shadow: 0 0 0 2px var(--bob); } 100% { box-shadow: inset 0 0 0 1px rgba(16,185,129,0.18); } }
+
+    .pane-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .who { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+    .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+    }
+    .alice .dot { background: var(--alice); box-shadow: 0 0 10px var(--alice-glow); }
+    .bob .dot { background: var(--bob); box-shadow: 0 0 10px var(--bob-glow); }
+    .meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+    .editor-wrap { position: relative; min-height: 0; }
+    textarea.editor {
+      width: 100%;
+      height: 100%;
+      resize: none;
+      border: 0;
+      outline: none;
+      padding: 14px 16px 18px;
+      background: transparent;
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 15px;
+      line-height: 1.65;
+      tab-size: 2;
+    }
+    .alice textarea.editor { caret-color: var(--alice); }
+    .bob textarea.editor { caret-color: var(--bob); }
+    .remote-caret {
+      position: absolute;
+      width: 2px;
+      height: 1.2em;
+      pointer-events: none;
+      display: none;
+      z-index: 2;
+    }
+    .alice .remote-caret { background: var(--bob); box-shadow: 0 0 8px var(--bob-glow); }
+    .bob .remote-caret { background: var(--alice); box-shadow: 0 0 8px var(--alice-glow); }
+    .remote-caret::after {
+      content: attr(data-name);
+      position: absolute;
+      top: -14px;
+      left: 0;
+      font-size: 10px;
+      font-family: var(--sans);
+      padding: 0 4px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .alice .remote-caret::after { background: var(--bob-2); color: #042f2e; }
+    .bob .remote-caret::after { background: var(--alice-2); color: #eef2ff; }
+
+    .pane-foot {
+      display: flex;
+      justify-content: space-between;
+      padding: 7px 12px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    .net {
+      display: grid;
+      grid-template-rows: auto auto 1fr auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .net h2 {
+      margin: 0;
+      padding: 10px 12px 0;
+      font-size: 13px;
+      letter-spacing: 0.12em;
+      color: #c7d2fe;
+    }
+    .topo {
+      height: 92px;
+      margin: 6px 8px 0;
+    }
+    .modes {
+      display: grid;
+      gap: 6px;
+      padding: 8px 10px;
+    }
+    .modes button, .inspect button, .sync-btn, .demo-btn, .ghost-btn {
+      border: 1px solid var(--line);
+      background: rgba(255,255,255,0.04);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 7px 8px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+    .modes button.active {
+      border-color: #93c5fd;
+      background: rgba(59, 130, 246, 0.22);
+    }
+    .modes button.danger.active {
+      border-color: #fb7185;
+      background: rgba(244, 63, 94, 0.22);
+    }
+    .toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 2px 2px 4px;
+    }
+    .toggle input { accent-color: #818cf8; }
+    .queues {
+      min-height: 0;
+      overflow: auto;
+      padding: 0 10px 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .qbox {
+      border: 1px dashed var(--line);
+      border-radius: 8px;
+      padding: 6px;
+      margin-bottom: 6px;
+      min-height: 52px;
+    }
+    .qbox strong { color: var(--ink); }
+    .qitem { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .net-actions { padding: 8px 10px 10px; display: grid; gap: 6px; }
+    .sync-btn {
+      background: linear-gradient(180deg, #38bdf8, #2563eb);
+      border: 0;
+      font-weight: 800;
+      color: white;
+    }
+    .demo-btn {
+      background: linear-gradient(180deg, #a78bfa, #7c3aed);
+      border: 0;
+      font-weight: 700;
+      color: white;
+    }
+    .ghost-btn { color: var(--muted); }
+
+    .inspect {
+      min-height: 210px;
+      max-height: 250px;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      overflow: hidden;
+    }
+    .inspect-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    .tab {
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 5px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .tab.active { color: var(--ink); background: rgba(255,255,255,0.08); }
+    .inspect-bar .spacer { flex: 1; }
+    .hint { color: var(--muted); font-size: 11px; }
+    .panel { display: none; min-height: 0; overflow: auto; padding: 8px 10px 10px; }
+    .panel.active { display: block; }
+
+    .chains { display: grid; gap: 8px; }
+    .chain-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .chain {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+    }
+    .node {
+      flex: 0 0 auto;
+      width: 58px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      text-align: center;
+      padding: 5px 3px 4px;
+      background: rgba(255,255,255,0.03);
+    }
+    .node .ch {
+      font-family: var(--mono);
+      font-size: 16px;
+      line-height: 1.2;
+      min-height: 20px;
+    }
+    .node .id { font-family: var(--mono); font-size: 10px; color: #93c5fd; }
+    .node .og { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+    .node.tomb {
+      background: #1f2937;
+      color: #9ca3af;
+      border-style: dashed;
+    }
+    .node.tomb .ch { text-decoration: line-through; }
+    .node.site-A { box-shadow: inset 0 0 0 1px rgba(99,102,241,0.35); }
+    .node.site-B { box-shadow: inset 0 0 0 1px rgba(16,185,129,0.35); }
+    .node.site-S { box-shadow: inset 0 0 0 1px rgba(148,163,184,0.25); }
+
+    table.log {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    table.log th, table.log td {
+      text-align: left;
+      padding: 4px 6px;
+      border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    table.log th { color: var(--muted); font-weight: 600; }
+    .st-local { color: #93c5fd; }
+    .st-inflight { color: #fbbf24; }
+    .st-delivered { color: #4ade80; }
+    .st-buffered { color: #fb7185; }
+    .st-dup { color: #c4b5fd; }
+    .st-queued { color: #fda4af; }
+
+    .fly-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 50;
+    }
+    .packet {
+      position: absolute;
+      min-width: 54px;
+      padding: 3px 7px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: #041016;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 16px currentColor;
+    }
+    .packet.to-b { background: #a5b4fc; }
+    .packet.to-a { background: #6ee7b7; }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid var(--line);
+      padding: 8px 14px;
+      border-radius: 999px;
+      display: none;
+      z-index: 60;
+      font-size: 13px;
+    }
+    .toast.show { display: block; }
+
+    @media (max-width: 1100px) {
+      body { overflow: auto; }
+      .app { height: auto; min-height: 100%; }
+      header.top, .stage { grid-template-columns: 1fr; }
+      .hash-row { justify-content: flex-start; }
+      .pane { min-height: 280px; }
+      .inspect { max-height: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <h1>CRDT Sync Lab</h1>
+        <p>双端本地字符级 RGA 协同文档 · 恶劣网络 · 墓碑透视</p>
+      </div>
+      <div id="badge" class="badge ok">CONVERGED ✓<small>Alice / Bob 字符串哈希一致</small></div>
+      <div class="hash-row">
+        <div class="hash-chip">Alice <b id="hashA">--------</b></div>
+        <div class="hash-chip">Bob <b id="hashB">--------</b></div>
+      </div>
+    </header>
+
+    <div id="banner" class="banner">
+      <div>⚠️ 分区离线：两端内容已分叉</div>
+      <div class="bubbles">
+        <span class="bubble" id="pendA">Alice 待同步 0</span>
+        <span class="bubble" id="pendB">Bob 待同步 0</span>
+      </div>
+    </div>
+
+    <section class="stage">
+      <article class="pane alice" id="paneA">
+        <div class="pane-head">
+          <div class="who"><span class="dot"></span>Alice · 站点 A</div>
+          <div class="meta" id="metaA">clock 0 · nodes 0</div>
+        </div>
+        <div class="editor-wrap">
+          <textarea id="edA" class="editor" spellcheck="false" aria-label="Alice 编辑器"></textarea>
+          <div id="caretA" class="remote-caret" data-name="Bob"></div>
+        </div>
+        <div class="pane-foot"><span id="lenA">0 字</span><span>独立 CRDT 副本</span></div>
+      </article>
+
+      <aside class="net">
+        <h2>虚拟网络控制台</h2>
+        <svg class="topo" id="topo" viewBox="0 0 260 92" aria-hidden="true">
+          <defs>
+            <linearGradient id="linkg" x1="0" x2="1">
+              <stop offset="0" stop-color="#818cf8"/>
+              <stop offset="1" stop-color="#34d399"/>
+            </linearGradient>
+          </defs>
+          <circle cx="36" cy="46" r="16" fill="#312e81" stroke="#818cf8"/>
+          <circle cx="224" cy="46" r="16" fill="#064e3b" stroke="#34d399"/>
+          <text x="36" y="50" text-anchor="middle" fill="#e0e7ff" font-size="11">A</text>
+          <text x="224" y="50" text-anchor="middle" fill="#d1fae5" font-size="11">B</text>
+          <path id="linkPath" d="M54 46 H206" stroke="url(#linkg)" stroke-width="3" fill="none"/>
+          <circle id="pulse" r="4" fill="#f8fafc">
+            <animateMotion dur="1.6s" repeatCount="indefinite" path="M54 46 H206"/>
+          </circle>
+        </svg>
+        <div class="modes">
+          <button data-mode="live" class="active" id="modeLive">在线实时同步</button>
+          <button data-mode="slow" id="modeSlow">高延迟慢网 800ms</button>
+          <button data-mode="offline" class="danger" id="modeOff">断网离线编辑 Disconnect</button>
+          <label class="toggle"><span>随机乱序 &amp; 重复投递测试</span><input type="checkbox" id="chaos" /></label>
+        </div>
+        <div class="queues">
+          <div class="qbox"><strong>Alice In-Flight / Outbox</strong><div id="qA"></div></div>
+          <div class="qbox"><strong>Bob In-Flight / Outbox</strong><div id="qB"></div></div>
+        </div>
+        <div class="net-actions">
+          <button class="sync-btn" id="btnSync">恢复联网一键合并（Sync &amp; Merge）</button>
+          <button class="demo-btn" id="btnDemo">经典并发冲突自动演示</button>
+          <button class="ghost-btn" id="btnReset">重置协作初稿</button>
+        </div>
+      </aside>
+
+      <article class="pane bob" id="paneB">
+        <div class="pane-head">
+          <div class="who"><span class="dot"></span>Bob · 站点 B</div>
+          <div class="meta" id="metaB">clock 0 · nodes 0</div>
+        </div>
+        <div class="editor-wrap">
+          <textarea id="edB" class="editor" spellcheck="false" aria-label="Bob 编辑器"></textarea>
+          <div id="caretB" class="remote-caret" data-name="Alice"></div>
+        </div>
+        <div class="pane-foot"><span id="lenB">0 字</span><span>独立 CRDT 副本</span></div>
+      </article>
+    </section>
+
+    <section class="inspect">
+      <div class="inspect-bar">
+        <button class="tab active" data-tab="chain">CRDT 字符节点链</button>
+        <button class="tab" data-tab="log">因果操作日志 Op Log</button>
+        <div class="spacer"></div>
+        <span class="hint">墓碑以灰底删除线保留：后续字符仍以它为 origin，故不可轻易抹掉</span>
+        <button id="btnGC">清除墓碑压缩 GC</button>
+      </div>
+      <div id="panelChain" class="panel active">
+        <div class="chains">
+          <div>
+            <div class="chain-label">Alice 节点链 · {Lamport@Site}</div>
+            <div class="chain" id="chainA"></div>
+          </div>
+          <div>
+            <div class="chain-label">Bob 节点链 · {Lamport@Site}</div>
+            <div class="chain" id="chainB"></div>
+          </div>
+        </div>
+      </div>
+      <div id="panelLog" class="panel">
+        <table class="log">
+          <thead>
+            <tr><th>#</th><th>Op</th><th>Site</th><th>Clock</th><th>Target / Origin</th><th>Char</th><th>投递状态</th></tr>
+          </thead>
+          <tbody id="logBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="fly-layer" id="fly"></div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    const HEAD = { clock: 0, site: "HEAD" };
+    const DRAFT =
+      "夜航协同初稿\n" +
+      "Alice 记录潮汐，Bob 校对星图。\n" +
+      "同一份文档，两支笔，因果时钟在字缝间对齐。\n" +
+      "请断开网络，在同一行写下不同句子——恢复联网时，文字会自己找到归宿。";
+
+    function idKey(id) { return id.clock + "@" + id.site; }
+    function idEq(a, b) { return a.clock === b.clock && a.site === b.site; }
+    function cloneId(id) { return { clock: id.clock, site: id.site }; }
+    function isHead(id) { return id.clock === 0 && id.site === "HEAD"; }
+
+    // Concurrent siblings: higher Lamport first, then site ascending (A before B).
+    function hasPriority(a, b) {
+      if (a.clock !== b.clock) return a.clock > b.clock;
+      return a.site < b.site;
+    }
+
+    function fnv1a(str) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return ("0000000" + (h >>> 0).toString(16)).slice(-8);
+    }
+
+    class RGA {
+      constructor() {
+        this.nodes = [];
+        this.byId = new Map();
+        this.byId.set(idKey(HEAD), { id: cloneId(HEAD), char: "", originId: null, deleted: true, head: true });
+      }
+
+      clone() {
+        const g = new RGA();
+        g.nodes = this.nodes.map((n) => ({
+          id: cloneId(n.id),
+          char: n.char,
+          originId: cloneId(n.originId),
+          deleted: n.deleted
+        }));
+        g.byId = new Map();
+        g.byId.set(idKey(HEAD), { id: cloneId(HEAD), char: "", originId: null, deleted: true, head: true });
+        for (const n of g.nodes) g.byId.set(idKey(n.id), n);
+        return g;
+      }
+
+      has(id) { return this.byId.has(idKey(id)); }
+
+      indexOfId(id) {
+        if (isHead(id)) return -1;
+        for (let i = 0; i < this.nodes.length; i++) {
+          if (idEq(this.nodes[i].id, id)) return i;
+        }
+        return -2;
+      }
+
+      visibleText() {
+        let s = "";
+        for (const n of this.nodes) if (!n.deleted) s += n.char;
+        return s;
+      }
+
+      visibleCount() {
+        let c = 0;
+        for (const n of this.nodes) if (!n.deleted) c++;
+        return c;
+      }
+
+      visibleNodeAt(visIndex) {
+        let v = 0;
+        for (let i = 0; i < this.nodes.length; i++) {
+          if (!this.nodes[i].deleted) {
+            if (v === visIndex) return i;
+            v++;
+          }
+        }
+        return -1;
+      }
+
+      originForVisiblePos(pos) {
+        if (pos <= 0) return cloneId(HEAD);
+        const idx = this.visibleNodeAt(pos - 1);
+        if (idx < 0) return cloneId(this.nodes.length ? this.nodes[this.nodes.length - 1].id : HEAD);
+        return cloneId(this.nodes[idx].id);
+      }
+
+      integrate(raw) {
+        const key = idKey(raw.id);
+        if (this.byId.has(key)) return "dup";
+        if (!this.has(raw.originId)) return "wait";
+        const node = {
+          id: cloneId(raw.id),
+          char: raw.char,
+          originId: cloneId(raw.originId),
+          deleted: !!raw.deleted
+        };
+        const originIndex = this.indexOfId(node.originId);
+        let i = originIndex + 1;
+        while (i < this.nodes.length) {
+          const other = this.nodes[i];
+          const otherOriginIndex = this.indexOfId(other.originId);
+          if (otherOriginIndex < originIndex) break;
+          if (otherOriginIndex === originIndex) {
+            if (hasPriority(other.id, node.id)) { i++; continue; }
+            break;
+          }
+          i++;
+        }
+        this.nodes.splice(i, 0, node);
+        this.byId.set(key, node);
+        return "ok";
+      }
+
+      applyDelete(id) {
+        const node = this.byId.get(idKey(id));
+        if (!node || node.head) return "wait";
+        if (node.deleted) return "dup";
+        node.deleted = true;
+        return "ok";
+      }
+
+      tombstoneCount() {
+        let c = 0;
+        for (const n of this.nodes) if (n.deleted) c++;
+        return c;
+      }
+
+      gcTombstones() {
+        const referenced = new Set();
+        for (const n of this.nodes) referenced.add(idKey(n.originId));
+        const kept = [];
+        let removed = 0;
+        for (const n of this.nodes) {
+          if (n.deleted && !referenced.has(idKey(n.id))) {
+            this.byId.delete(idKey(n.id));
+            removed++;
+          } else kept.push(n);
+        }
+        this.nodes = kept;
+        return removed;
+      }
+
+      chainFingerprint() {
+        return this.nodes.map((n) => idKey(n.id) + (n.deleted ? "†" : "") + n.char).join("|");
+      }
+    }
+
+    class Replica {
+      constructor(site) {
+        this.site = site;
+        this.clock = 0;
+        this.doc = new RGA();
+        this.seen = new Set();
+        this.buffer = [];
+        this.outbox = [];
+        this.caret = 0;
+        this.anchorStart = cloneId(HEAD);
+        this.anchorEnd = cloneId(HEAD);
+      }
+
+      caretFromAnchor(anchorId) {
+        if (isHead(anchorId)) return 0;
+        let vis = 0;
+        for (const n of this.doc.nodes) {
+          if (!n.deleted) vis++;
+          if (idEq(n.id, anchorId)) return vis;
+        }
+        return vis;
+      }
+
+      rememberSelection(start, end) {
+        this.caret = start;
+        this.anchorStart = this.doc.originForVisiblePos(start);
+        this.anchorEnd = this.doc.originForVisiblePos(end);
+      }
+
+      observeClock(clock) {
+        if (clock > this.clock) this.clock = clock;
+      }
+
+      nextId() {
+        this.clock += 1;
+        return { clock: this.clock, site: this.site };
+      }
+
+      seedFrom(text) {
+        let origin = cloneId(HEAD);
+        for (const ch of text) {
+          this.clock += 1;
+          const id = { clock: this.clock, site: "S" };
+          const op = { type: "INS", id, originId: origin, char: ch, site: "S" };
+          this.doc.integrate(op);
+          this.seen.add("INS:" + idKey(id));
+          origin = id;
+        }
+      }
+
+      localInsert(pos, text) {
+        const ops = [];
+        let origin = this.doc.originForVisiblePos(pos);
+        let at = pos;
+        for (const ch of text) {
+          const id = this.nextId();
+          const op = { type: "INS", id, originId: cloneId(origin), char: ch, site: this.site, vis: at };
+          this.doc.integrate(op);
+          this.seen.add("INS:" + idKey(id));
+          ops.push(op);
+          origin = id;
+          at++;
+        }
+        this.caret = pos + text.length;
+        this.rememberSelection(this.caret, this.caret);
+        return ops;
+      }
+
+      localDelete(pos, count) {
+        const ops = [];
+        for (let i = 0; i < count; i++) {
+          const idx = this.doc.visibleNodeAt(pos);
+          if (idx < 0) break;
+          const node = this.doc.nodes[idx];
+          const op = { type: "DEL", id: this.nextId(), targetId: cloneId(node.id), site: this.site, vis: pos };
+          this.doc.applyDelete(node.id);
+          this.seen.add("DEL:" + idKey(node.id));
+          ops.push(op);
+        }
+        this.caret = pos;
+        this.rememberSelection(pos, pos);
+        return ops;
+      }
+
+      applyRemote(op) {
+        this.observeClock(op.id.clock);
+        if (op.type === "INS") {
+          const sk = "INS:" + idKey(op.id);
+          if (this.seen.has(sk) || this.doc.has(op.id)) {
+            this.seen.add(sk);
+            return "dup";
+          }
+          const r = this.doc.integrate(op);
+          if (r === "wait") {
+            this.buffer.push(op);
+            return "wait";
+          }
+          this.seen.add(sk);
+          this.drain();
+          return r;
+        }
+        const sk = "DEL:" + idKey(op.targetId);
+        if (!this.doc.has(op.targetId)) {
+          this.buffer.push(op);
+          return "wait";
+        }
+        const r = this.doc.applyDelete(op.targetId);
+        this.seen.add(sk);
+        this.drain();
+        return r;
+      }
+
+      drain() {
+        let progressed = true;
+        while (progressed) {
+          progressed = false;
+          const rest = [];
+          for (const op of this.buffer) {
+            const r = op.type === "INS"
+              ? (this.doc.has(op.id) ? "dup" : this.doc.integrate(op))
+              : (this.doc.has(op.targetId) ? this.doc.applyDelete(op.targetId) : "wait");
+            if (r === "wait") rest.push(op);
+            else {
+              progressed = true;
+              if (op.type === "INS") this.seen.add("INS:" + idKey(op.id));
+              else this.seen.add("DEL:" + idKey(op.targetId));
+            }
+          }
+          this.buffer = rest;
+        }
+      }
+    }
+
+    const lab = {
+      A: new Replica("A"),
+      B: new Replica("B"),
+      mode: "live",
+      chaos: false,
+      inflight: [],
+      log: [],
+      seq: 0,
+      lock: false,
+      demoing: false,
+      composingA: false,
+      composingB: false
+    };
+
+    const edA = document.getElementById("edA");
+    const edB = document.getElementById("edB");
+    const fly = document.getElementById("fly");
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function pendingCount() {
+      return lab.A.outbox.length + lab.B.outbox.length + lab.inflight.length + lab.A.buffer.length + lab.B.buffer.length;
+    }
+
+    function pushLog(entry) {
+      lab.seq += 1;
+      entry.n = lab.seq;
+      lab.log.push(entry);
+      if (lab.log.length > 400) lab.log.shift();
+    }
+
+    function setLogStatus(opUid, status) {
+      for (let i = lab.log.length - 1; i >= 0; i--) {
+        if (lab.log[i].uid === opUid) { lab.log[i].status = status; break; }
+      }
+    }
+
+    function opUid(op, from) {
+      return from + ":" + op.type + ":" + idKey(op.id) + ":" + (op.targetId ? idKey(op.targetId) : idKey(op.originId));
+    }
+
+    function resetLab(text) {
+      lab.A = new Replica("A");
+      lab.B = new Replica("B");
+      lab.A.seedFrom(text);
+      lab.B.seedFrom(text);
+      lab.A.clock = lab.B.clock = Math.max(lab.A.clock, lab.B.clock);
+      lab.inflight = [];
+      lab.log = [];
+      lab.seq = 0;
+      lab.A.rememberSelection(lab.A.doc.visibleCount(), lab.A.doc.visibleCount());
+      lab.B.rememberSelection(lab.B.doc.visibleCount(), lab.B.doc.visibleCount());
+      fly.innerHTML = "";
+      renderAll(true);
+    }
+
+    function applyDiff(replica, oldText, newText) {
+      let i = 0;
+      while (i < oldText.length && i < newText.length && oldText[i] === newText[i]) i++;
+      let oe = oldText.length, ne = newText.length;
+      while (oe > i && ne > i && oldText[oe - 1] === newText[ne - 1]) { oe--; ne--; }
+      const ops = [];
+      if (oe > i) ops.push(...replica.localDelete(i, oe - i));
+      if (ne > i) ops.push(...replica.localInsert(i, newText.slice(i, ne)));
+      return ops;
+    }
+
+    function peerOf(site) { return site === "A" ? lab.B : lab.A; }
+    function replicaOf(site) { return site === "A" ? lab.A : lab.B; }
+
+    function scheduleDelivery(from, op, uid) {
+      const delayBase = lab.mode === "slow" ? 800 : lab.mode === "live" ? 40 : 0;
+      const copies = [op];
+      if (lab.chaos && Math.random() < 0.55) copies.push(op);
+      copies.forEach((payload, idx) => {
+        const jitter = lab.chaos ? Math.floor(Math.random() * 700) : 0;
+        const extra = idx === 1 ? 90 + Math.floor(Math.random() * 160) : 0;
+        const delay = delayBase + jitter + extra;
+        const item = { from, to: from === "A" ? "B" : "A", op: payload, uid, dup: idx === 1, arriveAt: Date.now() + delay };
+        lab.inflight.push(item);
+        setLogStatus(uid, idx === 1 ? "dup" : "inflight");
+        animatePacket(item, delay);
+        setTimeout(() => deliver(item), delay);
+      });
+    }
+
+    function deliver(item) {
+      const ix = lab.inflight.indexOf(item);
+      if (ix >= 0) lab.inflight.splice(ix, 1);
+      const dest = replicaOf(item.to);
+      const before = dest.doc.visibleText();
+      const keepStart = cloneId(dest.anchorStart);
+      const keepEnd = cloneId(dest.anchorEnd);
+      const result = dest.applyRemote(item.op);
+      dest.anchorStart = keepStart;
+      dest.anchorEnd = keepEnd;
+      dest.caret = dest.caretFromAnchor(keepStart);
+      if (result === "wait") setLogStatus(item.uid, "buffered");
+      else if (result === "dup") setLogStatus(item.uid, "dup");
+      else setLogStatus(item.uid, "delivered");
+      const pane = item.to === "A" ? document.getElementById("paneA") : document.getElementById("paneB");
+      pane.classList.remove("flash-alice", "flash-bob");
+      void pane.offsetWidth;
+      pane.classList.add(item.to === "A" ? "flash-alice" : "flash-bob");
+      if (dest.doc.visibleText() !== before || result === "ok") renderAll(false);
+      else renderChrome();
+    }
+
+    function animatePacket(item, delay) {
+      const src = document.getElementById(item.from === "A" ? "paneA" : "paneB").getBoundingClientRect();
+      const dst = document.getElementById(item.to === "A" ? "paneA" : "paneB").getBoundingClientRect();
+      const el = document.createElement("div");
+      el.className = "packet " + (item.to === "B" ? "to-b" : "to-a");
+      const label = item.op.type === "INS" ? ("INS " + item.op.char) : "DEL";
+      el.textContent = (item.dup ? "×2 " : "") + label;
+      const x1 = item.from === "A" ? src.right - 24 : src.left + 24;
+      const y1 = src.top + 70 + Math.random() * 80;
+      const x2 = item.to === "A" ? dst.right - 24 : dst.left + 24;
+      const y2 = dst.top + 70 + Math.random() * 80;
+      el.style.left = x1 + "px";
+      el.style.top = y1 + "px";
+      fly.appendChild(el);
+      const t0 = performance.now();
+      const dur = Math.max(180, delay);
+      function frame(now) {
+        const t = Math.min(1, (now - t0) / dur);
+        const e = t * t * (3 - 2 * t);
+        el.style.left = (x1 + (x2 - x1) * e) + "px";
+        el.style.top = (y1 + (y2 - y1) * e - Math.sin(e * Math.PI) * 36) + "px";
+        if (t < 1) requestAnimationFrame(frame);
+        else el.remove();
+      }
+      requestAnimationFrame(frame);
+    }
+
+    function emitOps(site, ops) {
+      const replica = replicaOf(site);
+      for (const op of ops) {
+        const uid = opUid(op, site);
+        pushLog({
+          uid,
+          type: op.type,
+          site,
+          clock: op.id.clock,
+          target: op.type === "INS" ? ("origin " + idKey(op.originId)) : ("id " + idKey(op.targetId)),
+          char: op.char || "",
+          status: lab.mode === "offline" ? "queued" : "local"
+        });
+        if (lab.mode === "offline") replica.outbox.push({ op, uid });
+        else scheduleDelivery(site, op, uid);
+      }
+    }
+
+    function syncMerge() {
+      if (lab.mode === "offline") lab.mode = "live";
+      document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === lab.mode));
+      const batch = [];
+      for (const site of ["A", "B"]) {
+        const r = replicaOf(site);
+        while (r.outbox.length) batch.push({ site, ...r.outbox.shift() });
+      }
+      if (lab.chaos) {
+        for (let i = batch.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [batch[i], batch[j]] = [batch[j], batch[i]];
+        }
+        const extra = [];
+        for (const item of batch) if (Math.random() < 0.5) extra.push(item);
+        batch.push(...extra);
+        for (let i = batch.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [batch[i], batch[j]] = [batch[j], batch[i]];
+        }
+      }
+      batch.forEach((item, i) => {
+        const delay = 80 + i * 70 + (lab.chaos ? Math.floor(Math.random() * 240) : 0);
+        const packet = { from: item.site, to: item.site === "A" ? "B" : "A", op: item.op, uid: item.uid, dup: false };
+        lab.inflight.push(packet);
+        setLogStatus(item.uid, "inflight");
+        setTimeout(() => {
+          animatePacket(packet, 280);
+          setTimeout(() => deliver(packet), 280);
+        }, delay);
+      });
+      renderChrome();
+      if (!batch.length) toast("没有积压操作，两端已可对齐校验");
+      else toast("正在交叉投递 " + batch.length + " 个操作包…");
+    }
+
+    function renderEditor(site, force) {
+      const replica = replicaOf(site);
+      const ta = site === "A" ? edA : edB;
+      const composing = site === "A" ? lab.composingA : lab.composingB;
+      if (composing) return;
+      const text = replica.doc.visibleText();
+      const focused = document.activeElement === ta;
+      if (ta.value !== text) {
+        ta.value = text;
+        const ns = Math.min(replica.caretFromAnchor(replica.anchorStart), text.length);
+        const ne = Math.min(replica.caretFromAnchor(replica.anchorEnd), text.length);
+        ta.selectionStart = Math.min(ns, ne);
+        ta.selectionEnd = Math.max(ns, ne);
+        replica.caret = ta.selectionStart;
+      } else if (focused) {
+        replica.rememberSelection(ta.selectionStart, ta.selectionEnd);
+      } else if (force) {
+        const caret = Math.min(replica.caret, text.length);
+        ta.selectionStart = ta.selectionEnd = caret;
+      }
+    }
+
+    function placeRemoteCaret(hostTa, caretEl, index) {
+      const mirror = placeRemoteCaret._m || (placeRemoteCaret._m = document.createElement("div"));
+      const style = getComputedStyle(hostTa);
+      mirror.style.cssText = "position:absolute;visibility:hidden;white-space:pre-wrap;word-wrap:break-word;overflow:hidden;box-sizing:border-box;border:0;";
+      mirror.style.fontFamily = style.fontFamily;
+      mirror.style.fontSize = style.fontSize;
+      mirror.style.fontWeight = style.fontWeight;
+      mirror.style.lineHeight = style.lineHeight;
+      mirror.style.padding = style.padding;
+      mirror.style.width = hostTa.clientWidth + "px";
+      mirror.style.letterSpacing = style.letterSpacing;
+      mirror.style.tabSize = style.tabSize;
+      const text = hostTa.value;
+      const safeIndex = Math.max(0, Math.min(index, text.length));
+      const before = text.slice(0, safeIndex);
+      const after = text.slice(safeIndex) || ".";
+      mirror.textContent = "";
+      mirror.appendChild(document.createTextNode(before));
+      const mark = document.createElement("span");
+      mark.textContent = after[0] === "\n" ? " " : after[0];
+      mirror.appendChild(mark);
+      document.body.appendChild(mirror);
+      const top = mark.offsetTop - hostTa.scrollTop;
+      const left = mark.offsetLeft - hostTa.scrollLeft;
+      document.body.removeChild(mirror);
+      caretEl.style.display = "block";
+      caretEl.style.top = top + "px";
+      caretEl.style.left = left + "px";
+      caretEl.style.height = style.lineHeight;
+    }
+
+    function renderChain(el, replica) {
+      el.innerHTML = replica.doc.nodes.map((n) => {
+        const ch = n.char === "\n" ? "↵" : n.char === " " ? "·" : n.char;
+        return '<div class="node site-' + n.id.site + (n.deleted ? " tomb" : "") + '">' +
+          '<div class="ch">' + escapeHtml(ch) + "</div>" +
+          '<div class="id">{' + n.id.clock + "@" + n.id.site + "}</div>" +
+          '<div class="og">←' + idKey(n.originId) + "</div></div>";
+      }).join("") || '<div class="hint">空文档</div>';
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function reconcileLogs() {
+      for (const e of lab.log) {
+        if (e.status !== "buffered") continue;
+        const dest = e.site === "A" ? lab.B : e.site === "B" ? lab.A : null;
+        if (!dest) continue;
+        const waiting = dest.buffer.some((op) => op.type === e.type && op.id.clock === e.clock && op.id.site === e.site);
+        if (!waiting) e.status = "delivered";
+      }
+    }
+
+    function renderQueues() {
+      const fmt = (r, site) => {
+        const flying = lab.inflight.filter((x) => x.from === site);
+        const rows = [];
+        r.outbox.forEach((x) => rows.push('<div class="qitem">queued ' + x.op.type + " " + idKey(x.op.id) + "</div>"));
+        flying.forEach((x) => rows.push('<div class="qitem">fly ' + x.op.type + " " + idKey(x.op.id) + (x.dup ? " dup" : "") + "</div>"));
+        r.buffer.forEach((op) => rows.push('<div class="qitem">buffer ' + op.type + " " + idKey(op.id) + "</div>"));
+        return rows.join("") || '<div class="qitem">空</div>';
+      };
+      document.getElementById("qA").innerHTML = fmt(lab.A, "A");
+      document.getElementById("qB").innerHTML = fmt(lab.B, "B");
+    }
+
+    function renderLog() {
+      const body = document.getElementById("logBody");
+      body.innerHTML = lab.log.slice().reverse().map((e) =>
+        "<tr><td>" + e.n + "</td><td>" + e.type + "</td><td>" + e.site + "</td><td>" + e.clock +
+        "</td><td>" + e.target + "</td><td>" + escapeHtml(e.char === "\n" ? "↵" : e.char) +
+        '</td><td class="st-' + e.status + '">' + e.status + "</td></tr>"
+      ).join("");
+    }
+
+    function renderChrome() {
+      const ta = lab.A.doc.visibleText();
+      const tb = lab.B.doc.visibleText();
+      const ha = fnv1a(ta);
+      const hb = fnv1a(tb);
+      document.getElementById("hashA").textContent = ha;
+      document.getElementById("hashB").textContent = hb;
+      const pending = pendingCount();
+      const same = ta === tb && ha === hb;
+      const badge = document.getElementById("badge");
+      if (same && pending === 0) {
+        badge.className = "badge ok";
+        badge.innerHTML = "CONVERGED ✓<small>Alice / Bob 字符串哈希一致 · " + ha + "</small>";
+      } else {
+        badge.className = "badge bad";
+        badge.innerHTML = "DIVERGED (待同步 " + pending + " ops)<small>Alice " + ha + " · Bob " + hb + "</small>";
+      }
+      const banner = document.getElementById("banner");
+      banner.classList.toggle("show", lab.mode === "offline");
+      document.getElementById("pendA").textContent = "Alice 待同步 " + lab.A.outbox.length;
+      document.getElementById("pendB").textContent = "Bob 待同步 " + lab.B.outbox.length;
+      document.getElementById("metaA").textContent = "clock " + lab.A.clock + " · nodes " + lab.A.doc.nodes.length + " · tomb " + lab.A.doc.tombstoneCount();
+      document.getElementById("metaB").textContent = "clock " + lab.B.clock + " · nodes " + lab.B.doc.nodes.length + " · tomb " + lab.B.doc.tombstoneCount();
+      document.getElementById("lenA").textContent = ta.length + " 字";
+      document.getElementById("lenB").textContent = tb.length + " 字";
+      const link = document.getElementById("linkPath");
+      const pulse = document.getElementById("pulse");
+      if (lab.mode === "offline") {
+        link.setAttribute("stroke", "#fb7185");
+        link.setAttribute("stroke-dasharray", "6 6");
+        pulse.style.display = "none";
+      } else {
+        link.setAttribute("stroke", "url(#linkg)");
+        link.setAttribute("stroke-dasharray", lab.mode === "slow" ? "4 8" : "0");
+        pulse.style.display = "block";
+      }
+      reconcileLogs();
+      renderQueues();
+      renderChain(document.getElementById("chainA"), lab.A);
+      renderChain(document.getElementById("chainB"), lab.B);
+      renderLog();
+      placeRemoteCaret(edA, document.getElementById("caretA"), Math.min(lab.B.caret, edA.value.length));
+      placeRemoteCaret(edB, document.getElementById("caretB"), Math.min(lab.A.caret, edB.value.length));
+    }
+
+    function renderAll(force) {
+      renderEditor("A", force);
+      renderEditor("B", force);
+      renderChrome();
+    }
+
+    function onEditorInput(site) {
+      if (lab.lock || lab.demoing) return;
+      const replica = replicaOf(site);
+      const ta = site === "A" ? edA : edB;
+      const composing = site === "A" ? lab.composingA : lab.composingB;
+      if (composing) return;
+      const oldText = replica.doc.visibleText();
+      const newText = ta.value;
+      if (oldText === newText) {
+        replica.caret = ta.selectionStart;
+        renderChrome();
+        return;
+      }
+      const ops = applyDiff(replica, oldText, newText);
+      replica.rememberSelection(ta.selectionStart, ta.selectionEnd);
+      emitOps(site, ops);
+      renderChrome();
+    }
+
+    function bindEditor(site, ta) {
+      ta.addEventListener("compositionstart", () => { if (site === "A") lab.composingA = true; else lab.composingB = true; });
+      ta.addEventListener("compositionend", () => {
+        if (site === "A") lab.composingA = false; else lab.composingB = false;
+        onEditorInput(site);
+      });
+      ta.addEventListener("input", () => onEditorInput(site));
+      ta.addEventListener("click", () => { replicaOf(site).rememberSelection(ta.selectionStart, ta.selectionEnd); renderChrome(); });
+      ta.addEventListener("keyup", () => { replicaOf(site).rememberSelection(ta.selectionStart, ta.selectionEnd); renderChrome(); });
+      ta.addEventListener("scroll", () => renderChrome());
+    }
+
+    bindEditor("A", edA);
+    bindEditor("B", edB);
+
+    document.querySelectorAll(".modes button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        lab.mode = btn.dataset.mode;
+        document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b === btn));
+        renderChrome();
+      });
+    });
+    document.getElementById("chaos").addEventListener("change", (e) => { lab.chaos = e.target.checked; });
+    document.getElementById("btnSync").addEventListener("click", syncMerge);
+    document.getElementById("btnReset").addEventListener("click", () => { lab.mode = "live"; document.getElementById("modeLive").click(); resetLab(DRAFT); });
+    document.getElementById("btnGC").addEventListener("click", () => {
+      if (pendingCount() !== 0 || lab.A.doc.visibleText() !== lab.B.doc.visibleText()) {
+        toast("请先收敛并排空队列，再执行墓碑 GC");
+        return;
+      }
+      const ra = lab.A.doc.gcTombstones();
+      const rb = lab.B.doc.gcTombstones();
+      renderAll(false);
+      toast("GC 完成：Alice 清除 " + ra + " · Bob 清除 " + rb + " 个无引用墓碑（仍被 origin 引用的墓碑必须保留）");
+    });
+    document.querySelectorAll(".tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+        document.getElementById("panelChain").classList.toggle("active", tab.dataset.tab === "chain");
+        document.getElementById("panelLog").classList.toggle("active", tab.dataset.tab === "log");
+      });
+    });
+
+    async function typeAt(site, pos, text) {
+      const replica = replicaOf(site);
+      const ta = site === "A" ? edA : edB;
+      replica.caret = pos;
+      ta.value = replica.doc.visibleText();
+      ta.selectionStart = ta.selectionEnd = pos;
+      for (const ch of text) {
+        const ops = replica.localInsert(replica.caret, ch);
+        ta.value = replica.doc.visibleText();
+        ta.selectionStart = ta.selectionEnd = replica.caret;
+        emitOps(site, ops);
+        renderChrome();
+        await wait(70);
+      }
+    }
+
+    async function deleteAt(site, pos, count) {
+      const replica = replicaOf(site);
+      const ta = site === "A" ? edA : edB;
+      for (let i = 0; i < count; i++) {
+        const ops = replica.localDelete(pos, 1);
+        ta.value = replica.doc.visibleText();
+        ta.selectionStart = ta.selectionEnd = pos;
+        emitOps(site, ops);
+        renderChrome();
+        await wait(80);
+      }
+    }
+
+    function wait(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+    async function runDemo() {
+      if (lab.demoing) return;
+      lab.demoing = true;
+      lab.lock = true;
+      try {
+        document.getElementById("chaos").checked = true;
+        lab.chaos = true;
+        resetLab("Hello World");
+        await wait(350);
+        lab.mode = "offline";
+        document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === "offline"));
+        renderChrome();
+        toast("已断网：Alice 与 Bob 将在 “Hello World” 同一位置并发插入并删除");
+        await wait(500);
+        await Promise.all([
+          typeAt("A", 5, " brave"),
+          typeAt("B", 5, " quiet")
+        ]);
+        await Promise.all([
+          deleteAt("A", lab.A.doc.visibleText().indexOf("W"), 1),
+          deleteAt("B", lab.B.doc.visibleText().lastIndexOf("d"), 1)
+        ]);
+        renderAll(true);
+        toast("两端已分叉。即将乱序 + 重复投递并合并…");
+        await wait(900);
+        lab.lock = false;
+        syncMerge();
+        await wait(2200);
+        const ok = lab.A.doc.visibleText() === lab.B.doc.visibleText();
+        toast(ok
+          ? "演示完成：哈希 " + fnv1a(lab.A.doc.visibleText()) + " 一致，收敛文本 “" + lab.A.doc.visibleText() + "”"
+          : "演示失败：两端仍未收敛");
+      } finally {
+        lab.demoing = false;
+        lab.lock = false;
+        renderAll(true);
+      }
+    }
+
+    document.getElementById("btnDemo").addEventListener("click", runDemo);
+
+    resetLab(DRAFT);
+
+    window.CRDTSyncLab = {
+      lab,
+      RGA,
+      Replica,
+      fnv1a,
+      resetLab,
+      syncMerge,
+      runDemo,
+      pendingCount,
+      getTexts: () => ({ A: lab.A.doc.visibleText(), B: lab.B.doc.visibleText() }),
+      getHashes: () => ({ A: fnv1a(lab.A.doc.visibleText()), B: fnv1a(lab.B.doc.visibleText()) }),
+      setMode: (m) => { lab.mode = m; renderChrome(); },
+      setChaos: (v) => { lab.chaos = !!v; document.getElementById("chaos").checked = lab.chaos; },
+      applyDiff,
+      emitOps,
+      refresh: () => renderAll(true)
+    };
+  })();
+  </script>
+</body>
+</html>

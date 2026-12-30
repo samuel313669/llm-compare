@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>可撕裂物理布料</title>
+  <style>
+    :root {
+      --bg: #07090f;
+      --panel: rgba(14, 18, 30, 0.72);
+      --line: rgba(168, 196, 255, 0.16);
+      --text: #e8eefc;
+      --muted: #93a0bb;
+      --accent: #7dd3fc;
+      --accent-2: #fda4af;
+      --shadow: 0 18px 50px rgba(0, 0, 0, 0.38);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(1200px 700px at 50% -10%, rgba(56, 89, 168, 0.22), transparent 60%),
+        radial-gradient(900px 500px at 80% 110%, rgba(14, 116, 144, 0.16), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    #cloth {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+    }
+
+    #cloth.cutting { cursor: crosshair; }
+    #cloth.dragging { cursor: grabbing; }
+
+    .hud {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      align-items: center;
+      justify-content: center;
+      max-width: min(1180px, calc(100vw - 24px));
+      padding: 10px 14px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(16px);
+      z-index: 5;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      min-width: 132px;
+      margin-right: 4px;
+    }
+
+    .brand strong {
+      font-size: 13px;
+      letter-spacing: 0.08em;
+    }
+
+    .brand span {
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    label.ctrl {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    input[type="range"] {
+      width: 84px;
+      accent-color: var(--accent);
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    button:hover { border-color: rgba(125, 211, 252, 0.45); }
+    button.active {
+      background: rgba(125, 211, 252, 0.16);
+      border-color: rgba(125, 211, 252, 0.55);
+    }
+
+    .hint {
+      position: fixed;
+      left: 18px;
+      bottom: 16px;
+      color: var(--muted);
+      font-size: 12px;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+    }
+
+    @media (max-width: 720px) {
+      .hud {
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        transform: none;
+        max-width: none;
+        gap: 6px 8px;
+        padding: 8px;
+        border-radius: 14px;
+      }
+
+      .brand { min-width: 0; margin-right: 0; }
+      .brand span { display: none; }
+      label.ctrl { font-size: 11px; gap: 4px; }
+      input[type="range"] { width: 62px; }
+      button { padding: 6px 9px; font-size: 11px; }
+      .hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="cloth"></canvas>
+  <div class="hud">
+    <div class="brand">
+      <strong>TEARABLE CLOTH</strong>
+      <span>Verlet · 可撕裂布料</span>
+    </div>
+    <label class="ctrl">风力 <input id="wind" type="range" min="0" max="2.4" step="0.05" value="0.85" /></label>
+    <label class="ctrl">重力 <input id="gravity" type="range" min="0.05" max="1.1" step="0.01" value="0.42" /></label>
+    <label class="ctrl">撕裂 <input id="tear" type="range" min="1.18" max="2.4" step="0.01" value="1.55" /></label>
+    <button id="modeFill" type="button" class="active">着色布面</button>
+    <button id="modeWire" type="button">网格线框</button>
+    <button id="toolDrag" type="button" class="active">拖拽</button>
+    <button id="toolCut" type="button">刀片</button>
+    <button id="resetBtn" type="button">重置布料</button>
+    <button id="unpinBtn" type="button">放开挂钩</button>
+  </div>
+  <div class="hint">左键拖拽拉扯 · 右键或刀片模式切割 · 拉力过大纤维会绷断</div>
+
+  <script id="sim-core">
+(function (root) {
+  'use strict';
+
+  const DEFAULTS = {
+    cols: 45,
+    rows: 28,
+    pinEvery: 4,
+    gravity: 0.42,
+    wind: 0.85,
+    damping: 0.985,
+    constraintIters: 7,
+    tearFactor: 1.55,
+    dragRadius: 42,
+    floorPad: 18,
+  };
+
+  function clamp(v, a, b) {
+    return Math.max(a, Math.min(b, v));
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function fade(t) {
+    return t * t * t * (t * (t * 6 - 15) + 10);
+  }
+
+  function makePerlin(seed) {
+    const perm = new Uint8Array(512);
+    const p = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    let s = seed >>> 0;
+    for (let i = 255; i > 0; i--) {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      const j = s % (i + 1);
+      const tmp = p[i];
+      p[i] = p[j];
+      p[j] = tmp;
+    }
+    for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+
+    function grad(hash, x, y) {
+      switch (hash & 3) {
+        case 0: return x + y;
+        case 1: return -x + y;
+        case 2: return x - y;
+        default: return -x - y;
+      }
+    }
+
+    return function perlin2(x, y) {
+      const X = Math.floor(x) & 255;
+      const Y = Math.floor(y) & 255;
+      const xf = x - Math.floor(x);
+      const yf = y - Math.floor(y);
+      const u = fade(xf);
+      const v = fade(yf);
+      const aa = perm[perm[X] + Y];
+      const ab = perm[perm[X] + Y + 1];
+      const ba = perm[perm[X + 1] + Y];
+      const bb = perm[perm[X + 1] + Y + 1];
+      const x1 = lerp(grad(aa, xf, yf), grad(ba, xf - 1, yf), u);
+      const x2 = lerp(grad(ab, xf, yf - 1), grad(bb, xf - 1, yf - 1), u);
+      return lerp(x1, x2, v);
+    };
+  }
+
+  function segmentsIntersect(a, b, c, d) {
+    const orient = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    const onSeg = (p, q, r) =>
+      Math.min(p.x, r.x) - 1e-9 <= q.x && q.x <= Math.max(p.x, r.x) + 1e-9 &&
+      Math.min(p.y, r.y) - 1e-9 <= q.y && q.y <= Math.max(p.y, r.y) + 1e-9;
+
+    const o1 = orient(a, b, c);
+    const o2 = orient(a, b, d);
+    const o3 = orient(c, d, a);
+    const o4 = orient(c, d, b);
+
+    if (o1 === 0 && onSeg(a, c, b)) return true;
+    if (o2 === 0 && onSeg(a, d, b)) return true;
+    if (o3 === 0 && onSeg(c, a, d)) return true;
+    if (o4 === 0 && onSeg(c, b, d)) return true;
+    return (o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0);
+  }
+
+  function create(options) {
+    const opts = Object.assign({}, DEFAULTS, options || {});
+    const sim = {
+      cols: opts.cols,
+      rows: opts.rows,
+      width: opts.width || 960,
+      height: opts.height || 640,
+      spacing: 12,
+      particles: [],
+      constraints: [],
+      params: {
+        gravity: opts.gravity,
+        wind: opts.wind,
+        damping: opts.damping,
+        constraintIters: clamp(opts.constraintIters | 0, 5, 8),
+        tearFactor: opts.tearFactor,
+        dragRadius: opts.dragRadius,
+      },
+      time: 0,
+      lastWind: { x: 0, y: 0 },
+      renderMode: 'fill',
+      tool: 'drag',
+      unpinAllHooks: false,
+      drag: null,
+      cutTrail: [],
+      perlin: makePerlin(1337),
+    };
+
+    function layoutMetrics() {
+      const marginX = Math.max(18, sim.width * 0.08);
+      const top = sim.width < 720
+        ? Math.max(168, sim.height * 0.22)
+        : Math.max(78, sim.height * 0.12);
+      const usableW = sim.width - marginX * 2;
+      const usableH = sim.height - top - 48;
+      sim.spacing = Math.min(usableW / (sim.cols - 1), usableH / (sim.rows - 1));
+      sim.originX = (sim.width - sim.spacing * (sim.cols - 1)) / 2;
+      sim.originY = top;
+    }
+
+    function indexOf(c, r) {
+      return r * sim.cols + c;
+    }
+
+    function addConstraint(a, b, kind) {
+      const pa = sim.particles[a];
+      const pb = sim.particles[b];
+      const rest = Math.hypot(pb.x - pa.x, pb.y - pa.y);
+      const constraint = { a, b, rest, kind, active: true };
+      sim.constraints.push(constraint);
+      if (kind !== 'bend') {
+        const key = a < b ? a + ':' + b : b + ':' + a;
+        sim.linkMap.set(key, constraint);
+      }
+    }
+
+    function build() {
+      layoutMetrics();
+      sim.particles = [];
+      sim.constraints = [];
+      sim.linkMap = new Map();
+      sim.time = 0;
+      sim.drag = null;
+      sim.cutTrail = [];
+      sim.unpinAllHooks = false;
+
+      for (let r = 0; r < sim.rows; r++) {
+        for (let c = 0; c < sim.cols; c++) {
+          const x = sim.originX + c * sim.spacing;
+          const y = sim.originY + r * sim.spacing;
+          const pinned = r === 0 && (c % opts.pinEvery === 0 || c === sim.cols - 1);
+          sim.particles.push({
+            x, y, px: x, py: y,
+            pinned,
+            pinX: x,
+            pinY: y,
+          });
+        }
+      }
+
+      for (let r = 0; r < sim.rows; r++) {
+        for (let c = 0; c < sim.cols; c++) {
+          const i = indexOf(c, r);
+          if (c + 1 < sim.cols) addConstraint(i, indexOf(c + 1, r), 'struct');
+          if (r + 1 < sim.rows) addConstraint(i, indexOf(c, r + 1), 'struct');
+          if (c + 1 < sim.cols && r + 1 < sim.rows) {
+            addConstraint(i, indexOf(c + 1, r + 1), 'shear');
+            addConstraint(indexOf(c + 1, r), indexOf(c, r + 1), 'shear');
+          }
+          if (c + 2 < sim.cols) addConstraint(i, indexOf(c + 2, r), 'bend');
+          if (r + 2 < sim.rows) addConstraint(i, indexOf(c, r + 2), 'bend');
+        }
+      }
+    }
+
+    function windAt(p) {
+      const t = sim.time;
+      const n = sim.perlin(p.x * 0.012 + t * 0.18, p.y * 0.01 + t * 0.11);
+      const n2 = sim.perlin(p.y * 0.017 - t * 0.14, t * 0.09);
+      const gust = Math.sin(t * 0.73) * 0.55 + Math.sin(t * 1.37 + p.y * 0.02) * 0.28;
+      const strength = sim.params.wind;
+      return {
+        x: strength * (gust + n * 0.85 + n2 * 0.25),
+        y: strength * (n2 * 0.22 + Math.sin(t * 0.91 + p.x * 0.015) * 0.08),
+      };
+    }
+
+    function integrate() {
+      const damp = sim.params.damping;
+      const g = sim.params.gravity;
+      let wx = 0;
+      let wy = 0;
+      for (let i = 0; i < sim.particles.length; i++) {
+        const p = sim.particles[i];
+        if (p.pinned) {
+          p.x = p.pinX;
+          p.y = p.pinY;
+          p.px = p.pinX;
+          p.py = p.pinY;
+          continue;
+        }
+        const w = windAt(p);
+        wx += w.x;
+        wy += w.y;
+        const vx = (p.x - p.px) * damp;
+        const vy = (p.y - p.py) * damp;
+        p.px = p.x;
+        p.py = p.y;
+        p.x += vx + w.x * 0.11;
+        p.y += vy + g + w.y * 0.045;
+      }
+      const n = Math.max(1, sim.particles.length);
+      sim.lastWind = { x: wx / n, y: wy / n };
+    }
+
+    function solveConstraints() {
+      const tearFactor = sim.params.tearFactor;
+      const iters = sim.params.constraintIters;
+      for (let k = 0; k < iters; k++) {
+        for (let i = 0; i < sim.constraints.length; i++) {
+          const c = sim.constraints[i];
+          if (!c.active) continue;
+          const a = sim.particles[c.a];
+          const b = sim.particles[c.b];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let dist = Math.hypot(dx, dy);
+          if (dist < 1e-8) dist = 1e-8;
+          if (sim.drag && c.kind === 'struct' && dist > c.rest * tearFactor) {
+            c.active = false;
+            continue;
+          }
+          const stiffness = c.kind === 'bend' ? 0.18 : c.kind === 'shear' ? 0.42 : 0.5;
+          const diff = ((dist - c.rest) / dist) * stiffness;
+          dx *= diff;
+          dy *= diff;
+          if (a.pinned && b.pinned) continue;
+          if (a.pinned) {
+            b.x -= dx * 2;
+            b.y -= dy * 2;
+          } else if (b.pinned) {
+            a.x += dx * 2;
+            a.y += dy * 2;
+          } else {
+            a.x += dx;
+            a.y += dy;
+            b.x -= dx;
+            b.y -= dy;
+          }
+        }
+      }
+    }
+
+    function collideBounds() {
+      const floor = sim.height - opts.floorPad;
+      const left = 8;
+      const right = sim.width - 8;
+      for (let i = 0; i < sim.particles.length; i++) {
+        const p = sim.particles[i];
+        if (p.pinned) continue;
+        if (p.y > floor) {
+          p.y = floor;
+          p.py = p.y + (p.y - p.py) * 0.18;
+          p.px = p.x - (p.x - p.px) * 0.82;
+        }
+        if (p.x < left) {
+          p.x = left;
+          p.px = p.x;
+        } else if (p.x > right) {
+          p.x = right;
+          p.px = p.x;
+        }
+      }
+    }
+
+    function applyDrag() {
+      if (!sim.drag) return;
+      const { x, y, ids } = sim.drag;
+      for (let i = 0; i < ids.length; i++) {
+        const item = ids[i];
+        const p = sim.particles[item.i];
+        if (p.pinned) continue;
+        const tx = x + item.ox;
+        const ty = y + item.oy;
+        const pull = 0.38 + 0.5 * item.w;
+        p.x = lerp(p.x, tx, pull);
+        p.y = lerp(p.y, ty, pull);
+        p.px = lerp(p.px, p.x, 0.55);
+        p.py = lerp(p.py, p.y, 0.55);
+      }
+    }
+
+    sim.reset = function reset() {
+      build();
+    };
+
+    sim.resize = function resize(width, height) {
+      const sx = width / sim.width;
+      const sy = height / sim.height;
+      sim.width = width;
+      sim.height = height;
+      layoutMetrics();
+      if (!sim.particles.length) {
+        build();
+        return;
+      }
+      for (let i = 0; i < sim.particles.length; i++) {
+        const p = sim.particles[i];
+        p.x *= sx;
+        p.y *= sy;
+        p.px *= sx;
+        p.py *= sy;
+        p.pinX *= sx;
+        p.pinY *= sy;
+      }
+    };
+
+    sim.unpin = function unpin() {
+      sim.unpinAllHooks = true;
+      for (let i = 0; i < sim.particles.length; i++) {
+        sim.particles[i].pinned = false;
+      }
+    };
+
+    sim.grab = function grab(x, y) {
+      const ids = [];
+      const r = sim.params.dragRadius;
+      const r2 = r * r;
+      for (let i = 0; i < sim.particles.length; i++) {
+        const p = sim.particles[i];
+        const dx = p.x - x;
+        const dy = p.y - y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= r2) {
+          const d = Math.sqrt(d2);
+          ids.push({ i, ox: p.x - x, oy: p.y - y, w: 1 - d / r });
+        }
+      }
+      sim.drag = ids.length ? { x, y, ids } : null;
+      return !!sim.drag;
+    };
+
+    sim.dragTo = function dragTo(x, y) {
+      if (!sim.drag) return;
+      sim.drag.x = x;
+      sim.drag.y = y;
+    };
+
+    sim.release = function release() {
+      sim.drag = null;
+    };
+
+    sim.cutSegment = function cutSegment(x1, y1, x2, y2) {
+      const bladeA = { x: x1, y: y1 };
+      const bladeB = { x: x2, y: y2 };
+      let cut = 0;
+      for (let i = 0; i < sim.constraints.length; i++) {
+        const c = sim.constraints[i];
+        if (!c.active) continue;
+        const a = sim.particles[c.a];
+        const b = sim.particles[c.b];
+        if (segmentsIntersect(bladeA, bladeB, a, b)) {
+          c.active = false;
+          cut++;
+        }
+      }
+      sim.cutTrail.push({ x1, y1, x2, y2, life: 1 });
+      if (sim.cutTrail.length > 48) sim.cutTrail.shift();
+      return cut;
+    };
+
+    sim.step = function step(dt) {
+      const stepDt = dt == null ? 1 : dt;
+      sim.time += 0.016 * stepDt;
+      integrate();
+      applyDrag();
+      solveConstraints();
+      applyDrag();
+      collideBounds();
+      for (let i = sim.cutTrail.length - 1; i >= 0; i--) {
+        sim.cutTrail[i].life -= 0.02 * stepDt;
+        if (sim.cutTrail[i].life <= 0) sim.cutTrail.splice(i, 1);
+      }
+    };
+
+    sim.constraintStrain = function constraintStrain(c) {
+      const a = sim.particles[c.a];
+      const b = sim.particles[c.b];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      return dist / c.rest;
+    };
+
+    sim.activeConstraintCount = function activeConstraintCount() {
+      let n = 0;
+      for (let i = 0; i < sim.constraints.length; i++) {
+        if (sim.constraints[i].active) n++;
+      }
+      return n;
+    };
+
+    build();
+    return sim;
+  }
+
+  function strainTone(strain, tearFactor) {
+    const t = clamp((strain - 1.08) / Math.max(0.001, tearFactor - 1.08), 0, 1);
+    const u = t * t * (3 - 2 * t);
+    return {
+      r: Math.round(lerp(176, 255, u)),
+      g: Math.round(lerp(214, 86, u)),
+      b: Math.round(lerp(255, 92, u)),
+      t: u,
+    };
+  }
+
+  function strainColor(strain, tearFactor, alpha, light) {
+    const tone = strainTone(strain, tearFactor);
+    const shade = light == null ? 1 : light;
+    const r = Math.round(clamp(tone.r * shade, 0, 255));
+    const g = Math.round(clamp(tone.g * shade, 0, 255));
+    const b = Math.round(clamp(tone.b * shade, 0, 255));
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+  }
+
+  function drawBackground(ctx, w, h) {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#0b1220');
+    g.addColorStop(0.55, '#080b14');
+    g.addColorStop(1, '#05070d');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.lineWidth = 1;
+    const gap = 48;
+    for (let x = 0; x < w; x += gap) {
+      ctx.beginPath();
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < h; y += gap) {
+      ctx.beginPath();
+      ctx.moveTo(0, y + 0.5);
+      ctx.lineTo(w, y + 0.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCloth(ctx, sim) {
+    const tear = sim.params.tearFactor;
+    if (sim.renderMode === 'fill') {
+      for (let r = 0; r < sim.rows - 1; r++) {
+        for (let c = 0; c < sim.cols - 1; c++) {
+          const i00 = r * sim.cols + c;
+          const i10 = i00 + 1;
+          const i01 = i00 + sim.cols;
+          const i11 = i01 + 1;
+          const eTop = findConstraint(sim, i00, i10);
+          const eRight = findConstraint(sim, i10, i11);
+          const eBottom = findConstraint(sim, i01, i11);
+          const eLeft = findConstraint(sim, i00, i01);
+          const intact = eTop && eRight && eBottom && eLeft &&
+            eTop.active && eRight.active && eBottom.active && eLeft.active;
+          if (intact) {
+            drawClothQuad(ctx, sim, i00, i10, i11, i01, [eTop, eRight, eBottom, eLeft], tear);
+          } else {
+            drawClothTriangle(ctx, sim, i00, i10, i11, tear);
+            drawClothTriangle(ctx, sim, i00, i11, i01, tear);
+          }
+        }
+      }
+    }
+
+    ctx.lineCap = 'round';
+    for (let i = 0; i < sim.constraints.length; i++) {
+      const c = sim.constraints[i];
+      if (!c.active || c.kind === 'bend') continue;
+      if (sim.renderMode === 'fill' && c.kind === 'shear') continue;
+      const a = sim.particles[c.a];
+      const b = sim.particles[c.b];
+      const strain = sim.constraintStrain(c);
+      const tone = strainTone(strain, tear);
+      const fillAlpha = 0.16 + tone.t * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = strainColor(strain, tear, sim.renderMode === 'wire' ? 0.92 : fillAlpha);
+      ctx.lineWidth = sim.renderMode === 'wire'
+        ? (c.kind === 'struct' ? 1.15 : 0.6)
+        : 0.65 + tone.t * 1.1;
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < sim.cols; i++) {
+      const p = sim.particles[i];
+      if (!p.pinned) continue;
+      ctx.beginPath();
+      ctx.fillStyle = '#f8fafc';
+      ctx.arc(p.x, p.y, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.lineWidth = 1.4;
+      ctx.arc(p.x, p.y, 6.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < sim.cutTrail.length; i++) {
+      const s = sim.cutTrail[i];
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = 'rgba(165, 243, 252,' + (0.18 + s.life * 0.7) + ')';
+      ctx.shadowColor = 'rgba(103, 232, 249, 0.95)';
+      ctx.shadowBlur = 16;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(s.x1, s.y1);
+      ctx.lineTo(s.x2, s.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function findConstraint(sim, a, b) {
+    const key = a < b ? a + ':' + b : b + ':' + a;
+    return sim.linkMap.get(key) || null;
+  }
+
+  function drawClothQuad(ctx, sim, i00, i10, i11, i01, edges, tear) {
+    const p00 = sim.particles[i00];
+    const p10 = sim.particles[i10];
+    const p11 = sim.particles[i11];
+    const p01 = sim.particles[i01];
+    let strain = 1;
+    for (let i = 0; i < edges.length; i++) {
+      strain = Math.max(strain, sim.constraintStrain(edges[i]));
+    }
+    const cross = (p10.x - p00.x) * (p01.y - p00.y) - (p10.y - p00.y) * (p01.x - p00.x);
+    const light = clamp(0.72 + 0.28 * (Math.abs(cross) / Math.max(1, sim.spacing * sim.spacing)), 0.6, 1.08);
+    ctx.beginPath();
+    ctx.moveTo(p00.x, p00.y);
+    ctx.lineTo(p10.x, p10.y);
+    ctx.lineTo(p11.x, p11.y);
+    ctx.lineTo(p01.x, p01.y);
+    ctx.closePath();
+    ctx.fillStyle = strainColor(strain, tear, 0.88, light);
+    ctx.fill();
+  }
+
+  function drawClothTriangle(ctx, sim, ia, ib, ic, tear) {
+    const e1 = findConstraint(sim, ia, ib);
+    const e2 = findConstraint(sim, ib, ic);
+    const e3 = findConstraint(sim, ic, ia);
+    if (!e1 || !e2 || !e3 || !e1.active || !e2.active || !e3.active) return;
+    const pa = sim.particles[ia];
+    const pb = sim.particles[ib];
+    const pc = sim.particles[ic];
+    const strain = Math.max(
+      sim.constraintStrain(e1),
+      sim.constraintStrain(e2),
+      sim.constraintStrain(e3)
+    );
+    const cross = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+    const area = Math.abs(cross);
+    const rest = sim.spacing * sim.spacing * 0.5;
+    const light = clamp(0.7 + 0.3 * (area / Math.max(1, rest)), 0.58, 1.08);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.lineTo(pc.x, pc.y);
+    ctx.closePath();
+    ctx.fillStyle = strainColor(strain, tear, 0.86, light);
+    ctx.fill();
+  }
+
+  function boot() {
+    const canvas = document.getElementById('cloth');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const sim = create({
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+
+    const windEl = document.getElementById('wind');
+    const gravityEl = document.getElementById('gravity');
+    const tearEl = document.getElementById('tear');
+    const modeFill = document.getElementById('modeFill');
+    const modeWire = document.getElementById('modeWire');
+    const toolDrag = document.getElementById('toolDrag');
+    const toolCut = document.getElementById('toolCut');
+    const resetBtn = document.getElementById('resetBtn');
+    const unpinBtn = document.getElementById('unpinBtn');
+
+    function syncButtons() {
+      modeFill.classList.toggle('active', sim.renderMode === 'fill');
+      modeWire.classList.toggle('active', sim.renderMode === 'wire');
+      toolDrag.classList.toggle('active', sim.tool === 'drag');
+      toolCut.classList.toggle('active', sim.tool === 'cut');
+      canvas.classList.toggle('cutting', sim.tool === 'cut');
+    }
+
+    function resize() {
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sim.resize(w, h);
+    }
+
+    windEl.addEventListener('input', () => { sim.params.wind = Number(windEl.value); });
+    gravityEl.addEventListener('input', () => { sim.params.gravity = Number(gravityEl.value); });
+    tearEl.addEventListener('input', () => { sim.params.tearFactor = Number(tearEl.value); });
+    modeFill.addEventListener('click', () => { sim.renderMode = 'fill'; syncButtons(); });
+    modeWire.addEventListener('click', () => { sim.renderMode = 'wire'; syncButtons(); });
+    toolDrag.addEventListener('click', () => { sim.tool = 'drag'; syncButtons(); });
+    toolCut.addEventListener('click', () => { sim.tool = 'cut'; syncButtons(); });
+    resetBtn.addEventListener('click', () => { sim.reset(); });
+    unpinBtn.addEventListener('click', () => { sim.unpin(); });
+
+    let pointerDown = false;
+    let cutting = false;
+    let lastCut = null;
+
+    function localPos(ev) {
+      const rect = canvas.getBoundingClientRect();
+      return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    }
+
+    canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      canvas.setPointerCapture(ev.pointerId);
+      const p = localPos(ev);
+      const wantCut = sim.tool === 'cut' || ev.button === 2;
+      pointerDown = true;
+      if (wantCut) {
+        cutting = true;
+        lastCut = p;
+        canvas.classList.add('cutting');
+      } else {
+        cutting = false;
+        sim.grab(p.x, p.y);
+        canvas.classList.add('dragging');
+      }
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!pointerDown) return;
+      const p = localPos(ev);
+      if (cutting) {
+        if (lastCut) sim.cutSegment(lastCut.x, lastCut.y, p.x, p.y);
+        lastCut = p;
+      } else {
+        sim.dragTo(p.x, p.y);
+      }
+    });
+
+    function endPointer() {
+      pointerDown = false;
+      cutting = false;
+      lastCut = null;
+      sim.release();
+      canvas.classList.remove('dragging');
+      if (sim.tool !== 'cut') canvas.classList.remove('cutting');
+    }
+
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+    window.addEventListener('resize', resize);
+
+    resize();
+    syncButtons();
+
+    function frame() {
+      sim.step(1);
+      drawBackground(ctx, window.innerWidth, window.innerHeight);
+      drawCloth(ctx, sim);
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    root.__CLOTH_SIM__ = sim;
+  }
+
+  const ClothSim = {
+    DEFAULTS,
+    create,
+    segmentsIntersect,
+    strainColor,
+    strainTone,
+  };
+
+  root.ClothSim = ClothSim;
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
+  </script>
+</body>
+</html>

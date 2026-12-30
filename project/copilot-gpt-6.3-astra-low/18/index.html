@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gargantua · 引力透镜</title>
+<style>
+body{margin:0;background:#000;color:white}canvas{display:block;width:100vw;height:100vh;touch-action:none}
+canvas{cursor:grab}canvas:active{cursor:grabbing}
+details{position:fixed;right:clamp(12px,3vw,42px);bottom:4vh;width:min(254px,85vw);background:#0c1017c9;border:1px solid #ffffff29;border-radius:14px;backdrop-filter:blur(16px);font:12px system-ui;color:#d5dae2;max-height:90vh;overflow:auto;accent-color:#ffd294}
+summary,label{display:flex;align-items:center;justify-content:space-between;padding:9px 17px}
+summary{cursor:pointer;letter-spacing:2px;color:#ffdbac;font:600 12px monospace;letter-spacing:2px;padding:16px}
+summary:after{content:'＋'}details[open] summary:after{content:'−'}
+summary::before{content:'◉';font-size:17px}
+label:first-of-type{border-top:1px solid #ffffff1c;padding-top:16px}
+label:last-child{padding-bottom:17px}
+input[type=range]{width:100px;height:4px}output{width:39px;text-align:right;font:11px monospace;color:#ffdbac}
+select{background:#191e27;color:inherit;border:1px solid #ffffff29;border-radius:6px;padding:5px}
+@media(max-width:650px){details{bottom:14px}}
+</style>
+<body>
+<canvas aria-label="黑洞光线追踪，拖动环绕，滚轮缩放"></canvas>
+<details open>
+<summary>GARGANTUA</summary>
+<label>黑洞质量<input id="mass" type="range" min=".6" max="1.45" step=".01" value="1"><output></output></label>
+<label>旋转速度<input id="speed" type="range" min="0" max="4" step=".05" value="1"><output></output></label>
+<label>曝光强度<input id="exposure" type="range" min=".2" max="3" step=".05" value="1.2"><output></output></label>
+<label>辉光强度<input id="glow" type="range" min="0" max="3" step=".05" value="1"><output></output></label>
+<label>光谱模式<select id="palette"><option value="0">经典炽金</option><option value="1">蓝移星云</option><option value="2">红外热像</option></select></label>
+<label>自动环绕<input type="checkbox" id="orbit"></label>
+</details>
+<script id="fragment" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+uniform vec2 size;
+uniform float mass,dist,yaw,pitch;
+uniform float clockTime,exposure,glow,palette;
+out vec4 pixel;
+float hash(vec2 p){
+  vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
+  q+=dot(q,q.yzx+33.33);
+  return fract((q.x+q.y)*q.z);
+}
+float noise2(vec2 p){
+  vec2 i=floor(p),f=fract(p);
+  f=f*f*(3.0-2.0*f);
+  return mix(mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),
+             mix(hash(i+vec2(0.0,1.0)),hash(i+1.0),f.x),f.y);
+}
+float fbm(vec2 p){
+  float n=0.0,w=.53;
+  for(int i=0;i<5;i++){
+    n+=w*noise2(p);
+    p=p*2.07+12.4;
+    w*=.49;
+  }
+  return n;
+}
+vec3 sky(vec3 d){
+  vec2 p=vec2(atan(d.z,d.x),asin(clamp(d.y,-1.0,1.0)))*260.0;
+  float h=hash(floor(p));
+  vec2 f=fract(p)-.5;
+  float dust=fbm(d.xy*6.0+d.z*3.0);
+  float band=exp(-6.0*abs(d.y+.36*d.x+.2*d.z+dust*.3));
+  return vec3(.56,.72,1.0)*(.001+step(.96,h)*exp(-42.0*dot(f,f))*(.1+hash(floor(p)+7.0))
+    +.13*band*pow(dust,4.0));
+}
+vec3 thermal(float t){
+  vec3 cold=vec3(.42,.027,.005),hot=vec3(1.0,.43,.075);
+  if(palette>.5){cold=vec3(.035,.045,.38);hot=vec3(.09,.62,1.0);}
+  if(palette>1.5){cold=vec3(.29,.002,.045);hot=vec3(1.0,.09,.013);}
+  return mix(mix(cold,hot,smoothstep(.0,.72,t)),vec3(1.0,.94,.83),smoothstep(.71,1.06,t));
+}
+vec3 disk(vec3 p,float r,vec3 ray){
+  float a=atan(p.z,p.x)-clockTime*5.2*pow(r,-1.5);
+  vec2 orbit=vec2(cos(a),sin(a));
+  float n=fbm(orbit*3.0+r*vec2(2.0,5.0));
+  float grain=fbm(vec2(19.0*r+3.0*n,orbit.x*6.0+orbit.y*3.0));
+  float beam=dot(normalize(vec3(-p.z,0.0,p.x)),-ray)/sqrt(2.0*(r-1.0));
+  float t=pow(2.85/r,1.5)+.23*beam+.22*(n-.5);
+  float power=smoothstep(2.8,3.15,r)*(1.0-smoothstep(6.0,10.0,r))*9.0/(r*r);
+  float fire=pow(.42*n+.58*grain,3.0)*16.0;
+  return thermal(t)*vec3(1.0,1.0+.23*beam,1.0+.66*beam)*power*
+    (fire+.19*glow)*pow(1.0-beam,-2.3);
+}
+vec3 aces(vec3 x){
+  return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.0,1.0);
+}
+void main(){
+  vec2 uv=(gl_FragCoord.xy-.5*size)/min(size.x,size.y);
+  vec3 axis=vec3(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch));
+  vec3 right=vec3(cos(yaw),0.0,-sin(yaw));
+  vec3 tangent=normalize(right*uv.x+cross(axis,right)*uv.y+right*1e-8);
+  float slope=max(length(uv)*.94,1e-6);
+  // Schwarzschild null orbit in the ray plane: u = Rs/r, u'' = 1.5u² - u.
+  float u=mass/dist, v=u/slope;
+  float b=inversesqrt(v*v+u*u*(1.0-u));
+  vec3 radial=axis, side=tangent, color=vec3(0.0);
+  float transmission=1.0;
+  const float stepAngle=.075;
+  float c=cos(stepAngle),s=sin(stepAngle);
+  for(int i=0;i<135;i++){
+    float old=u;
+    v+=.5*stepAngle*u*(1.5*u-1.0);
+    u+=stepAngle*v;
+    v+=.5*stepAngle*u*(1.5*u-1.0);
+    vec3 prev=radial;
+    radial=c*prev+s*side;
+    side=c*side-s*prev;
+    if(prev.y*radial.y<=0.0){
+      float t=abs(prev.y)/max(abs(prev.y)+abs(radial.y),1e-8);
+      float invR=mix(old,u,t);
+      if(invR>.099 && invR<.36){
+        float r=1.0/invR;
+        color+=transmission*disk(normalize(mix(prev,radial,t))*r,r,normalize(-v*radial+u*side));
+        transmission*=.22;
+      }
+    }
+    if(u>=1.0) break;
+    if(u<=0.0){
+      color+=transmission*sky(normalize(-v*radial+u*side));
+      break;
+    }
+  }
+  float edge=abs(b-2.59808);
+  color+=thermal(.86)*(1.6*exp(-edge*95.0)+glow*.084*exp(-edge*10.0));
+  float height=abs(uv.y+sin(pitch)*.25);
+  color+=thermal(.57)*glow*.067*exp(-height*25.0-abs(uv.x)*2.0)*smoothstep(1.4,2.6,b);
+  pixel=vec4(pow(aces(color*exposure),vec3(.4545)),1.0);
+}
+</script>
+<script>
+const canvas=document.querySelector('canvas'),gl=canvas.getContext('webgl2',{antialias:false});
+function fail(message){document.body.innerText=message;throw Error(message)}
+if(!gl)fail('请启用 WebGL 2 和硬件加速');
+const program=gl.createProgram();
+function attach(type,source){
+  const shader=gl.createShader(type);
+  gl.shaderSource(shader,source);
+  gl.compileShader(shader);
+  if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))fail(gl.getShaderInfoLog(shader));
+  gl.attachShader(program,shader);
+}
+attach(gl.VERTEX_SHADER,`#version 300 es
+void main(){
+  vec2 p=vec2(gl_VertexID==1?3.0:-1.0,gl_VertexID==2?3.0:-1.0);
+  gl_Position=vec4(p,0.0,1.0);
+}`);
+attach(gl.FRAGMENT_SHADER,document.querySelector('#fragment').textContent);
+gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))fail(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+const params={mass:1,dist:14,yaw:0,pitch:.105,clockTime:0,exposure:1.2,glow:1,palette:0};
+const loc=name=>gl.getUniformLocation(program,name);
+function render(){
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.uniform2f(loc('size'),canvas.width,canvas.height);
+  for(const [name,value] of Object.entries(params))gl.uniform1f(loc(name),value);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+const panel=document.querySelector('details'),autoOrbit=document.querySelector('#orbit');
+if(innerWidth<700||innerHeight<500)panel.open=false;
+let speed=1,target=14,drag=null,scale=1;
+for(const control of panel.querySelectorAll('input[type=range],select')){
+  control.oninput=()=>{
+    const value=Number(control.value);
+    if(control.id==='speed')speed=value;
+    else params[control.id]=value;
+    if(control.nextElementSibling)control.nextElementSibling.value=value.toFixed(2);
+  };
+  control.oninput();
+}
+canvas.onpointerdown=e=>{
+  if(e.button!==0||drag)return;
+  canvas.setPointerCapture(e.pointerId);
+  drag=e;
+};
+canvas.onlostpointercapture=()=>drag=null;
+canvas.onpointermove=e=>{
+  if(!drag||drag.pointerId!==e.pointerId)return;
+  params.yaw-=(e.clientX-drag.clientX)*.006;
+  params.pitch=Math.max(-1.56,Math.min(1.56,params.pitch+(e.clientY-drag.clientY)*.005));
+  if(Math.abs(params.pitch)<.0001)params.pitch=.0001;
+  drag=e;
+};
+canvas.onwheel=e=>{
+  e.preventDefault();
+  target=Math.min(36,Math.max(8,target*Math.exp(.001*e.deltaY*(e.deltaMode?16:1))));
+};
+function resize(){
+  const ratio=Math.min(devicePixelRatio,1.5,Math.sqrt(2400000/(innerWidth*innerHeight)))*scale;
+  canvas.width=Math.max(1,Math.round(innerWidth*ratio));
+  canvas.height=Math.max(1,Math.round(innerHeight*ratio));
+}
+addEventListener('resize',resize);
+resize();
+let last=performance.now(),elapsed=0,frames=0;
+function frame(now){
+  const interval=now-last,dt=Math.min(.1,Math.max(0,interval*.001));
+  last=now;
+  params.clockTime+=dt*speed;
+  params.dist+=(target-params.dist)*(1-Math.exp(-10*dt));
+  if(autoOrbit.checked&&!drag)params.yaw+=dt*.11;
+  render();
+  elapsed+=interval;
+  if(++frames===30){
+    const next=elapsed>570?Math.max(.5,scale*.85):elapsed<513?Math.min(1,scale+.025):scale;
+    if(next!==scale){scale=next;resize()}
+    frames=elapsed=0;
+  }
+  requestAnimationFrame(frame);
+}
+render();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

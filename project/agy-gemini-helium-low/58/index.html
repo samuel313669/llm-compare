@@ -1,0 +1,2311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NodeFlow Studio — 节点连线式可视化滤镜编程画布</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --bg-grid-minor: rgba(255, 255, 255, 0.055);
+    --bg-grid-major: rgba(255, 255, 255, 0.09);
+    --panel: rgba(18, 23, 33, 0.88);
+    --panel-solid: #151b26;
+    --border: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(255, 255, 255, 0.2);
+    --text: #e6ecf5;
+    --text-dim: #8b98ae;
+    --accent: #38bdf8;
+    --port-image: #22d3ee;
+    --port-number: #60a5fa;
+    --port-color: #facc15;
+    --danger: #f87171;
+    --success: #34d399;
+    --shadow: 0 18px 45px rgba(0, 0, 0, 0.52);
+    --radius: 12px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 12px;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Infinite Canvas Viewport */
+  #viewport {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    cursor: grab;
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(circle, rgba(148, 163, 184, 0.16) 1px, transparent 1px),
+      linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255,255,255,0.03) 1px, transparent 1px);
+    background-size: 24px 24px, 120px 120px, 120px 120px;
+  }
+  #viewport.panning { cursor: grabbing; }
+  #viewport.connecting { cursor: crosshair; }
+
+  #world {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+
+  #wire-layer {
+    position: absolute;
+    left: -10000px;
+    top: -10000px;
+    width: 20000px;
+    height: 20000px;
+    overflow: visible;
+    pointer-events: none;
+  }
+  #wire-layer path.wire-hit {
+    pointer-events: stroke;
+    cursor: pointer;
+  }
+  #wire-layer path.wire-visual {
+    pointer-events: none;
+    transition: filter 0.15s ease, stroke-width 0.15s ease;
+  }
+  #wire-layer g.wire-group:hover path.wire-visual {
+    stroke-width: 4;
+    filter: drop-shadow(0 0 8px currentColor) drop-shadow(0 0 2px #fff);
+  }
+  #wire-layer path.wire-preview {
+    pointer-events: none;
+    stroke-dasharray: 7 5;
+    animation: dashFlow 0.55s linear infinite;
+  }
+  @keyframes dashFlow {
+    to { stroke-dashoffset: -24; }
+  }
+
+  #node-layer {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
+
+  /* Node Cards */
+  .node {
+    position: absolute;
+    width: 228px;
+    background: linear-gradient(180deg, rgba(28, 35, 49, 0.96), rgba(18, 22, 31, 0.96));
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--radius);
+    box-shadow: 0 12px 30px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.06);
+    backdrop-filter: blur(8px);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .node.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(56,189,248,0.45), 0 16px 40px rgba(0,0,0,0.58), 0 0 24px rgba(56,189,248,0.16);
+  }
+  .node.output-node {
+    width: 248px;
+    border-color: rgba(52, 211, 153, 0.4);
+  }
+  .node-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    border-radius: var(--radius) var(--radius) 0 0;
+    cursor: move;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+  }
+  .node-header .title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .node-header .cat-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .node-header .title-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .node-close {
+    width: 18px;
+    height: 18px;
+    border: none;
+    background: transparent;
+    color: var(--text-dim);
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .node-close:hover {
+    background: rgba(248, 113, 113, 0.2);
+    color: #fca5a5;
+  }
+
+  .node-body {
+    padding: 8px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .node-ports {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 -10px;
+    padding: 2px 0;
+  }
+  .port-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .port-col.outputs { align-items: flex-end; }
+  .port-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 18px;
+    position: relative;
+  }
+  .port-row.in { padding-left: 10px; }
+  .port-row.out { padding-right: 10px; flex-direction: row-reverse; }
+  .port-label {
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .port {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid #0b0e14;
+    cursor: crosshair;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+    z-index: 3;
+  }
+  .port.in { left: -6px; }
+  .port.out { right: -6px; }
+  .port[data-type="image"] { background: var(--port-image); color: var(--port-image); }
+  .port[data-type="number"] { background: var(--port-number); color: var(--port-number); }
+  .port[data-type="color"] { background: var(--port-color); color: var(--port-color); }
+  .port:hover, .port.compatible {
+    transform: scale(1.38);
+    box-shadow: 0 0 0 3px rgba(255,255,255,0.22), 0 0 12px currentColor;
+  }
+  .port.connected {
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  .node-thumb-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    background: #080a0f;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 7px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .node-thumb-wrap.drop-over {
+    border-color: var(--port-image);
+    box-shadow: 0 0 14px rgba(34,211,238,0.45);
+  }
+  .node-thumb-wrap canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+  }
+  .node-drop-hint {
+    position: absolute;
+    inset: 0;
+    background: rgba(8, 12, 20, 0.72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    color: var(--port-image);
+    font-weight: 600;
+  }
+  .node-thumb-wrap.drop-over .node-drop-hint { display: flex; }
+
+  .ctrl-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .ctrl-row.inline {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ctrl-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .ctrl-label span.val {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 5px;
+    background: rgba(255,255,255,0.12);
+    border-radius: 99px;
+    outline: none;
+    cursor: pointer;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #38bdf8;
+    border: 2px solid #0b0e14;
+    box-shadow: 0 0 8px rgba(56,189,248,0.6);
+    cursor: pointer;
+  }
+  select, .node-btn {
+    background: rgba(11, 14, 20, 0.9);
+    color: var(--text);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 6px;
+    padding: 4px 7px;
+    font-size: 11px;
+    outline: none;
+    cursor: pointer;
+  }
+  select:hover, .node-btn:hover {
+    border-color: rgba(56,189,248,0.6);
+  }
+  input[type="color"] {
+    width: 34px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  /* Top Toolbar */
+  #topbar {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    backdrop-filter: blur(14px);
+    box-shadow: var(--shadow);
+    z-index: 50;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+  .brand-logo {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #06b6d4, #3b82f6, #8b5cf6);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 0 14px rgba(56,189,248,0.45);
+  }
+  .toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: rgba(255,255,255,0.05);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+  .btn:hover {
+    background: rgba(56,189,248,0.16);
+    border-color: rgba(56,189,248,0.5);
+  }
+  .btn.active {
+    background: rgba(56,189,248,0.22);
+    border-color: var(--accent);
+    color: #e0f2fe;
+  }
+  .btn.primary {
+    background: linear-gradient(135deg, #0891b2, #2563eb);
+    border-color: rgba(125,211,252,0.5);
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn.primary:hover { filter: brightness(1.12); }
+  .btn.danger:hover {
+    background: rgba(248,113,113,0.18);
+    border-color: rgba(248,113,113,0.55);
+    color: #fecaca;
+  }
+  .zoom-readout {
+    min-width: 46px;
+    text-align: center;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Left Node Library Sidebar */
+  #sidebar {
+    position: fixed;
+    top: 70px;
+    left: 12px;
+    bottom: 42px;
+    width: 214px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    backdrop-filter: blur(14px);
+    box-shadow: var(--shadow);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: transform 0.2s ease;
+  }
+  #sidebar.collapsed { transform: translateX(-234px); }
+  .panel-head {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .lib-list {
+    padding: 8px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .lib-cat-title {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: var(--text-dim);
+    padding: 0 4px 4px;
+  }
+  .lib-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    background: rgba(255,255,255,0.035);
+    border: 1px solid rgba(255,255,255,0.06);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 9px;
+    margin-bottom: 4px;
+    cursor: pointer;
+    font-size: 11.5px;
+    transition: all 0.14s ease;
+  }
+  .lib-item:hover {
+    background: rgba(56,189,248,0.14);
+    border-color: rgba(56,189,248,0.45);
+    transform: translateX(2px);
+  }
+  .lib-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  /* Top-Right Floating Crystal Preview Window */
+  #preview-panel {
+    position: fixed;
+    top: 70px;
+    right: 12px;
+    width: 318px;
+    background: rgba(15, 20, 30, 0.9);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 14px;
+    backdrop-filter: blur(18px);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.6), 0 0 30px rgba(34,211,238,0.12);
+    z-index: 45;
+    overflow: hidden;
+  }
+  #preview-canvas-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    background: #06080c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #crystal-preview {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+  }
+  .preview-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 11px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .badge {
+    background: rgba(52,211,153,0.16);
+    color: #6ee7b7;
+    padding: 2px 6px;
+    border-radius: 99px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Port Legend inside preview footer or status bar */
+  #statusbar {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 8px;
+    height: 26px;
+    padding: 0 12px;
+    background: rgba(14, 18, 26, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    backdrop-filter: blur(10px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-dim);
+    z-index: 40;
+  }
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .legend-item { display: flex; align-items: center; gap: 5px; }
+  .legend-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+  /* Context Menu */
+  #context-menu {
+    position: fixed;
+    display: none;
+    min-width: 190px;
+    max-height: 360px;
+    overflow-y: auto;
+    background: rgba(18, 23, 34, 0.97);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: var(--shadow);
+    z-index: 100;
+  }
+  .ctx-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 9px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    font-size: 11.5px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .ctx-item:hover { background: rgba(56,189,248,0.18); }
+  .ctx-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 0;
+  }
+
+  /* Toast */
+  #toast {
+    position: fixed;
+    bottom: 44px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid rgba(56,189,248,0.45);
+    color: #e0f2fe;
+    padding: 7px 14px;
+    border-radius: 99px;
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.22s ease;
+    z-index: 120;
+    box-shadow: var(--shadow);
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* Hide scrollbars lightly */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 99px; }
+</style>
+</head>
+<body>
+
+<div id="viewport">
+  <div id="world">
+    <svg id="wire-layer" viewBox="-10000 -10000 20000 20000"></svg>
+    <div id="node-layer"></div>
+  </div>
+</div>
+
+<!-- Top Toolbar -->
+<header id="topbar">
+  <div class="brand">
+    <button class="btn" id="btn-toggle-sidebar" title="展开/收起节点库">☰</button>
+    <div class="brand-logo">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round">
+        <circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/>
+        <path d="M7.5 12 C12 12, 12 6, 16.5 6"/><path d="M7.5 12 C12 12, 12 18, 16.5 18"/>
+      </svg>
+    </div>
+    <span>NodeFlow Studio</span>
+  </div>
+
+  <div class="toolbar-group" id="preset-buttons">
+    <button class="btn active" data-preset="default">默认日落管线</button>
+    <button class="btn" data-preset="cyber">赛博故障边缘风</button>
+    <button class="btn" data-preset="pop">复古像素波普风</button>
+    <button class="btn" data-preset="oil">油画迷幻流体风</button>
+  </div>
+
+  <div class="toolbar-group">
+    <button class="btn" id="btn-auto-layout" title="按拓扑层级自动排列节点">自动整理</button>
+    <button class="btn" id="btn-fit-view" title="适应全部节点">适应视野</button>
+    <button class="btn danger" id="btn-clear" title="清空画布">清空</button>
+    <span class="zoom-readout" id="zoom-readout">100%</span>
+    <button class="btn primary" id="btn-export-top">导出高清 PNG</button>
+  </div>
+</header>
+
+<!-- Left Sidebar Node Library -->
+<aside id="sidebar">
+  <div class="panel-head">
+    <span>节点库 (11 种)</span>
+    <span style="color:var(--text-dim);font-weight:400;font-size:10.5px;">点击添加</span>
+  </div>
+  <div class="lib-list" id="lib-list"></div>
+</aside>
+
+<!-- Top-Right Crystal Preview Window -->
+<section id="preview-panel">
+  <div class="panel-head">
+    <span style="display:flex;align-items:center;gap:6px;">
+      <span style="width:8px;height:8px;border-radius:50%;background:var(--success);box-shadow:0 0 8px var(--success);"></span>
+      高清水晶预览窗
+    </span>
+    <button class="node-btn" id="btn-export-preview">导出 PNG</button>
+  </div>
+  <div id="preview-canvas-wrap">
+    <canvas id="crystal-preview" width="320" height="200"></canvas>
+  </div>
+  <div class="preview-meta">
+    <span id="preview-res">320 × 200 px</span>
+    <span class="badge" id="render-time">0 ms</span>
+  </div>
+</section>
+
+<!-- Bottom Status Bar -->
+<footer id="statusbar">
+  <span>滚轮缩放 · 中键 / 空格+左键平移 · 拖拽端口连线 · 点击/右键连线断开 · Delete 删除选中节点 · 右键画布添加节点</span>
+  <div class="legend">
+    <span class="legend-item"><span class="legend-dot" style="background:var(--port-image)"></span>图像</span>
+    <span class="legend-item"><span class="legend-dot" style="background:var(--port-number)"></span>数值</span>
+    <span class="legend-item"><span class="legend-dot" style="background:var(--port-color)"></span>颜色</span>
+    <span id="graph-stats" style="color:var(--text);margin-left:6px;">0 节点 · 0 连线</span>
+  </div>
+</footer>
+
+<!-- Context Menu -->
+<div id="context-menu"></div>
+<div id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const WORK_W = 320;
+  const WORK_H = 200;
+
+  const PORT_COLORS = {
+    image: '#22d3ee',
+    number: '#60a5fa',
+    color: '#facc15',
+  };
+
+  const CAT_COLORS = {
+    source: '#22d3ee',
+    filter: '#a78bfa',
+    output: '#34d399',
+  };
+
+  // =========================================================================
+  // Utility helpers
+  // =========================================================================
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  function hexToRgb(hex) {
+    if (!hex || typeof hex !== 'string') return [255, 255, 255];
+    const h = hex.replace('#', '');
+    const full = h.length === 3 ? h.split('').map(c => c + c).join('') : h;
+    const n = parseInt(full, 16);
+    if (Number.isNaN(n)) return [255, 255, 255];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function showToast(msg, duration = 2100) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove('show'), duration);
+  }
+
+  function createOffscreen(w = WORK_W, h = WORK_H) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+
+  function getImageDataCopy(canvas) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    return ctx.getImageData(0, 0, canvas.width, canvas.height);
+  }
+
+  function blankCanvas(w = WORK_W, h = WORK_H) {
+    const c = createOffscreen(w, h);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0, 0, w, h);
+    return c;
+  }
+
+  // Value / Fractal Noise helper
+  function hash2(x, y, seed) {
+    let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+    n = (n ^ (n >>> 13)) >>> 0;
+    n = Math.imul(n, 1274126177) >>> 0;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+  }
+
+  function valueNoise2D(x, y, seed) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf);
+    const v = yf * yf * (3 - 2 * yf);
+    const aa = hash2(xi, yi, seed);
+    const ba = hash2(xi + 1, yi, seed);
+    const ab = hash2(xi, yi + 1, seed);
+    const bb = hash2(xi + 1, yi + 1, seed);
+    const x1 = aa + (ba - aa) * u;
+    const x2 = ab + (bb - ab) * u;
+    return x1 + (x2 - x1) * v;
+  }
+
+  function fbm2D(x, y, octaves, seed) {
+    let sum = 0, amp = 0.5, freq = 1, norm = 0;
+    for (let i = 0; i < octaves; i++) {
+      sum += amp * valueNoise2D(x * freq, y * freq, seed + i * 31);
+      norm += amp;
+      amp *= 0.5;
+      freq *= 2.02;
+    }
+    return sum / (norm || 1);
+  }
+
+  // HSL <-> RGB helpers
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0, l = (max + min) / 2;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      switch (max) {
+        case r: h = ((g - b) / d + (g < b ? 6 : 0)) / 6; break;
+        case g: h = ((b - r) / d + 2) / 6; break;
+        case b: h = ((r - g) / d + 4) / 6; break;
+      }
+    }
+    return [h, s, l];
+  }
+  function hue2rgb(p, q, t) {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  }
+  function hslToRgb(h, s, l) {
+    if (s === 0) {
+      const v = Math.round(l * 255);
+      return [v, v, v];
+    }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    return [
+      Math.round(hue2rgb(p, q, h + 1 / 3) * 255),
+      Math.round(hue2rgb(p, q, h) * 255),
+      Math.round(hue2rgb(p, q, h - 1 / 3) * 255),
+    ];
+  }
+
+  // Procedural sample drawing for Source Node #1
+  function drawSampleScene(canvas, sampleId) {
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    if (sampleId === 'sunset') {
+      const sky = ctx.createLinearGradient(0, 0, 0, h * 0.72);
+      sky.addColorStop(0, '#0f172a');
+      sky.addColorStop(0.4, '#4c1d95');
+      sky.addColorStop(0.75, '#db2777');
+      sky.addColorStop(1, '#fb923c');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+
+      // Sun
+      const sunX = w * 0.52, sunY = h * 0.44, sunR = h * 0.22;
+      const sunGrad = ctx.createLinearGradient(0, sunY - sunR, 0, sunY + sunR);
+      sunGrad.addColorStop(0, '#fef08a');
+      sunGrad.addColorStop(1, '#f43f5e');
+      ctx.fillStyle = sunGrad;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sun stripes
+      ctx.fillStyle = 'rgba(76, 29, 149, 0.35)';
+      for (let i = 0; i < 4; i++) {
+        ctx.fillRect(sunX - sunR, sunY + sunR * (0.1 + i * 0.22), sunR * 2, 2 + i * 1.4);
+      }
+
+      // Mountains
+      ctx.fillStyle = '#1e1b4b';
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      ctx.lineTo(0, h * 0.65);
+      ctx.lineTo(w * 0.18, h * 0.46);
+      ctx.lineTo(w * 0.36, h * 0.62);
+      ctx.lineTo(w * 0.55, h * 0.42);
+      ctx.lineTo(w * 0.76, h * 0.6);
+      ctx.lineTo(w * 0.9, h * 0.45);
+      ctx.lineTo(w, h * 0.58);
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fill();
+
+      // Foreground ridge
+      const ground = ctx.createLinearGradient(0, h * 0.62, 0, h);
+      ground.addColorStop(0, '#111827');
+      ground.addColorStop(1, '#090b14');
+      ctx.fillStyle = ground;
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      ctx.lineTo(0, h * 0.74);
+      ctx.lineTo(w * 0.25, h * 0.64);
+      ctx.lineTo(w * 0.48, h * 0.78);
+      ctx.lineTo(w * 0.72, h * 0.66);
+      ctx.lineTo(w, h * 0.76);
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fill();
+
+      // Stars
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let i = 0; i < 36; i++) {
+        const sx = hash2(i, 1, 7) * w;
+        const sy = hash2(i, 2, 7) * h * 0.42;
+        ctx.fillRect(sx, sy, i % 5 === 0 ? 2 : 1, i % 5 === 0 ? 2 : 1);
+      }
+    } else if (sampleId === 'cyber') {
+      ctx.fillStyle = '#070a14';
+      ctx.fillRect(0, 0, w, h);
+      const horizon = h * 0.45;
+      const glow = ctx.createRadialGradient(w * 0.5, horizon, 6, w * 0.5, horizon, w * 0.55);
+      glow.addColorStop(0, 'rgba(34,211,238,0.55)');
+      glow.addColorStop(0.5, 'rgba(168,85,247,0.22)');
+      glow.addColorStop(1, 'rgba(7,10,20,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+
+      // Perspective grid
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 1.2;
+      for (let i = -8; i <= 8; i++) {
+        ctx.beginPath();
+        ctx.moveTo(w * 0.5 + i * 8, horizon);
+        ctx.lineTo(w * 0.5 + i * 54, h);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#e879f9';
+      for (let i = 0; i < 9; i++) {
+        const t = i / 8;
+        const y = horizon + t * t * (h - horizon);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      // Geometric neon diamond
+      ctx.save();
+      ctx.translate(w * 0.5, h * 0.28);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -34); ctx.lineTo(44, 0); ctx.lineTo(0, 34); ctx.lineTo(-44, 0);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // Classic color bars
+      const bars = ['#e5e7eb', '#facc15', '#22d3ee', '#22c55e', '#e879f9', '#ef4444', '#3b82f6'];
+      const bw = w / bars.length;
+      bars.forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.fillRect(i * bw, 0, bw + 1, h * 0.72);
+      });
+      const sub = ['#1e3a8a', '#111827', '#7e22ce', '#0f172a', '#06b6d4', '#1f2937', '#f9fafb'];
+      sub.forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.fillRect(i * bw, h * 0.72, bw + 1, h * 0.28);
+      });
+    }
+  }
+
+  // =========================================================================
+  // Node Registry (11 Real-Time Pixel-Level Functional Nodes)
+  // =========================================================================
+  const NODE_DEFS = {
+    source_image: {
+      title: '程序化样图 / 本地图片',
+      category: 'source',
+      inputs: [],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { sample: 'sunset' },
+      controls: [
+        {
+          key: 'sample', type: 'select', label: '内置样图',
+          options: [
+            { value: 'sunset', label: '日落山景' },
+            { value: 'cyber', label: '赛博网格' },
+            { value: 'bars', label: '经典彩条' },
+          ],
+        },
+        { key: 'upload', type: 'upload', label: '上传本地图片（或拖入缩略图）' },
+      ],
+      evaluate(node) {
+        const c = createOffscreen();
+        if (node.runtimeImage) {
+          const ctx = c.getContext('2d');
+          const img = node.runtimeImage;
+          const scale = Math.max(WORK_W / img.width, WORK_H / img.height);
+          const dw = img.width * scale, dh = img.height * scale;
+          ctx.drawImage(img, (WORK_W - dw) / 2, (WORK_H - dh) / 2, dw, dh);
+        } else {
+          drawSampleScene(c, node.params.sample || 'sunset');
+        }
+        return { out: c };
+      },
+    },
+
+    noise_gen: {
+      title: '分形噪声生成器',
+      category: 'source',
+      inputs: [
+        { id: 'colorA', label: '暗色', type: 'color' },
+        { id: 'colorB', label: '亮色', type: 'color' },
+      ],
+      outputs: [{ id: 'out', label: '噪声图', type: 'image' }],
+      params: { freq: 5.5, octaves: 4, seed: 42, colorA: '#0f172a', colorB: '#38bdf8' },
+      controls: [
+        { key: 'freq', type: 'range', label: '频率', min: 1, max: 16, step: 0.5 },
+        { key: 'octaves', type: 'range', label: '倍频层数', min: 1, max: 6, step: 1 },
+        { key: 'seed', type: 'range', label: '随机种子', min: 1, max: 99, step: 1 },
+        { key: 'colorA', type: 'color', label: '暗部颜色' },
+        { key: 'colorB', type: 'color', label: '亮部颜色' },
+      ],
+      evaluate(node, inputs) {
+        const c = createOffscreen();
+        const ctx = c.getContext('2d');
+        const img = ctx.createImageData(WORK_W, WORK_H);
+        const d = img.data;
+        const cA = hexToRgb(inputs.colorA ?? node.params.colorA);
+        const cB = hexToRgb(inputs.colorB ?? node.params.colorB);
+        const freq = Number(node.params.freq) || 5;
+        const oct = Math.round(Number(node.params.octaves) || 4);
+        const seed = Math.round(Number(node.params.seed) || 42);
+        for (let y = 0; y < WORK_H; y++) {
+          const ny = (y / WORK_H) * freq;
+          for (let x = 0; x < WORK_W; x++) {
+            const nx = (x / WORK_W) * freq * (WORK_W / WORK_H);
+            const v = clamp(fbm2D(nx, ny, oct, seed), 0, 1);
+            const idx = (y * WORK_W + x) * 4;
+            d[idx] = cA[0] + (cB[0] - cA[0]) * v;
+            d[idx + 1] = cA[1] + (cB[1] - cA[1]) * v;
+            d[idx + 2] = cA[2] + (cB[2] - cA[2]) * v;
+            d[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return { out: c };
+      },
+    },
+
+    pattern_gen: {
+      title: '棋盘格/同心圆图案',
+      category: 'source',
+      inputs: [],
+      outputs: [{ id: 'out', label: '图案', type: 'image' }],
+      params: { mode: 'checker', scale: 18, colorA: '#0f172a', colorB: '#f43f5e' },
+      controls: [
+        {
+          key: 'mode', type: 'select', label: '图案类型',
+          options: [
+            { value: 'checker', label: '棋盘格' },
+            { value: 'rings', label: '同心圆' },
+            { value: 'stripes', label: '斜向条纹' },
+          ],
+        },
+        { key: 'scale', type: 'range', label: '密度/尺寸', min: 6, max: 48, step: 1 },
+        { key: 'colorA', type: 'color', label: '颜色 A' },
+        { key: 'colorB', type: 'color', label: '颜色 B' },
+      ],
+      evaluate(node) {
+        const c = createOffscreen();
+        const ctx = c.getContext('2d');
+        const img = ctx.createImageData(WORK_W, WORK_H);
+        const d = img.data;
+        const cA = hexToRgb(node.params.colorA);
+        const cB = hexToRgb(node.params.colorB);
+        const sc = Math.max(4, Number(node.params.scale) || 18);
+        const mode = node.params.mode || 'checker';
+        const cx = WORK_W / 2, cy = WORK_H / 2;
+        for (let y = 0; y < WORK_H; y++) {
+          for (let x = 0; x < WORK_W; x++) {
+            let t = 0;
+            if (mode === 'checker') {
+              t = ((Math.floor(x / sc) + Math.floor(y / sc)) & 1) ? 1 : 0;
+            } else if (mode === 'rings') {
+              const dist = Math.hypot(x - cx, y - cy);
+              t = Math.sin(dist / (sc * 0.45) * Math.PI) * 0.5 + 0.5;
+            } else {
+              t = (Math.floor((x + y) / sc) & 1) ? 1 : 0;
+            }
+            const idx = (y * WORK_W + x) * 4;
+            d[idx] = cA[0] + (cB[0] - cA[0]) * t;
+            d[idx + 1] = cA[1] + (cB[1] - cA[1]) * t;
+            d[idx + 2] = cA[2] + (cB[2] - cA[2]) * t;
+            d[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return { out: c };
+      },
+    },
+
+    brightness_contrast: {
+      title: '亮度与对比度',
+      category: 'filter',
+      inputs: [{ id: 'in', label: '图像', type: 'image' }],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { brightness: 0, contrast: 1.15 },
+      controls: [
+        { key: 'brightness', type: 'range', label: '亮度', min: -100, max: 100, step: 1 },
+        { key: 'contrast', type: 'range', label: '对比度', min: 0.2, max: 2.5, step: 0.05 },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        const data = getImageDataCopy(src);
+        const d = data.data;
+        const b = Number(node.params.brightness) || 0;
+        const con = Number(node.params.contrast) ?? 1;
+        for (let i = 0; i < d.length; i += 4) {
+          d[i] = clamp((d[i] - 128) * con + 128 + b, 0, 255);
+          d[i + 1] = clamp((d[i + 1] - 128) * con + 128 + b, 0, 255);
+          d[i + 2] = clamp((d[i + 2] - 128) * con + 128 + b, 0, 255);
+        }
+        ctx.putImageData(data, 0, 0);
+        return { out: c };
+      },
+    },
+
+    hue_saturation: {
+      title: '色相与饱和度',
+      category: 'filter',
+      inputs: [{ id: 'in', label: '图像', type: 'image' }],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { hue: 0, saturation: 1.25 },
+      controls: [
+        { key: 'hue', type: 'range', label: '色相偏移 (°)', min: -180, max: 180, step: 1 },
+        { key: 'saturation', type: 'range', label: '饱和度', min: 0, max: 2.5, step: 0.05 },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        const data = getImageDataCopy(src);
+        const d = data.data;
+        const hueShift = (Number(node.params.hue) || 0) / 360;
+        const satMul = Number(node.params.saturation) ?? 1;
+        for (let i = 0; i < d.length; i += 4) {
+          let [h, s, l] = rgbToHsl(d[i], d[i + 1], d[i + 2]);
+          h = (h + hueShift + 1) % 1;
+          s = clamp(s * satMul, 0, 1);
+          const [r, g, b] = hslToRgb(h, s, l);
+          d[i] = r; d[i + 1] = g; d[i + 2] = b;
+        }
+        ctx.putImageData(data, 0, 0);
+        return { out: c };
+      },
+    },
+
+    blur_sharpen: {
+      title: '高斯模糊 / 锐化',
+      category: 'filter',
+      inputs: [{ id: 'in', label: '图像', type: 'image' }],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { mode: 'blur', strength: 2 },
+      controls: [
+        {
+          key: 'mode', type: 'select', label: '模式',
+          options: [
+            { value: 'blur', label: '高斯模糊' },
+            { value: 'sharpen', label: '细节锐化' },
+          ],
+        },
+        { key: 'strength', type: 'range', label: '强度', min: 0, max: 6, step: 1 },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        const mode = node.params.mode || 'blur';
+        const str = Math.round(Number(node.params.strength) || 0);
+        if (str <= 0) {
+          ctx.drawImage(src, 0, 0);
+          return { out: c };
+        }
+        if (mode === 'blur') {
+          ctx.filter = `blur(${str}px)`;
+          ctx.drawImage(src, 0, 0);
+          ctx.filter = 'none';
+          return { out: c };
+        }
+        // Sharpen convolution kernel
+        const srcData = getImageDataCopy(src);
+        const dstData = ctx.createImageData(WORK_W, WORK_H);
+        const s = srcData.data, d = dstData.data;
+        const k = str * 0.45;
+        const center = 1 + 4 * k;
+        for (let y = 0; y < WORK_H; y++) {
+          for (let x = 0; x < WORK_W; x++) {
+            const idx = (y * WORK_W + x) * 4;
+            if (x === 0 || y === 0 || x === WORK_W - 1 || y === WORK_H - 1) {
+              d[idx] = s[idx]; d[idx + 1] = s[idx + 1]; d[idx + 2] = s[idx + 2]; d[idx + 3] = 255;
+              continue;
+            }
+            const up = idx - WORK_W * 4, dn = idx + WORK_W * 4, lf = idx - 4, rt = idx + 4;
+            for (let ch = 0; ch < 3; ch++) {
+              const v = s[idx + ch] * center - k * (s[up + ch] + s[dn + ch] + s[lf + ch] + s[rt + ch]);
+              d[idx + ch] = clamp(v, 0, 255);
+            }
+            d[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(dstData, 0, 0);
+        return { out: c };
+      },
+    },
+
+    pixelate: {
+      title: '像素化马赛克',
+      category: 'filter',
+      inputs: [{ id: 'in', label: '图像', type: 'image' }],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { size: 8 },
+      controls: [
+        { key: 'size', type: 'range', label: '像素块大小', min: 2, max: 28, step: 1 },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d');
+        const sz = Math.max(2, Math.round(Number(node.params.size) || 8));
+        const sw = Math.max(1, Math.floor(WORK_W / sz));
+        const sh = Math.max(1, Math.floor(WORK_H / sz));
+        const tiny = createOffscreen(sw, sh);
+        const tctx = tiny.getContext('2d');
+        tctx.drawImage(src, 0, 0, sw, sh);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(tiny, 0, 0, sw, sh, 0, 0, WORK_W, WORK_H);
+        return { out: c };
+      },
+    },
+
+    edge_invert: {
+      title: '反色 / Sobel 边缘检测',
+      category: 'filter',
+      inputs: [{ id: 'in', label: '图像', type: 'image' }],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { mode: 'sobel', gain: 1.5 },
+      controls: [
+        {
+          key: 'mode', type: 'select', label: '模式',
+          options: [
+            { value: 'sobel', label: 'Sobel 边缘检测' },
+            { value: 'invert', label: '色彩反转 (Invert)' },
+          ],
+        },
+        { key: 'gain', type: 'range', label: '边缘增益', min: 0.4, max: 3.5, step: 0.1 },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        const srcData = getImageDataCopy(src);
+        const s = srcData.data;
+
+        if (node.params.mode === 'invert') {
+          for (let i = 0; i < s.length; i += 4) {
+            s[i] = 255 - s[i]; s[i + 1] = 255 - s[i + 1]; s[i + 2] = 255 - s[i + 2];
+          }
+          ctx.putImageData(srcData, 0, 0);
+          return { out: c };
+        }
+
+        const dst = ctx.createImageData(WORK_W, WORK_H);
+        const d = dst.data;
+        const gray = new Float32Array(WORK_W * WORK_H);
+        for (let i = 0; i < WORK_W * WORK_H; i++) {
+          const p = i * 4;
+          gray[i] = 0.299 * s[p] + 0.587 * s[p + 1] + 0.114 * s[p + 2];
+        }
+        const gain = Number(node.params.gain) || 1.4;
+        for (let y = 1; y < WORK_H - 1; y++) {
+          for (let x = 1; x < WORK_W - 1; x++) {
+            const tl = gray[(y - 1) * WORK_W + x - 1], tc = gray[(y - 1) * WORK_W + x], tr = gray[(y - 1) * WORK_W + x + 1];
+            const ml = gray[y * WORK_W + x - 1],                                       mr = gray[y * WORK_W + x + 1];
+            const bl = gray[(y + 1) * WORK_W + x - 1], bc = gray[(y + 1) * WORK_W + x], br = gray[(y + 1) * WORK_W + x + 1];
+            const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+            const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+            const mag = clamp(Math.hypot(gx, gy) * gain, 0, 255);
+            const idx = (y * WORK_W + x) * 4;
+            d[idx] = clamp(mag * 0.35, 0, 255);
+            d[idx + 1] = clamp(mag * 0.95, 0, 255);
+            d[idx + 2] = clamp(mag * 1.15, 0, 255);
+            d[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(dst, 0, 0);
+        return { out: c };
+      },
+    },
+
+    blend: {
+      title: '双图混合 (Blend)',
+      category: 'filter',
+      inputs: [
+        { id: 'a', label: '底图 A', type: 'image' },
+        { id: 'b', label: '叠图 B', type: 'image' },
+      ],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { mode: 'overlay', weight: 0.45 },
+      controls: [
+        {
+          key: 'mode', type: 'select', label: '混合模式',
+          options: [
+            { value: 'multiply', label: '正片叠底 (Multiply)' },
+            { value: 'screen', label: '滤色 (Screen)' },
+            { value: 'overlay', label: '叠加 (Overlay)' },
+            { value: 'difference', label: '差值 (Difference)' },
+          ],
+        },
+        { key: 'weight', type: 'range', label: '混合权重', min: 0, max: 1, step: 0.02 },
+      ],
+      evaluate(node, inputs) {
+        const imgA = inputs.a || blankCanvas();
+        const imgB = inputs.b || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        const dA = getImageDataCopy(imgA);
+        const dB = getImageDataCopy(imgB);
+        const a = dA.data, b = dB.data;
+        const w = clamp(Number(node.params.weight) ?? 0.5, 0, 1);
+        const mode = node.params.mode || 'overlay';
+
+        for (let i = 0; i < a.length; i += 4) {
+          for (let ch = 0; ch < 3; ch++) {
+            const x = a[i + ch] / 255;
+            const y = b[i + ch] / 255;
+            let r = y;
+            if (mode === 'multiply') r = x * y;
+            else if (mode === 'screen') r = 1 - (1 - x) * (1 - y);
+            else if (mode === 'overlay') r = x < 0.5 ? 2 * x * y : 1 - 2 * (1 - x) * (1 - y);
+            else if (mode === 'difference') r = Math.abs(x - y);
+            a[i + ch] = clamp((x * (1 - w) + r * w) * 255, 0, 255);
+          }
+          a[i + 3] = 255;
+        }
+        ctx.putImageData(dA, 0, 0);
+        return { out: c };
+      },
+    },
+
+    distort: {
+      title: '波浪 / 旋涡扭曲',
+      category: 'filter',
+      inputs: [{ id: 'in', label: '图像', type: 'image' }],
+      outputs: [{ id: 'out', label: '图像', type: 'image' }],
+      params: { mode: 'wave', amount: 12, freq: 0.06 },
+      controls: [
+        {
+          key: 'mode', type: 'select', label: '变形类型',
+          options: [
+            { value: 'wave', label: '正弦波浪 (Wave)' },
+            { value: 'swirl', label: '中心旋涡 (Swirl)' },
+          ],
+        },
+        { key: 'amount', type: 'range', label: '强度', min: -36, max: 36, step: 1 },
+        { key: 'freq', type: 'range', label: '频率/范围', min: 0.01, max: 0.2, step: 0.01 },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        const c = createOffscreen();
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        const srcData = getImageDataCopy(src);
+        const dstData = ctx.createImageData(WORK_W, WORK_H);
+        const s = srcData.data, d = dstData.data;
+        const mode = node.params.mode || 'wave';
+        const amt = Number(node.params.amount) || 0;
+        const freq = Number(node.params.freq) || 0.06;
+        const cx = WORK_W / 2, cy = WORK_H / 2;
+        const maxR = Math.min(cx, cy) * (1.2 + freq * 5);
+
+        for (let y = 0; y < WORK_H; y++) {
+          for (let x = 0; x < WORK_W; x++) {
+            let sx = x, sy = y;
+            if (mode === 'wave') {
+              sx = x + Math.sin(y * freq) * amt;
+              sy = y + Math.cos(x * freq * 0.8) * (amt * 0.45);
+            } else {
+              const dx = x - cx, dy = y - cy;
+              const r = Math.hypot(dx, dy);
+              if (r < maxR) {
+                const factor = (1 - r / maxR);
+                const angle = Math.atan2(dy, dx) + factor * factor * amt * 0.14;
+                sx = cx + r * Math.cos(angle);
+                sy = cy + r * Math.sin(angle);
+              }
+            }
+            const ix = clamp(Math.round(sx), 0, WORK_W - 1);
+            const iy = clamp(Math.round(sy), 0, WORK_H - 1);
+            const si = (iy * WORK_W + ix) * 4;
+            const di = (y * WORK_W + x) * 4;
+            d[di] = s[si]; d[di + 1] = s[si + 1]; d[di + 2] = s[si + 2]; d[di + 3] = 255;
+          }
+        }
+        ctx.putImageData(dstData, 0, 0);
+        return { out: c };
+      },
+    },
+
+    final_output: {
+      title: '最终渲染输出',
+      category: 'output',
+      inputs: [{ id: 'in', label: '成品图', type: 'image' }],
+      outputs: [],
+      params: {},
+      controls: [
+        { key: 'export', type: 'export', label: '导出高清 PNG' },
+      ],
+      evaluate(node, inputs) {
+        const src = inputs.in || blankCanvas();
+        return { preview: src };
+      },
+    },
+  };
+
+  // =========================================================================
+  // Application State
+  // =========================================================================
+  const state = {
+    nodes: [],
+    edges: [],
+    nextNodeId: 1,
+    nextEdgeId: 1,
+    selectedNodeId: null,
+    panX: 250,
+    panY: 110,
+    zoom: 0.9,
+    isPanning: false,
+    spaceDown: false,
+    dragNode: null,
+    connecting: null, // { fromNode, fromPort, type, startX, startY, currX, currY }
+    outputsCache: new Map(), // nodeId -> { [portId]: Canvas }
+    lastFinalCanvas: null,
+  };
+
+  const viewport = document.getElementById('viewport');
+  const world = document.getElementById('world');
+  const wireLayer = document.getElementById('wire-layer');
+  const nodeLayer = document.getElementById('node-layer');
+  const crystalCanvas = document.getElementById('crystal-preview');
+  const zoomReadout = document.getElementById('zoom-readout');
+  const renderTimeBadge = document.getElementById('render-time');
+  const graphStats = document.getElementById('graph-stats');
+  const contextMenu = document.getElementById('context-menu');
+
+  // =========================================================================
+  // DAG Validation & Topological Sort Engine
+  // =========================================================================
+  function getNode(id) {
+    return state.nodes.find(n => n.id === id) || null;
+  }
+
+  function hasPath(startId, targetId) {
+    if (startId === targetId) return true;
+    const visited = new Set();
+    const stack = [startId];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === targetId) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const e of state.edges) {
+        if (e.fromNode === cur) stack.push(e.toNode);
+      }
+    }
+    return false;
+  }
+
+  function canConnect(fromNodeId, fromPortId, toNodeId, toPortId) {
+    if (fromNodeId === toNodeId) return { ok: false, reason: '禁止连接到自身节点' };
+    const fn = getNode(fromNodeId), tn = getNode(toNodeId);
+    if (!fn || !tn) return { ok: false, reason: '节点不存在' };
+    const fp = NODE_DEFS[fn.type].outputs.find(p => p.id === fromPortId);
+    const tp = NODE_DEFS[tn.type].inputs.find(p => p.id === toPortId);
+    if (!fp || !tp) return { ok: false, reason: '端口不合法' };
+    if (fp.type !== tp.type) return { ok: false, reason: `端口类型不匹配 (${fp.type} ≠ ${tp.type})` };
+    if (hasPath(toNodeId, fromNodeId)) return { ok: false, reason: '拒绝形成闭环 (DAG)' };
+    return { ok: true };
+  }
+
+  function topologicalSort(nodes, edges) {
+    const inDeg = new Map();
+    const adj = new Map();
+    for (const n of nodes) {
+      inDeg.set(n.id, 0);
+      adj.set(n.id, []);
+    }
+    for (const e of edges) {
+      if (inDeg.has(e.toNode) && adj.has(e.fromNode)) {
+        inDeg.set(e.toNode, inDeg.get(e.toNode) + 1);
+        adj.get(e.fromNode).push(e.toNode);
+      }
+    }
+    const queue = [];
+    for (const [id, deg] of inDeg) {
+      if (deg === 0) queue.push(id);
+    }
+    const order = [];
+    while (queue.length) {
+      const u = queue.shift();
+      order.push(u);
+      for (const v of adj.get(u)) {
+        const nd = inDeg.get(v) - 1;
+        inDeg.set(v, nd);
+        if (nd === 0) queue.push(v);
+      }
+    }
+    return order;
+  }
+
+  function evaluateGraph(changedNodeId = null) {
+    const t0 = performance.now();
+    const order = topologicalSort(state.nodes, state.edges);
+
+    // If a specific node changed, determine dirty downstream set
+    let dirtySet = null;
+    if (changedNodeId) {
+      dirtySet = new Set();
+      const stack = [changedNodeId];
+      while (stack.length) {
+        const cur = stack.pop();
+        if (dirtySet.has(cur)) continue;
+        dirtySet.add(cur);
+        for (const e of state.edges) {
+          if (e.fromNode === cur) stack.push(e.toNode);
+        }
+      }
+    }
+
+    let finalCanvas = null;
+    for (const id of order) {
+      if (dirtySet && !dirtySet.has(id) && state.outputsCache.has(id)) {
+        const cached = state.outputsCache.get(id);
+        if (cached && cached.preview) finalCanvas = cached.preview;
+        continue;
+      }
+      const node = getNode(id);
+      if (!node) continue;
+      const def = NODE_DEFS[node.type];
+      const inputs = {};
+      for (const e of state.edges) {
+        if (e.toNode === id) {
+          const upstream = state.outputsCache.get(e.fromNode);
+          if (upstream && upstream[e.fromPort] !== undefined) {
+            inputs[e.toPort] = upstream[e.fromPort];
+          }
+        }
+      }
+      const res = def.evaluate(node, inputs) || {};
+      state.outputsCache.set(id, res);
+
+      // Update node thumbnail canvas
+      const thumb = document.querySelector(`.node[data-id="${id}"] canvas.thumb`);
+      const showCanvas = res.out || res.preview;
+      if (thumb && showCanvas) {
+        const tctx = thumb.getContext('2d');
+        tctx.clearRect(0, 0, thumb.width, thumb.height);
+        tctx.drawImage(showCanvas, 0, 0, thumb.width, thumb.height);
+      }
+      if (node.type === 'final_output' && res.preview) {
+        finalCanvas = res.preview;
+      }
+    }
+
+    // Update Crystal Preview Window
+    const pctx = crystalCanvas.getContext('2d');
+    pctx.clearRect(0, 0, crystalCanvas.width, crystalCanvas.height);
+    if (finalCanvas) {
+      state.lastFinalCanvas = finalCanvas;
+      pctx.drawImage(finalCanvas, 0, 0, crystalCanvas.width, crystalCanvas.height);
+    } else {
+      state.lastFinalCanvas = null;
+      pctx.fillStyle = '#070a0f';
+      pctx.fillRect(0, 0, crystalCanvas.width, crystalCanvas.height);
+      pctx.fillStyle = '#64748b';
+      pctx.font = '12px sans-serif';
+      pctx.textAlign = 'center';
+      pctx.fillText('请连接「最终渲染输出」节点', crystalCanvas.width / 2, crystalCanvas.height / 2);
+    }
+
+    const dt = (performance.now() - t0).toFixed(1);
+    renderTimeBadge.textContent = `${dt} ms`;
+    graphStats.textContent = `${state.nodes.length} 节点 · ${state.edges.length} 连线`;
+  }
+
+  let evalRaf = 0;
+  function scheduleEval(changedNodeId = null) {
+    if (evalRaf) cancelAnimationFrame(evalRaf);
+    evalRaf = requestAnimationFrame(() => {
+      evalRaf = 0;
+      evaluateGraph(changedNodeId);
+    });
+  }
+
+  // =========================================================================
+  // Canvas Transform Helpers
+  // =========================================================================
+  function applyTransform() {
+    world.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+    const minor = 24 * state.zoom;
+    const major = 120 * state.zoom;
+    viewport.style.backgroundSize = `${minor}px ${minor}px, ${major}px ${major}px, ${major}px ${major}px`;
+    viewport.style.backgroundPosition = `${state.panX}px ${state.panY}px, ${state.panX}px ${state.panY}px, ${state.panX}px ${state.panY}px`;
+    zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
+  }
+
+  function screenToWorld(sx, sy) {
+    return {
+      x: (sx - state.panX) / state.zoom,
+      y: (sy - state.panY) / state.zoom,
+    };
+  }
+
+  function getPortWorldPos(nodeId, portId, dir) {
+    const el = document.querySelector(`.port[data-node="${nodeId}"][data-port="${portId}"][data-dir="${dir}"]`);
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    return screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  // =========================================================================
+  // Rendering Nodes & SVG Bezier Wires
+  // =========================================================================
+  function bezierPath(x1, y1, x2, y2) {
+    const dx = Math.max(58, Math.abs(x2 - x1) * 0.48);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+
+  function renderWires() {
+    wireLayer.innerHTML = '';
+    const connectedPorts = new Set();
+
+    for (const e of state.edges) {
+      const fn = getNode(e.fromNode);
+      if (!fn) continue;
+      const fp = NODE_DEFS[fn.type].outputs.find(p => p.id === e.fromPort);
+      const color = PORT_COLORS[fp ? fp.type : 'image'];
+      const p1 = getPortWorldPos(e.fromNode, e.fromPort, 'out');
+      const p2 = getPortWorldPos(e.toNode, e.toPort, 'in');
+      const d = bezierPath(p1.x, p1.y, p2.x, p2.y);
+
+      connectedPorts.add(`${e.fromNode}:${e.fromPort}:out`);
+      connectedPorts.add(`${e.toNode}:${e.toPort}:in`);
+
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.classList.add('wire-group');
+
+      const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      hit.setAttribute('d', d);
+      hit.setAttribute('fill', 'none');
+      hit.setAttribute('stroke', 'transparent');
+      hit.setAttribute('stroke-width', '14');
+      hit.classList.add('wire-hit');
+      hit.title = '点击或右键断开连线';
+      const removeEdge = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        state.edges = state.edges.filter(x => x.id !== e.id);
+        renderWires();
+        evaluateGraph(e.toNode);
+        showToast('已断开连线');
+      };
+      hit.addEventListener('click', removeEdge);
+      hit.addEventListener('contextmenu', removeEdge);
+
+      const vis = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      vis.setAttribute('d', d);
+      vis.setAttribute('fill', 'none');
+      vis.setAttribute('stroke', color);
+      vis.setAttribute('stroke-width', '2.6');
+      vis.setAttribute('stroke-linecap', 'round');
+      vis.style.filter = `drop-shadow(0 0 5px ${color}aa)`;
+      vis.classList.add('wire-visual');
+
+      g.appendChild(hit);
+      g.appendChild(vis);
+      wireLayer.appendChild(g);
+    }
+
+    // Update connected port glow class
+    document.querySelectorAll('.port').forEach(p => {
+      const key = `${p.dataset.node}:${p.dataset.port}:${p.dataset.dir}`;
+      p.classList.toggle('connected', connectedPorts.has(key));
+    });
+
+    // Active drag wire preview
+    if (state.connecting) {
+      const { startX, startY, currX, currY, type } = state.connecting;
+      const color = PORT_COLORS[type] || '#22d3ee';
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', bezierPath(startX, startY, currX, currY));
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', color);
+      path.setAttribute('stroke-width', '2.8');
+      path.setAttribute('stroke-linecap', 'round');
+      path.style.filter = `drop-shadow(0 0 8px ${color})`;
+      path.classList.add('wire-preview');
+      wireLayer.appendChild(path);
+    }
+  }
+
+  function createNodeElement(node) {
+    const def = NODE_DEFS[node.type];
+    const el = document.createElement('div');
+    el.className = 'node' + (node.type === 'final_output' ? ' output-node' : '') + (state.selectedNodeId === node.id ? ' selected' : '');
+    el.dataset.id = node.id;
+    el.style.left = `${node.x}px`;
+    el.style.top = `${node.y}px`;
+
+    // Header
+    const header = document.createElement('div');
+    header.className = 'node-header';
+    header.innerHTML = `
+      <span class="title-wrap">
+        <span class="cat-dot" style="background:${CAT_COLORS[def.category]};box-shadow:0 0 7px ${CAT_COLORS[def.category]}"></span>
+        <span class="title-text">${def.title}</span>
+      </span>
+      <button class="node-close" title="删除节点">×</button>
+    `;
+    header.querySelector('.node-close').addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteNode(node.id);
+    });
+    header.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || state.spaceDown) return;
+      e.stopPropagation();
+      selectNode(node.id);
+      const startW = screenToWorld(e.clientX, e.clientY);
+      state.dragNode = {
+        id: node.id,
+        offsetX: startW.x - node.x,
+        offsetY: startW.y - node.y,
+      };
+    });
+    el.addEventListener('pointerdown', () => selectNode(node.id));
+    el.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'node-body';
+
+    // Ports
+    const portsWrap = document.createElement('div');
+    portsWrap.className = 'node-ports';
+    const inCol = document.createElement('div');
+    inCol.className = 'port-col inputs';
+    for (const p of def.inputs) {
+      const row = document.createElement('div');
+      row.className = 'port-row in';
+      row.innerHTML = `<span class="port in" data-node="${node.id}" data-port="${p.id}" data-dir="in" data-type="${p.type}" title="${p.label} (${p.type})"></span><span class="port-label">${p.label}</span>`;
+      inCol.appendChild(row);
+    }
+    const outCol = document.createElement('div');
+    outCol.className = 'port-col outputs';
+    for (const p of def.outputs) {
+      const row = document.createElement('div');
+      row.className = 'port-row out';
+      row.innerHTML = `<span class="port out" data-node="${node.id}" data-port="${p.id}" data-dir="out" data-type="${p.type}" title="${p.label} (${p.type})"></span><span class="port-label">${p.label}</span>`;
+      outCol.appendChild(row);
+    }
+    portsWrap.appendChild(inCol);
+    portsWrap.appendChild(outCol);
+    body.appendChild(portsWrap);
+
+    // Thumbnail preview
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'node-thumb-wrap';
+    const thumb = document.createElement('canvas');
+    thumb.className = 'thumb';
+    thumb.width = WORK_W;
+    thumb.height = WORK_H;
+    thumbWrap.appendChild(thumb);
+
+    if (node.type === 'source_image') {
+      const hint = document.createElement('div');
+      hint.className = 'node-drop-hint';
+      hint.textContent = '松开以上传本地图片';
+      thumbWrap.appendChild(hint);
+
+      thumbWrap.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        thumbWrap.classList.add('drop-over');
+      });
+      thumbWrap.addEventListener('dragleave', () => thumbWrap.classList.remove('drop-over'));
+      thumbWrap.addEventListener('drop', (e) => {
+        e.preventDefault();
+        thumbWrap.classList.remove('drop-over');
+        const file = e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file && file.type.startsWith('image/')) loadLocalImageToNode(node, file);
+      });
+    }
+    body.appendChild(thumbWrap);
+
+    // Controls
+    for (const ctrl of def.controls) {
+      if (ctrl.type === 'range') {
+        const row = document.createElement('div');
+        row.className = 'ctrl-row';
+        const val = node.params[ctrl.key];
+        row.innerHTML = `<div class="ctrl-label"><span>${ctrl.label}</span><span class="val">${val}</span></div>`;
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.min = ctrl.min;
+        input.max = ctrl.max;
+        input.step = ctrl.step;
+        input.value = val;
+        const valEl = row.querySelector('.val');
+        input.addEventListener('input', () => {
+          const num = parseFloat(input.value);
+          node.params[ctrl.key] = num;
+          valEl.textContent = Number.isInteger(ctrl.step) ? num : num.toFixed(2);
+          scheduleEval(node.id);
+        });
+        row.appendChild(input);
+        body.appendChild(row);
+      } else if (ctrl.type === 'select') {
+        const row = document.createElement('div');
+        row.className = 'ctrl-row inline';
+        row.innerHTML = `<span class="ctrl-label">${ctrl.label}</span>`;
+        const sel = document.createElement('select');
+        for (const opt of ctrl.options) {
+          const o = document.createElement('option');
+          o.value = opt.value;
+          o.textContent = opt.label;
+          if (node.params[ctrl.key] === opt.value) o.selected = true;
+          sel.appendChild(o);
+        }
+        sel.addEventListener('change', () => {
+          node.params[ctrl.key] = sel.value;
+          if (node.type === 'source_image') node.runtimeImage = null;
+          scheduleEval(node.id);
+        });
+        row.appendChild(sel);
+        body.appendChild(row);
+      } else if (ctrl.type === 'color') {
+        const row = document.createElement('div');
+        row.className = 'ctrl-row inline';
+        row.innerHTML = `<span class="ctrl-label">${ctrl.label}</span>`;
+        const inp = document.createElement('input');
+        inp.type = 'color';
+        inp.value = node.params[ctrl.key] || '#ffffff';
+        inp.addEventListener('input', () => {
+          node.params[ctrl.key] = inp.value;
+          scheduleEval(node.id);
+        });
+        row.appendChild(inp);
+        body.appendChild(row);
+      } else if (ctrl.type === 'upload') {
+        const btn = document.createElement('button');
+        btn.className = 'node-btn';
+        btn.textContent = '上传本地图片...';
+        const fileInp = document.createElement('input');
+        fileInp.type = 'file';
+        fileInp.accept = 'image/*';
+        fileInp.style.display = 'none';
+        fileInp.addEventListener('change', () => {
+          const file = fileInp.files && fileInp.files[0];
+          if (file) loadLocalImageToNode(node, file);
+        });
+        btn.addEventListener('click', () => fileInp.click());
+        body.appendChild(btn);
+        body.appendChild(fileInp);
+      } else if (ctrl.type === 'export') {
+        const btn = document.createElement('button');
+        btn.className = 'btn primary';
+        btn.style.width = '100%';
+        btn.textContent = '一键导出高清 PNG';
+        btn.addEventListener('click', exportPNG);
+        body.appendChild(btn);
+      }
+    }
+
+    el.appendChild(body);
+
+    // Wire start from output ports
+    el.querySelectorAll('.port.out').forEach(portEl => {
+      portEl.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        const p = getPortWorldPos(node.id, portEl.dataset.port, 'out');
+        state.connecting = {
+          fromNode: node.id,
+          fromPort: portEl.dataset.port,
+          type: portEl.dataset.type,
+          startX: p.x,
+          startY: p.y,
+          currX: p.x,
+          currY: p.y,
+        };
+        viewport.classList.add('connecting');
+        document.querySelectorAll('.port.in').forEach(inp => {
+          const check = canConnect(node.id, portEl.dataset.port, Number(inp.dataset.node), inp.dataset.port);
+          inp.classList.toggle('compatible', check.ok);
+        });
+        renderWires();
+      });
+    });
+
+    return el;
+  }
+
+  function loadLocalImageToNode(node, file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        node.runtimeImage = img;
+        scheduleEval(node.id);
+        showToast(`已加载图片: ${file.name}`);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function renderNodes() {
+    nodeLayer.innerHTML = '';
+    for (const n of state.nodes) {
+      nodeLayer.appendChild(createNodeElement(n));
+    }
+    requestAnimationFrame(renderWires);
+  }
+
+  function addNode(type, x, y, customParams = null) {
+    const def = NODE_DEFS[type];
+    if (!def) return null;
+    const node = {
+      id: state.nextNodeId++,
+      type,
+      x: Math.round(x),
+      y: Math.round(y),
+      params: Object.assign({}, def.params, customParams || {}),
+      runtimeImage: null,
+    };
+    state.nodes.push(node);
+    const el = createNodeElement(node);
+    nodeLayer.appendChild(el);
+    selectNode(node.id);
+    requestAnimationFrame(() => {
+      renderWires();
+      evaluateGraph(node.id);
+    });
+    return node;
+  }
+
+  function deleteNode(id) {
+    state.nodes = state.nodes.filter(n => n.id !== id);
+    const affected = state.edges.filter(e => e.fromNode === id).map(e => e.toNode);
+    state.edges = state.edges.filter(e => e.fromNode !== id && e.toNode !== id);
+    state.outputsCache.delete(id);
+    if (state.selectedNodeId === id) state.selectedNodeId = null;
+    const el = document.querySelector(`.node[data-id="${id}"]`);
+    if (el) el.remove();
+    renderWires();
+    if (affected.length) affected.forEach(a => evaluateGraph(a));
+    else evaluateGraph();
+  }
+
+  function selectNode(id) {
+    state.selectedNodeId = id;
+    document.querySelectorAll('.node').forEach(el => {
+      el.classList.toggle('selected', Number(el.dataset.id) === id);
+    });
+  }
+
+  // =========================================================================
+  // Export PNG
+  // =========================================================================
+  function exportPNG() {
+    if (!state.lastFinalCanvas) {
+      showToast('没有可导出的图像，请先连接「最终渲染输出」节点');
+      return;
+    }
+    const out = document.createElement('canvas');
+    out.width = WORK_W * 3;
+    out.height = WORK_H * 3;
+    const ctx = out.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(state.lastFinalCanvas, 0, 0, out.width, out.height);
+    const link = document.createElement('a');
+    link.download = `nodeflow-studio-${Date.now()}.png`;
+    link.href = out.toDataURL('image/png');
+    link.click();
+    showToast(`已导出高清 PNG (${out.width}×${out.height})`);
+  }
+
+  // =========================================================================
+  // Auto Layout & Fit View
+  // =========================================================================
+  function autoLayout() {
+    const order = topologicalSort(state.nodes, state.edges);
+    const layer = new Map();
+    for (const id of order) {
+      let maxPrev = -1;
+      for (const e of state.edges) {
+        if (e.toNode === id) maxPrev = Math.max(maxPrev, layer.get(e.fromNode) ?? 0);
+      }
+      layer.set(id, maxPrev + 1);
+    }
+    const groups = new Map();
+    for (const n of state.nodes) {
+      const l = layer.get(n.id) ?? 0;
+      if (!groups.has(l)) groups.set(l, []);
+      groups.get(l).push(n);
+    }
+    const colW = 290, rowH = 310;
+    for (const [l, arr] of groups) {
+      arr.forEach((n, idx) => {
+        n.x = l * colW;
+        n.y = idx * rowH;
+        const el = document.querySelector(`.node[data-id="${n.id}"]`);
+        if (el) { el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; }
+      });
+    }
+    fitView();
+    requestAnimationFrame(renderWires);
+    showToast('已按拓扑层级自动整理布局');
+  }
+
+  function fitView() {
+    if (!state.nodes.length) {
+      state.panX = 280; state.panY = 120; state.zoom = 0.9;
+      applyTransform();
+      return;
+    }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of state.nodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + 250);
+      maxY = Math.max(maxY, n.y + 300);
+    }
+    const padL = 240, padR = 345, padT = 82, padB = 46;
+    const availW = Math.max(300, window.innerWidth - padL - padR);
+    const availH = Math.max(220, window.innerHeight - padT - padB);
+    const zoom = clamp(Math.min(availW / (maxX - minX), availH / (maxY - minY)), 0.42, 1.15);
+    state.zoom = zoom;
+    state.panX = padL + (availW - (maxX - minX) * zoom) / 2 - minX * zoom;
+    state.panY = padT + (availH - (maxY - minY) * zoom) / 2 - minY * zoom;
+    applyTransform();
+  }
+
+  // =========================================================================
+  // Built-in Presets (Default 5-node pipeline + 3 iconic presets)
+  // =========================================================================
+  function loadPreset(presetKey) {
+    state.nodes = [];
+    state.edges = [];
+    state.outputsCache.clear();
+    state.nextNodeId = 1;
+    state.nextEdgeId = 1;
+    state.selectedNodeId = null;
+
+    const mk = (type, x, y, params) => {
+      const def = NODE_DEFS[type];
+      const n = { id: state.nextNodeId++, type, x, y, params: Object.assign({}, def.params, params || {}), runtimeImage: null };
+      state.nodes.push(n);
+      return n;
+    };
+    const link = (from, fromPort, to, toPort) => {
+      state.edges.push({ id: state.nextEdgeId++, fromNode: from.id, fromPort, toNode: to.id, toPort });
+    };
+
+    if (presetKey === 'default') {
+      const n1 = mk('source_image', 0, 0, { sample: 'sunset' });
+      const n2 = mk('noise_gen', 0, 320, { freq: 5.5, octaves: 4, colorA: '#1e1b4b', colorB: '#f472b6' });
+      const n3 = mk('blend', 290, 140, { mode: 'overlay', weight: 0.42 });
+      const n4 = mk('distort', 580, 140, { mode: 'wave', amount: 8, freq: 0.05 });
+      const n5 = mk('hue_saturation', 870, 140, { hue: 14, saturation: 1.3 });
+      const n6 = mk('final_output', 1160, 140);
+      link(n1, 'out', n3, 'a');
+      link(n2, 'out', n3, 'b');
+      link(n3, 'out', n4, 'in');
+      link(n4, 'out', n5, 'in');
+      link(n5, 'out', n6, 'in');
+    } else if (presetKey === 'cyber') {
+      const n1 = mk('source_image', 0, 0, { sample: 'cyber' });
+      const n2 = mk('edge_invert', 290, 0, { mode: 'sobel', gain: 1.9 });
+      const n3 = mk('blend', 580, 120, { mode: 'screen', weight: 0.85 });
+      const n4 = mk('distort', 870, 120, { mode: 'wave', amount: 10, freq: 0.14 });
+      const n5 = mk('final_output', 1160, 120);
+      link(n1, 'out', n2, 'in');
+      link(n1, 'out', n3, 'a');
+      link(n2, 'out', n3, 'b');
+      link(n3, 'out', n4, 'in');
+      link(n4, 'out', n5, 'in');
+    } else if (presetKey === 'pop') {
+      const n1 = mk('source_image', 0, 0, { sample: 'bars' });
+      const n2 = mk('pattern_gen', 0, 320, { mode: 'rings', scale: 14, colorA: '#0f172a', colorB: '#facc15' });
+      const n3 = mk('blend', 290, 140, { mode: 'difference', weight: 0.45 });
+      const n4 = mk('pixelate', 580, 140, { size: 7 });
+      const n5 = mk('hue_saturation', 870, 140, { hue: -25, saturation: 1.6 });
+      const n6 = mk('final_output', 1160, 140);
+      link(n1, 'out', n3, 'a');
+      link(n2, 'out', n3, 'b');
+      link(n3, 'out', n4, 'in');
+      link(n4, 'out', n5, 'in');
+      link(n5, 'out', n6, 'in');
+    } else if (presetKey === 'oil') {
+      const n1 = mk('noise_gen', 0, 0, { freq: 4.5, octaves: 5, seed: 19, colorA: '#0c4a6e', colorB: '#f97316' });
+      const n2 = mk('distort', 290, 0, { mode: 'swirl', amount: 22, freq: 0.04 });
+      const n3 = mk('blur_sharpen', 580, 0, { mode: 'sharpen', strength: 2 });
+      const n4 = mk('brightness_contrast', 870, 0, { brightness: 8, contrast: 1.35 });
+      const n5 = mk('final_output', 1160, 0);
+      link(n1, 'out', n2, 'in');
+      link(n2, 'out', n3, 'in');
+      link(n3, 'out', n4, 'in');
+      link(n4, 'out', n5, 'in');
+    }
+
+    document.querySelectorAll('#preset-buttons .btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.preset === presetKey);
+    });
+
+    renderNodes();
+    fitView();
+    requestAnimationFrame(() => {
+      evaluateGraph();
+      renderWires();
+    });
+  }
+
+  // =========================================================================
+  // Populate Sidebar Node Library & Context Menu
+  // =========================================================================
+  function buildLibraryUI() {
+    const libList = document.getElementById('lib-list');
+    const cats = [
+      { key: 'source', label: '图像源与纹理' },
+      { key: 'filter', label: '图像处理与滤镜' },
+      { key: 'output', label: '最终输出' },
+    ];
+    for (const cat of cats) {
+      const sec = document.createElement('div');
+      sec.innerHTML = `<div class="lib-cat-title">${cat.label}</div>`;
+      for (const [type, def] of Object.entries(NODE_DEFS)) {
+        if (def.category !== cat.key) continue;
+        const btn = document.createElement('button');
+        btn.className = 'lib-item';
+        btn.innerHTML = `<span class="lib-dot" style="background:${CAT_COLORS[cat.key]}"></span><span>${def.title}</span>`;
+        btn.addEventListener('click', () => {
+          const center = screenToWorld(window.innerWidth / 2, window.innerHeight / 2);
+          const jitter = (Math.random() - 0.5) * 60;
+          addNode(type, center.x - 110 + jitter, center.y - 110 + jitter);
+        });
+        sec.appendChild(btn);
+      }
+      libList.appendChild(sec);
+    }
+  }
+
+  function showContextMenu(sx, sy) {
+    contextMenu.innerHTML = '';
+    const wPos = screenToWorld(sx, sy);
+    for (const [type, def] of Object.entries(NODE_DEFS)) {
+      const item = document.createElement('button');
+      item.className = 'ctx-item';
+      item.innerHTML = `<span class="lib-dot" style="background:${CAT_COLORS[def.category]}"></span><span>添加 ${def.title}</span>`;
+      item.addEventListener('click', () => {
+        addNode(type, wPos.x, wPos.y);
+        hideContextMenu();
+      });
+      contextMenu.appendChild(item);
+    }
+    const sep = document.createElement('div');
+    sep.className = 'ctx-sep';
+    contextMenu.appendChild(sep);
+    const autoBtn = document.createElement('button');
+    autoBtn.className = 'ctx-item';
+    autoBtn.textContent = '自动整理布局';
+    autoBtn.addEventListener('click', () => { autoLayout(); hideContextMenu(); });
+    contextMenu.appendChild(autoBtn);
+
+    contextMenu.style.left = `${Math.min(sx, window.innerWidth - 210)}px`;
+    contextMenu.style.top = `${Math.min(sy, window.innerHeight - 370)}px`;
+    contextMenu.style.display = 'block';
+  }
+  function hideContextMenu() { contextMenu.style.display = 'none'; }
+
+  // =========================================================================
+  // Viewport Pointer & Keyboard Events
+  // =========================================================================
+  let panStart = null;
+
+  viewport.addEventListener('pointerdown', (e) => {
+    hideContextMenu();
+    if (e.button === 1 || (e.button === 0 && (state.spaceDown || e.target === viewport))) {
+      if (e.target === viewport) selectNode(null);
+      state.isPanning = true;
+      viewport.classList.add('panning');
+      panStart = { x: e.clientX - state.panX, y: e.clientY - state.panY };
+    }
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (state.isPanning && panStart) {
+      state.panX = e.clientX - panStart.x;
+      state.panY = e.clientY - panStart.y;
+      applyTransform();
+      return;
+    }
+    if (state.dragNode) {
+      const w = screenToWorld(e.clientX, e.clientY);
+      const node = getNode(state.dragNode.id);
+      if (node) {
+        node.x = w.x - state.dragNode.offsetX;
+        node.y = w.y - state.dragNode.offsetY;
+        const el = document.querySelector(`.node[data-id="${node.id}"]`);
+        if (el) { el.style.left = `${node.x}px`; el.style.top = `${node.y}px`; }
+        renderWires();
+      }
+      return;
+    }
+    if (state.connecting) {
+      const w = screenToWorld(e.clientX, e.clientY);
+      state.connecting.currX = w.x;
+      state.connecting.currY = w.y;
+      renderWires();
+    }
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (state.isPanning) {
+      state.isPanning = false;
+      viewport.classList.remove('panning');
+      panStart = null;
+    }
+    if (state.dragNode) {
+      state.dragNode = null;
+    }
+    if (state.connecting) {
+      const target = document.elementFromPoint(e.clientX, e.clientY);
+      if (target && target.classList && target.classList.contains('port') && target.dataset.dir === 'in') {
+        const toNode = Number(target.dataset.node);
+        const toPort = target.dataset.port;
+        const check = canConnect(state.connecting.fromNode, state.connecting.fromPort, toNode, toPort);
+        if (check.ok) {
+          // Single input port: replace existing incoming edge
+          state.edges = state.edges.filter(ed => !(ed.toNode === toNode && ed.toPort === toPort));
+          state.edges.push({
+            id: state.nextEdgeId++,
+            fromNode: state.connecting.fromNode,
+            fromPort: state.connecting.fromPort,
+            toNode,
+            toPort,
+          });
+          evaluateGraph(toNode);
+        } else {
+          showToast(check.reason);
+        }
+      }
+      state.connecting = null;
+      viewport.classList.remove('connecting');
+      document.querySelectorAll('.port.compatible').forEach(p => p.classList.remove('compatible'));
+      renderWires();
+    }
+  });
+
+  viewport.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    const prevZoom = state.zoom;
+    const nextZoom = clamp(prevZoom * factor, 0.28, 2.2);
+    const wx = (e.clientX - state.panX) / prevZoom;
+    const wy = (e.clientY - state.panY) / prevZoom;
+    state.zoom = nextZoom;
+    state.panX = e.clientX - wx * nextZoom;
+    state.panY = e.clientY - wy * nextZoom;
+    applyTransform();
+  }, { passive: false });
+
+  viewport.addEventListener('contextmenu', (e) => {
+    if (e.target === viewport) {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY);
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !e.target.matches('input,select')) {
+      state.spaceDown = true;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !e.target.matches('input,select')) {
+      if (state.selectedNodeId !== null) {
+        deleteNode(state.selectedNodeId);
+        showToast('已删除选中节点');
+      }
+    }
+    if (e.key === 'Escape') hideContextMenu();
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') state.spaceDown = false;
+  });
+
+  // Toolbar Bindings
+  document.getElementById('btn-toggle-sidebar').addEventListener('click', () => {
+    document.getElementById('sidebar').classList.toggle('collapsed');
+  });
+  document.getElementById('btn-auto-layout').addEventListener('click', autoLayout);
+  document.getElementById('btn-fit-view').addEventListener('click', fitView);
+  document.getElementById('btn-clear').addEventListener('click', () => {
+    state.nodes = [];
+    state.edges = [];
+    state.outputsCache.clear();
+    state.selectedNodeId = null;
+    renderNodes();
+    evaluateGraph();
+    showToast('已清空画布');
+  });
+  document.getElementById('btn-export-top').addEventListener('click', exportPNG);
+  document.getElementById('btn-export-preview').addEventListener('click', exportPNG);
+  document.querySelectorAll('#preset-buttons .btn').forEach(btn => {
+    btn.addEventListener('click', () => loadPreset(btn.dataset.preset));
+  });
+
+  // Boot
+  buildLibraryUI();
+  loadPreset('default');
+})();
+</script>
+</body>
+</html>

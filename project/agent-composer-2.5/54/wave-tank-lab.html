@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WaveTank Lab — 水波干涉与双缝衍射实验台</title>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+/**
+ * 2D scalar wave equation FDM solver (usable in Node tests and browser).
+ * ∂²u/∂t² = c² ∇²u - γ ∂u/∂t
+ */
+class WaveEngine {
+  /**
+   * @param {number} width
+   * @param {number} height
+   * @param {{ c?: number, gamma?: number, dt?: number, boundaryWidth?: number }} opts
+   */
+  constructor(width, height, opts = {}) {
+    this.width = width;
+    this.height = height;
+    this.c = opts.c ?? 0.45;
+    this.gamma = opts.gamma ?? 0.018;
+    this.dt = opts.dt ?? 0.55;
+    this.boundaryWidth = opts.boundaryWidth ?? 12;
+
+    const n = width * height;
+    this.u0 = new Float32Array(n);
+    this.u1 = new Float32Array(n);
+    this.u2 = new Float32Array(n);
+    /** @type {Uint8Array} 0 = water, 1 = rigid wall */
+    this.obstacles = new Uint8Array(n);
+
+    this._damp = new Float32Array(n);
+    this._buildBoundaryDamping();
+    this.time = 0;
+    this.impulses = [];
+    this.drivers = [];
+  }
+
+  idx(x, y) {
+    return y * this.width + x;
+  }
+
+  inBounds(x, y) {
+    return x >= 0 && x < this.width && y >= 0 && y < this.height;
+  }
+
+  _buildBoundaryDamping() {
+    const { width, height, boundaryWidth } = this;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const dist = Math.min(x, y, width - 1 - x, height - 1 - y);
+        let f = 1;
+        if (dist < boundaryWidth) {
+          const t = dist / boundaryWidth;
+          f = t * t * (3 - 2 * t);
+        }
+        this._damp[this.idx(x, y)] = f;
+      }
+    }
+  }
+
+  clearField() {
+    this.u0.fill(0);
+    this.u1.fill(0);
+    this.u2.fill(0);
+    this.impulses.length = 0;
+    this.time = 0;
+  }
+
+  clearObstacles() {
+    this.obstacles.fill(0);
+  }
+
+  setWall(x, y, value = 1) {
+    if (!this.inBounds(x, y)) return;
+    const i = this.idx(x, y);
+    this.obstacles[i] = value ? 1 : 0;
+    this.u0[i] = 0;
+    this.u1[i] = 0;
+    this.u2[i] = 0;
+  }
+
+  addImpulse(gx, gy, radius, strength) {
+    this.impulses.push({ gx, gy, radius, strength });
+  }
+
+  /**
+   * @param {{ x: number, y: number, freq: number, amp: number, phase?: number }} d
+   */
+  addDriver(d) {
+    this.drivers.push({
+      x: d.x,
+      y: d.y,
+      freq: d.freq,
+      amp: d.amp,
+      phase: d.phase ?? 0,
+      vx: d.vx ?? 0,
+      vy: d.vy ?? 0,
+    });
+  }
+
+  clearDrivers() {
+    this.drivers.length = 0;
+  }
+
+  setDriverVelocity(index, vx, vy) {
+    if (this.drivers[index]) {
+      this.drivers[index].vx = vx;
+      this.drivers[index].vy = vy;
+    }
+  }
+
+  step(steps = 1) {
+    for (let s = 0; s < steps; s++) {
+      this._integrate();
+      this.time += this.dt;
+    }
+  }
+
+  _integrate() {
+    const { width, height, c, gamma, dt } = this;
+    const c2dt2 = c * c * dt * dt;
+    const gdt = gamma * dt;
+    const u0 = this.u0;
+    const u1 = this.u1;
+    const u2 = this.u2;
+    const obs = this.obstacles;
+    const damp = this._damp;
+
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const i = y * width + x;
+        if (obs[i]) {
+          u2[i] = 0;
+          continue;
+        }
+        const lap =
+          u1[i - 1] +
+          u1[i + 1] +
+          u1[i - width] +
+          u1[i + width] -
+          4 * u1[i];
+        const vel = u1[i] - u0[i];
+        let v = 2 * u1[i] - u0[i] + c2dt2 * lap - gdt * vel;
+        v *= damp[i];
+        u2[i] = v;
+      }
+    }
+
+    for (const imp of this.impulses) {
+      this._applyImpulse(imp);
+    }
+    this.impulses.length = 0;
+
+    for (const d of this.drivers) {
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      const ix = Math.round(d.x);
+      const iy = Math.round(d.y);
+      const val = d.amp * Math.sin(d.freq * this.time + d.phase);
+      this._stampDisk(ix, iy, 2, val);
+    }
+
+    const tmp = this.u0;
+    this.u0 = this.u1;
+    this.u1 = this.u2;
+    this.u2 = tmp;
+  }
+
+  /** @param {{ gx: number, gy: number, radius: number, strength: number }} imp */
+  _applyImpulse(imp) {
+    const r = imp.radius;
+    const r2 = r * r;
+    const cx = imp.gx;
+    const cy = imp.gy;
+    const y0 = Math.max(1, Math.floor(cy - r));
+    const y1 = Math.min(this.height - 2, Math.ceil(cy + r));
+    const x0 = Math.max(1, Math.floor(cx - r));
+    const x1 = Math.min(this.width - 2, Math.ceil(cx + r));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const dy = y - cy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > r2) continue;
+        const i = this.idx(x, y);
+        if (this.obstacles[i]) continue;
+        const falloff = 1 - Math.sqrt(d2) / r;
+        this.u1[i] += imp.strength * falloff;
+      }
+    }
+  }
+
+  _stampDisk(cx, cy, r, val) {
+    const r2 = r * r;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r2) continue;
+        const x = cx + dx;
+        const y = cy + dy;
+        if (!this.inBounds(x, y)) continue;
+        const i = this.idx(x, y);
+        if (this.obstacles[i]) continue;
+        this.u1[i] += val;
+      }
+    }
+  }
+
+  /** Peak |u| for tests */
+  maxAmplitude() {
+    let m = 0;
+    for (let i = 0; i < this.u1.length; i++) {
+      const a = Math.abs(this.u1[i]);
+      if (a > m) m = a;
+    }
+    return m;
+  }
+
+  sampleBilinear(fx, fy) {
+    const x = Math.max(0, Math.min(this.width - 1.001, fx));
+    const y = Math.max(0, Math.min(this.height - 1.001, fy));
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const tx = x - x0;
+    const ty = y - y0;
+    const w = this.width;
+    const i00 = y0 * w + x0;
+    const i10 = i00 + 1;
+    const i01 = i00 + w;
+    const i11 = i01 + 1;
+    const u = this.u1;
+    return (
+      u[i00] * (1 - tx) * (1 - ty) +
+      u[i10] * tx * (1 - ty) +
+      u[i01] * (1 - tx) * ty +
+      u[i11] * tx * ty
+    );
+  }
+}
+
+/** ImageData Uint32 pixel shaders for WaveEngine.u1 */
+
+const SCHEME_DEEP = "deep";
+const SCHEME_PHASE = "phase";
+const SCHEME_NEON = "neon";
+
+function clamp01(x) {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+function pack(abgr) {
+  return (
+    ((abgr >>> 0) & 0xff) |
+    (((abgr >>> 8) & 0xff) << 8) |
+    (((abgr >>> 16) & 0xff) << 16) |
+    (255 << 24)
+  );
+}
+
+/**
+ * @param {WaveEngine} eng
+ * @param {Uint32Array} outPixels width*height
+ * @param {string} scheme
+ * @param {{ scale?: number }} opts
+ */
+function renderField(eng, outPixels, scheme, opts = {}) {
+  const scale = opts.scale ?? 2.8;
+  const { width, height } = eng;
+  const u = eng.u1;
+  const obs = eng.obstacles;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = row + x;
+      if (obs[i]) {
+        outPixels[i] = pack(0x0a0a0a);
+        continue;
+      }
+      const v = u[i];
+      if (scheme === SCHEME_DEEP) {
+        const h = clamp01(0.5 + v * scale * 0.5);
+        const xl = x > 0 ? u[i - 1] : v;
+        const xr = x < width - 1 ? u[i + 1] : v;
+        const yu = y > 0 ? u[i - width] : v;
+        const yd = y < height - 1 ? u[i + width] : v;
+        const nx = (xr - xl) * scale * 0.35;
+        const ny = (yd - yu) * scale * 0.35;
+        const spec = clamp01(0.35 + (nx * nx + ny * ny) * 2.2);
+        const r = (20 + h * 35 + spec * 90) | 0;
+        const g = (80 + h * 140 + spec * 70) | 0;
+        const b = (140 + h * 100 + spec * 40) | 0;
+        outPixels[i] = pack(b | (g << 8) | (r << 16));
+      } else if (scheme === SCHEME_PHASE) {
+        let t = v * scale * 0.85;
+        if (t > 0.02) {
+          const k = clamp01(t);
+          outPixels[i] = pack(0xff | ((40 * (1 - k)) << 8) | ((40 + 215 * k) << 16));
+        } else if (t < -0.02) {
+          const k = clamp01(-t);
+          outPixels[i] = pack((200 + 55 * k) | (50 << 8) | (20 << 16));
+        } else {
+          outPixels[i] = pack(0xff000000);
+        }
+      } else {
+        const e = clamp01(Math.abs(v) * scale);
+        const r = (e * 255) | 0;
+        const g = (e * e * 220) | 0;
+        const b = ((1 - e) * 200 + e * 80) | 0;
+        outPixels[i] = pack(b | (g << 8) | (r << 16));
+      }
+    }
+  }
+}
+
+/**
+ * Accumulate intensity along vertical column (for double-slit screen).
+ * @param {WaveEngine} eng
+ * @param {Float32Array} accum length = height
+ * @param {number} x grid column
+ * @param {number} weight
+ */
+function accumulateColumnIntensity(eng, accum, x, weight = 1) {
+  const { height, width } = eng;
+  const col = Math.max(1, Math.min(width - 2, x | 0));
+  const u = eng.u1;
+  for (let y = 0; y < height; y++) {
+    const v = u[y * width + col];
+    accum[y] += v * v * weight;
+  }
+}
+
+/**
+ * Draw intensity curve into strip pixels (width stripW x height).
+ * @param {Float32Array} accum
+ * @param {Uint32Array} stripPixels
+ * @param {number} stripW
+ * @param {number} height
+ */
+function drawIntensityStrip(accum, stripPixels, stripW, height) {
+  let max = 1e-6;
+  for (let y = 0; y < height; y++) if (accum[y] > max) max = accum[y];
+  for (let y = 0; y < height; y++) {
+    const norm = Math.sqrt(accum[y] / max);
+    const bar = (norm * (stripW - 6)) | 0;
+    for (let x = 0; x < stripW; x++) {
+      const i = y * stripW + x;
+      if (x >= stripW - bar) {
+        const t = (x - (stripW - bar)) / Math.max(1, bar);
+        const r = (180 + 75 * t) | 0;
+        const g = (220 - 80 * t) | 0;
+        const b = (255 * (1 - t * 0.7)) | 0;
+        stripPixels[i] = pack(b | (g << 8) | (r << 16));
+      } else {
+        stripPixels[i] = pack(0xff121820);
+      }
+    }
+  }
+}
+
+/** Build obstacle walls & drivers for classic demos */
+
+/**
+ * @param {WaveEngine} eng
+ * @param {number} slitGap cells between slits
+ * @param {number} slitWidth
+ */
+function setupDoubleSlit(eng, slitGap = 14, slitWidth = 3) {
+  eng.clearField();
+  eng.clearObstacles();
+  eng.clearDrivers();
+  const w = eng.width;
+  const h = eng.height;
+  const barX = Math.floor(w * 0.42);
+  const cy = (h / 2) | 0;
+  for (let y = 1; y < h - 1; y++) {
+    if (y < cy - slitGap - slitWidth || y > cy + slitGap + slitWidth) {
+      eng.setWall(barX, y, 1);
+    } else if (y >= cy - slitWidth && y <= cy + slitWidth) {
+      /* slit A */
+    } else if (y >= cy + slitGap - slitWidth && y <= cy + slitGap + slitWidth) {
+      /* slit B */
+    } else {
+      eng.setWall(barX, y, 1);
+    }
+  }
+  const planeX = 10;
+  const ampLine = 0.22;
+  for (let y = 8; y < h - 8; y += 4) {
+    eng.addDriver({ x: planeX, y, freq: 0.32, amp: ampLine, phase: 0 });
+  }
+}
+
+function setupTwoPointSources(eng) {
+  eng.clearField();
+  eng.clearObstacles();
+  eng.clearDrivers();
+  const cx = (eng.width / 2) | 0;
+  const cy = (eng.height / 2) | 0;
+  const sep = 22;
+  const f = 0.28;
+  eng.addDriver({ x: cx, y: cy - sep, freq: f, amp: 0.7, phase: 0 });
+  eng.addDriver({ x: cx, y: cy + sep, freq: f, amp: 0.7, phase: 0 }); // 2nd source gets UI phase offset
+}
+
+/**
+ * @param {WaveEngine} eng
+ * @param {number} slitWidth
+ */
+function setupSingleSlit(eng, slitWidth = 6) {
+  eng.clearField();
+  eng.clearObstacles();
+  eng.clearDrivers();
+  const w = eng.width;
+  const h = eng.height;
+  const barX = Math.floor(w * 0.38);
+  const cy = (h / 2) | 0;
+  for (let y = 1; y < h - 1; y++) {
+    if (y < cy - slitWidth || y > cy + slitWidth) eng.setWall(barX, y, 1);
+  }
+  eng.addDriver({ x: 12, y: cy, freq: 0.26, amp: 0.85, phase: 0 });
+}
+
+function setupDoppler(eng) {
+  eng.clearField();
+  eng.clearObstacles();
+  eng.clearDrivers();
+  eng.addDriver({
+    x: eng.width * 0.25,
+    y: eng.height * 0.5,
+    freq: 0.35,
+    amp: 0.75,
+    phase: 0,
+    vx: 0.35,
+    vy: 0,
+  });
+}
+
+function setupEllipseFocus(eng) {
+  eng.clearField();
+  eng.clearObstacles();
+  eng.clearDrivers();
+  const w = eng.width;
+  const h = eng.height;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const a = w * 0.38;
+  const b = h * 0.34;
+  const thick = 2.2;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const nx = (x - cx) / a;
+      const ny = (y - cy) / b;
+      const r = Math.sqrt(nx * nx + ny * ny);
+      if (Math.abs(r - 1) * Math.min(a, b) < thick) eng.setWall(x, y, 1);
+    }
+  }
+  const c = Math.sqrt(Math.max(1, a * a - b * b));
+  eng.addDriver({ x: cx - c, y: cy, freq: 0.3, amp: 0.65, phase: 0 });
+}
+
+
+
+
+
+const GW = 240;
+const GH = 180;
+const STRIP_W = 56;
+
+function createWaveTankApp(root) {
+  const engine = new WaveEngine(GW, GH, { c: 0.42, gamma: 0.016 });
+  const state = {
+    paused: false,
+    singleStep: false,
+    tool: "poke",
+    scheme: SCHEME_DEEP,
+    preset: "double-slit",
+    showStrip: true,
+    draggingSource: -1,
+    lastGx: -1,
+    lastGy: -1,
+    slitWidth: 6,
+    sourceFreq: 0.3,
+    sourceAmp: 0.7,
+    sourcePhase: 0,
+    dopplerSpeed: 0.35,
+  };
+
+  root.innerHTML = `
+<style>
+  :root { --bg:#0b1220; --panel:#141e33; --accent:#3eb8ff; --text:#e8f1ff; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; min-height:100%; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  #app { min-height:100vh; }
+  .wrap { display:flex; flex-direction:column; min-height:100vh; }
+  header { padding:10px 16px; background:linear-gradient(90deg,#0f1a2e,#132844); border-bottom:1px solid #243552; }
+  h1 { margin:0; font-size:1.15rem; font-weight:600; letter-spacing:.02em; }
+  .sub { font-size:.78rem; opacity:.75; margin-top:4px; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid #243552; }
+  .bar label { font-size:.75rem; display:flex; align-items:center; gap:6px; }
+  .bar input[type=range] { width:90px; }
+  button, select { background:#1c2d4a; color:var(--text); border:1px solid #345; border-radius:6px; padding:6px 10px; cursor:pointer; font-size:.78rem; }
+  button.active, button:hover { border-color:var(--accent); color:#fff; }
+  main { flex:1; display:flex; justify-content:center; align-items:center; padding:12px; }
+  canvas { image-rendering:pixelated; border-radius:8px; box-shadow:0 8px 32px #0008; max-width:100%; background:#000; }
+</style>
+<div class="wrap">
+  <header>
+    <h1>WaveTank Lab · 水波干涉 / 双缝衍射 / 多普勒</h1>
+    <div class="sub">二维波动方程有限差分 · 纯 Canvas 实时渲染</div>
+  </header>
+  <div class="bar presets">
+    <span style="font-size:.75rem;opacity:.8">实验预设</span>
+    <button data-preset="double-slit" class="active">双缝干涉+探测屏</button>
+    <button data-preset="two-point">双点相干</button>
+    <button data-preset="single-slit">单缝衍射</button>
+    <button data-preset="doppler">多普勒 / 马赫锥</button>
+    <button data-preset="ellipse">椭圆聚焦</button>
+  </div>
+  <div class="bar controls">
+    <button id="btn-pause">暂停</button>
+    <button id="btn-step">单步</button>
+    <button id="btn-clear">清空水面</button>
+    <label>阻尼 γ <input id="rng-gamma" type="range" min="0" max="0.08" step="0.002" value="0.016"></label>
+    <label>波速 c <input id="rng-c" type="range" min="0.15" max="0.85" step="0.01" value="0.42"></label>
+    <label>频率 <input id="rng-freq" type="range" min="0.08" max="0.65" step="0.01" value="0.3"></label>
+    <label>相位差 <input id="rng-phase" type="range" min="0" max="6.28" step="0.1" value="0"></label>
+    <label>振幅 <input id="rng-amp" type="range" min="0.2" max="1.2" step="0.05" value="0.7"></label>
+    <label>缝宽 <input id="rng-slit" type="range" min="2" max="16" step="1" value="6"></label>
+    <label>多普勒 vx <input id="rng-doppler" type="range" min="-1.2" max="1.2" step="0.05" value="0.35"></label>
+    <select id="sel-scheme">
+      <option value="deep">深海碧蓝</option>
+      <option value="phase">红蓝相位</option>
+      <option value="neon">霓虹热力</option>
+    </select>
+    <button data-tool="poke" class="active">拨水</button>
+    <button data-tool="source">放波源</button>
+    <button data-tool="wall">画墙</button>
+    <button data-tool="eraser">橡皮</button>
+  </div>
+  <main><canvas id="cv"></canvas></main>
+</div>`;
+
+  const canvas = root.querySelector("#cv");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const pixelScale = 3;
+  const stripScale = 3;
+  canvas.width = GW * pixelScale + (state.showStrip ? STRIP_W * stripScale : 0);
+  canvas.height = GH * pixelScale;
+
+  const fieldImg = ctx.createImageData(GW, GH);
+  const fieldPx = new Uint32Array(fieldImg.data.buffer);
+  const stripImg = ctx.createImageData(STRIP_W, GH);
+  const stripPx = new Uint32Array(stripImg.data.buffer);
+  const intensity = new Float32Array(GH);
+  const screenCol = GW - 8;
+
+  function applyPreset(name) {
+    state.preset = name;
+    state.showStrip = name === "double-slit";
+    canvas.width = GW * pixelScale + (state.showStrip ? STRIP_W * stripScale : 0);
+    root.querySelectorAll("[data-preset]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.preset === name);
+    });
+    if (name === "double-slit") setupDoubleSlit(engine, 14, 3);
+    else if (name === "two-point") setupTwoPointSources(engine);
+    else if (name === "single-slit") setupSingleSlit(engine, state.slitWidth);
+    else if (name === "doppler") {
+      setupDoppler(engine);
+      engine.setDriverVelocity(0, state.dopplerSpeed, 0);
+    } else if (name === "ellipse") setupEllipseFocus(engine);
+    intensity.fill(0);
+  }
+
+  applyPreset("double-slit");
+
+  function clientToGrid(ex, ey) {
+    const rect = canvas.getBoundingClientRect();
+    const sx = canvas.width / rect.width;
+    const sy = canvas.height / rect.height;
+    const px = (ex - rect.left) * sx;
+    const py = (ey - rect.top) * sy;
+    const gx = Math.floor(px / pixelScale);
+    const gy = Math.floor(py / pixelScale);
+    if (gx < 0 || gy < 0 || gx >= GW || gy >= GH) return null;
+    return { gx, gy, px, py };
+  }
+
+  function paintCell(gx, gy) {
+    if (state.tool === "wall") {
+      engine.setWall(gx, gy, 1);
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) engine.setWall(gx + dx, gy + dy, 1);
+    } else if (state.tool === "eraser") {
+      for (let dy = -2; dy <= 2; dy++)
+        for (let dx = -2; dx <= 2; dx++) engine.setWall(gx + dx, gy + dy, 0);
+    } else if (state.tool === "source") {
+      engine.addDriver({
+        x: gx,
+        y: gy,
+        freq: state.sourceFreq,
+        amp: state.sourceAmp,
+        phase: state.sourcePhase,
+      });
+    } else if (state.tool === "poke") {
+      engine.addImpulse(gx, gy, 5, 1.4);
+    }
+  }
+
+  let painting = false;
+  canvas.addEventListener("pointerdown", (e) => {
+    painting = true;
+    canvas.setPointerCapture(e.pointerId);
+    const g = clientToGrid(e.clientX, e.clientY);
+    if (!g) return;
+    if (state.preset === "doppler" && state.tool === "poke") {
+      state.draggingSource = 0;
+      engine.drivers[0].x = g.gx;
+      engine.drivers[0].y = g.gy;
+    }
+    paintCell(g.gx, g.gy);
+    state.lastGx = g.gx;
+    state.lastGy = g.gy;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!painting) return;
+    const g = clientToGrid(e.clientX, e.clientY);
+    if (!g) return;
+    if (state.draggingSource >= 0 && engine.drivers[state.draggingSource]) {
+      engine.drivers[state.draggingSource].x = g.gx;
+      engine.drivers[state.draggingSource].y = g.gy;
+    }
+    if (state.tool === "poke" && state.lastGx >= 0) {
+      const dx = g.gx - state.lastGx;
+      const dy = g.gy - state.lastGy;
+      if (dx * dx + dy * dy >= 1) {
+        engine.addImpulse(g.gx, g.gy, 4, 0.9);
+        state.lastGx = g.gx;
+        state.lastGy = g.gy;
+      }
+    } else paintCell(g.gx, g.gy);
+  });
+  canvas.addEventListener("pointerup", () => {
+    painting = false;
+    state.draggingSource = -1;
+    state.lastGx = -1;
+  });
+
+  root.querySelector("#btn-pause").onclick = () => {
+    state.paused = !state.paused;
+    root.querySelector("#btn-pause").textContent = state.paused ? "继续" : "暂停";
+  };
+  root.querySelector("#btn-step").onclick = () => {
+    state.singleStep = true;
+  };
+  root.querySelector("#btn-clear").onclick = () => {
+    engine.clearField();
+    intensity.fill(0);
+  };
+
+  root.querySelector("#rng-gamma").oninput = (e) => {
+    engine.gamma = +e.target.value;
+  };
+  root.querySelector("#rng-c").oninput = (e) => {
+    engine.c = +e.target.value;
+  };
+  root.querySelector("#rng-freq").oninput = (e) => {
+    state.sourceFreq = +e.target.value;
+    for (const d of engine.drivers) d.freq = state.sourceFreq;
+  };
+  root.querySelector("#rng-phase").oninput = (e) => {
+    state.sourcePhase = +e.target.value;
+    engine.drivers.forEach((d, i) => {
+      d.phase = i === 1 ? state.sourcePhase : 0;
+    });
+  };
+  root.querySelector("#rng-amp").oninput = (e) => {
+    state.sourceAmp = +e.target.value;
+    for (const d of engine.drivers) d.amp = state.sourceAmp;
+  };
+  root.querySelector("#rng-slit").oninput = (e) => {
+    state.slitWidth = +e.target.value;
+    if (state.preset === "single-slit") setupSingleSlit(engine, state.slitWidth);
+  };
+  root.querySelector("#rng-doppler").oninput = (e) => {
+    state.dopplerSpeed = +e.target.value;
+    if (state.preset === "doppler" && engine.drivers[0]) {
+      engine.setDriverVelocity(0, state.dopplerSpeed, 0);
+    }
+  };
+  root.querySelector("#sel-scheme").onchange = (e) => {
+    state.scheme = e.target.value;
+  };
+
+  root.querySelectorAll("[data-tool]").forEach((btn) => {
+    btn.onclick = () => {
+      state.tool = btn.dataset.tool;
+      root.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("active", b === btn));
+    };
+  });
+  root.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.onclick = () => applyPreset(btn.dataset.preset);
+  });
+
+  let last = performance.now();
+  let frames = 0;
+  let fps = 60;
+
+  function tick(now) {
+    if (!state.paused || state.singleStep) {
+      engine.step(1);
+      state.singleStep = false;
+      if (state.showStrip) {
+        accumulateColumnIntensity(engine, intensity, screenCol, 0.08);
+      }
+    }
+    renderField(engine, fieldPx, state.scheme);
+    ctx.imageSmoothingEnabled = false;
+    ctx.putImageData(fieldImg, 0, 0, 0, 0, GW, GH, 0, 0, GW * pixelScale, GH * pixelScale);
+    if (state.showStrip) {
+      drawIntensityStrip(intensity, stripPx, STRIP_W, GH);
+      ctx.putImageData(
+        stripImg,
+        0,
+        0,
+        0,
+        0,
+        STRIP_W,
+        GH,
+        GW * pixelScale,
+        0,
+        STRIP_W * stripScale,
+        GH * pixelScale
+      );
+    }
+    frames++;
+    if (now - last > 500) {
+      fps = (frames * 1000) / (now - last);
+      frames = 0;
+      last = now;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  return { engine, state, getFps: () => fps };
+}
+
+if (typeof window !== "undefined") {
+  window.__WaveTankTest__ = { WaveEngine, createWaveTankApp };
+}
+document.addEventListener("DOMContentLoaded", () => {
+  const mount = document.getElementById("app");
+  createWaveTankApp(mount);
+});
+
+</script>
+</body>
+</html>

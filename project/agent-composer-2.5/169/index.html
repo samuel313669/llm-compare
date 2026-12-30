@@ -1,0 +1,1533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>K8sChaos Sim · 集群调度与混沌工程自愈沙盒</title>
+<style>
+:root {
+  --bg: #0b1220;
+  --panel: #111b2e;
+  --line: rgba(72, 110, 150, 0.45);
+  --dash: rgba(45, 212, 191, 0.55);
+  --text: #e8f0fa;
+  --muted: #8aa3bc;
+  --teal: #2dd4bf;
+  --cyan: #45d0ff;
+  --green: #3ee08f;
+  --amber: #ffc857;
+  --red: #ff5573;
+  --mono: Consolas, "Cascadia Mono", monospace;
+  --sans: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --radius: 12px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  background: radial-gradient(900px 400px at 50% -10%, #1a3050 0%, transparent 60%), var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.app { max-width: 1520px; margin: 0 auto; padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.panel {
+  background: linear-gradient(160deg, rgba(22, 35, 55, 0.95), rgba(12, 20, 36, 0.98));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+.topbar { display: flex; align-items: center; gap: 20px; padding: 12px 16px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand-icon { width: 42px; height: 42px; }
+.brand-title { font-size: 18px; font-weight: 700; letter-spacing: 0.02em; }
+.brand-title span { color: var(--teal); }
+.brand-sub { color: var(--muted); font-size: 11px; }
+.tele-row { display: flex; gap: 14px; flex: 1; flex-wrap: wrap; }
+.tele { display: flex; flex-direction: column; gap: 2px; min-width: 72px; }
+.tele .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+.tele .val { font-size: 15px; }
+.tele .ok { color: var(--green); }
+.tele .warn { color: var(--amber); }
+.clock { font-size: 14px; color: var(--cyan); }
+
+.cp-row { display: flex; gap: 16px; padding: 10px 16px; flex-wrap: wrap; }
+.cp-item { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.cp-item .hb {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--green);
+  box-shadow: 0 0 10px var(--green);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse { 50% { opacity: 0.45; transform: scale(0.85); } }
+
+.main-grid { display: grid; grid-template-columns: 1fr 340px; gap: 10px; }
+@media (max-width: 1100px) { .main-grid { grid-template-columns: 1fr; } }
+
+.canvas { padding: 12px; min-height: 420px; display: flex; flex-direction: column; gap: 10px; }
+.ingress-bar {
+  border: 1px dashed var(--dash);
+  border-radius: 10px;
+  padding: 8px 10px 4px;
+  background: rgba(45, 212, 191, 0.04);
+}
+.ingress-label { font-size: 11px; color: var(--teal); margin-bottom: 4px; }
+.ingress-svg { width: 100%; height: 40px; display: block; }
+
+.nodes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  flex: 1;
+}
+.node-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  background: rgba(8, 14, 26, 0.6);
+  outline: 1px dashed transparent;
+  transition: outline-color 0.2s;
+}
+.node-card.not-ready { outline-color: var(--red); border-color: rgba(255, 85, 115, 0.5); }
+.node-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.node-name { font-weight: 600; }
+.node-status { font-size: 11px; }
+.node-status.ready { color: var(--green); }
+.node-status.bad { color: var(--red); }
+.bar-row { margin: 4px 0; }
+.bar-label { font-size: 10px; color: var(--muted); display: flex; justify-content: space-between; }
+.bar-track { height: 6px; background: rgba(255,255,255,0.06); border-radius: 3px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--cyan), var(--teal)); }
+.bar-fill.mem { background: linear-gradient(90deg, #6b8cff, var(--cyan)); }
+.pods-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; min-height: 48px; }
+.pod-card {
+  flex: 1 1 120px;
+  max-width: 100%;
+  border: 1px solid rgba(90, 130, 170, 0.45);
+  border-radius: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+  background: rgba(15, 25, 42, 0.85);
+}
+.pod-card.selected { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.pod-card.phase-Pending { border-style: dashed; opacity: 0.75; }
+.pod-card.phase-OOMKilled, .pod-card.phase-CrashLoopBackOff { border-color: var(--red); }
+.pod-title { font-size: 11px; font-weight: 600; }
+.pod-meta { font-size: 10px; color: var(--muted); }
+.pod-phase { font-size: 10px; margin-top: 2px; }
+.pod-phase.run { color: var(--green); }
+.pod-phase.warn { color: var(--amber); }
+.pod-phase.err { color: var(--red); }
+
+.pending-box { border-top: 1px solid var(--line); padding-top: 8px; }
+.pending-title { font-size: 11px; color: var(--amber); margin-bottom: 4px; }
+.pending-list { margin: 0; padding-left: 18px; font-size: 11px; color: var(--muted); max-height: 72px; overflow: auto; }
+
+.side { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.tab {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 11px;
+}
+.tab.is-active { color: var(--teal); border-color: var(--teal); }
+.tab-panel { display: none; }
+.tab-panel.is-active { display: block; }
+.stack-form label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+.stack-form input, .stack-form select {
+  background: #0a1220;
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.btn {
+  border: 1px solid var(--line);
+  background: rgba(69, 208, 255, 0.08);
+  color: var(--cyan);
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  width: 100%;
+}
+.btn.primary { background: rgba(45, 212, 191, 0.15); color: var(--teal); border-color: var(--teal); }
+.btn.ok { color: var(--green); }
+.btn.danger { color: var(--red); border-color: rgba(255,85,115,0.5); }
+.btn.sm { width: auto; padding: 4px 10px; font-size: 11px; }
+.preset-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip {
+  font-size: 10px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.sep { border: none; border-top: 1px solid var(--line); margin: 10px 0; }
+.subhead { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.canary-btns, .canary-actions { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+.canary-stat { color: var(--amber); font-size: 11px; }
+.chaos-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.chaos-btn {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255,255,255,0.03);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11px;
+}
+.chaos-btn.danger { border-color: var(--red); color: var(--red); }
+.chaos-btn.warn { border-color: var(--amber); color: var(--amber); }
+.chaos-btn.spike { grid-column: span 2; border-color: var(--cyan); color: var(--cyan); }
+.hint { font-size: 10px; color: var(--muted); margin: 6px 0 0; }
+.charts { margin-top: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+#chartCanvas { width: 100%; height: 140px; display: block; }
+
+.events { padding: 8px 12px; }
+.evt-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.evt-title { font-weight: 600; margin-right: 8px; }
+.chip-filter {
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.chip-filter.is-active { color: var(--cyan); border-color: var(--cyan); }
+.evt-cmd { flex: 1; min-width: 140px; max-width: 280px; padding: 4px 8px; background: #0a1220; border: 1px solid var(--line); color: var(--text); border-radius: 6px; }
+.evt-log {
+  height: 120px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.45;
+  background: #060a12;
+  border-radius: 8px;
+  padding: 8px;
+  border: 1px solid rgba(255,255,255,0.06);
+}
+.evt-line { margin-bottom: 2px; }
+.evt-line.warn { color: var(--amber); }
+.evt-line.err { color: var(--red); }
+.evt-line.norm { color: #b8c9dc; }
+
+.drawer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+}
+.drawer.is-open { pointer-events: auto; }
+.drawer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.45);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.drawer.is-open::before { opacity: 1; }
+.drawer-inner {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: min(380px, 92vw);
+  padding: 16px;
+  transform: translateX(100%);
+  transition: transform 0.25s ease;
+  overflow: auto;
+}
+.drawer.is-open .drawer-inner { transform: translateX(0); }
+.drawer-close {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  cursor: pointer;
+}
+.drawer-title { margin: 0 0 12px; font-size: 14px; }
+.drawer-kv { font-size: 11px; margin-bottom: 8px; color: var(--muted); }
+.drawer-kv b { color: var(--text); display: inline-block; min-width: 88px; }
+
+.pkt { fill: var(--cyan); filter: drop-shadow(0 0 4px var(--cyan)); opacity: 0.9; }
+.pkt.err { fill: var(--red); filter: drop-shadow(0 0 4px var(--red)); }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar panel">
+    <div class="brand">
+      <svg class="brand-icon" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 4 42 14v20L24 44 6 34V14L24 4Z" fill="none" stroke="#2dd4bf" stroke-width="1.6"/>
+        <circle cx="24" cy="24" r="6" fill="#2dd4bf" opacity=".25"/>
+        <path d="M24 12v6M24 30v6M12 24h6M30 24h6" stroke="#45d0ff" stroke-width="1.2"/>
+      </svg>
+      <div>
+        <div class="brand-title">K8sChaos <span>Sim</span></div>
+        <div class="brand-sub">Kubernetes 集群调度 · 混沌工程 · 自愈沙盒</div>
+      </div>
+    </div>
+    <div class="tele-row">
+      <div class="tele"><span class="lbl">RPS</span><span class="val mono" id="hdrRps">—</span></div>
+      <div class="tele"><span class="lbl">副本健康率</span><span class="val mono ok" id="hdrHealthy">—</span></div>
+      <div class="tele"><span class="lbl">成功率</span><span class="val mono" id="hdrSuccess">—</span></div>
+      <div class="tele"><span class="lbl">Pending</span><span class="val mono warn" id="hdrPending">0</span></div>
+    </div>
+    <div class="clock mono" id="simClock">T+00:00</div>
+  </header>
+
+  <section class="cp-row panel" id="controlPlane" aria-label="控制平面">
+    <div class="cp-item" data-cp="api"><span class="hb"></span><span>API Server</span></div>
+    <div class="cp-item" data-cp="sched"><span class="hb"></span><span>Scheduler</span></div>
+    <div class="cp-item" data-cp="ctrl"><span class="hb"></span><span>Controller</span></div>
+    <div class="cp-item" data-cp="etcd"><span class="hb"></span><span>etcd</span></div>
+  </section>
+
+  <div class="main-grid">
+    <section class="canvas panel" id="clusterCanvas">
+      <div class="ingress-bar" id="ingressBar">
+        <div class="ingress-label">Ingress / Service Proxy</div>
+        <svg class="ingress-svg" id="ingressSvg" viewBox="0 0 800 48" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="nodes-grid" id="nodesGrid"></div>
+      <div class="pending-box" id="pendingBox">
+        <div class="pending-title">待调度队列 Pending</div>
+        <ul class="pending-list" id="pendingList"></ul>
+      </div>
+    </section>
+
+    <aside class="side panel">
+      <div class="tabs">
+        <button type="button" class="tab is-active" data-tab="workload">工作负载</button>
+        <button type="button" class="tab" data-tab="hpa">HPA</button>
+        <button type="button" class="tab" data-tab="release">发布</button>
+        <button type="button" class="tab" data-tab="chaos">混沌</button>
+      </div>
+      <div class="tab-panel is-active" id="tab-workload">
+        <form id="wlForm" class="stack-form">
+          <label>名称<input name="name" required placeholder="my-svc"></label>
+          <label>副本<input name="replicas" type="number" min="0" max="40" value="2"></label>
+          <label>版本<select name="version"><option>v1</option><option>v2</option></select></label>
+          <div class="pair"><label>CPU 请求<input name="cpuReq" type="number" step="0.05" value="0.15"></label>
+          <label>CPU 上限<input name="cpuLim" type="number" step="0.05" value="0.4"></label></div>
+          <div class="pair"><label>内存请求 Mi<input name="memReq" type="number" value="128"></label>
+          <label>内存上限 Mi<input name="memLim" type="number" value="256"></label></div>
+          <button class="btn primary" type="submit">应用部署 / 伸缩</button>
+        </form>
+        <div class="preset-chips" id="presetChips"></div>
+      </div>
+      <div class="tab-panel" id="tab-hpa">
+        <form id="hpaForm" class="stack-form">
+          <label>工作负载<select name="wl" id="hpaWl"></select></label>
+          <label class="check"><input type="checkbox" name="enabled"> 启用 HPA</label>
+          <div class="pair"><label>最小副本<input name="min" type="number" value="1"></label>
+          <label>最大副本<input name="max" type="number" value="12"></label></div>
+          <label>目标 CPU 利用率<input name="target" type="range" min="0.3" max="0.95" step="0.05" value="0.65"><span class="mono" id="hpaTargetLbl">65%</span></label>
+          <label>冷却秒<input name="cooldown" type="number" value="8"></label>
+          <button class="btn" type="submit">保存 HPA</button>
+        </form>
+      </div>
+      <div class="tab-panel" id="tab-release">
+        <form id="rollForm" class="stack-form">
+          <label>工作负载<select name="wl" id="rollWl"></select></label>
+          <label>新版本<select name="ver"><option>v2</option><option>v3</option></select></label>
+          <div class="pair"><label>maxSurge<input name="surge" type="number" value="1"></label>
+          <label>maxUnavailable<input name="unavail" type="number" value="0"></label></div>
+          <button class="btn primary" type="button" id="btnRoll">滚动更新</button>
+        </form>
+        <hr class="sep">
+        <div class="canary-block">
+          <div class="subhead">金丝雀发布</div>
+          <label>工作负载<select id="canaryWl"></select></label>
+          <div class="canary-btns">
+            <button type="button" class="btn sm" data-w="10">10%</button>
+            <button type="button" class="btn sm" data-w="50">50%</button>
+            <button type="button" class="btn sm" data-w="100">100%</button>
+          </div>
+          <div class="canary-actions">
+            <button type="button" class="btn ok" id="btnPromote">全量晋级</button>
+            <button type="button" class="btn danger" id="btnRollback">秒级回滚</button>
+          </div>
+          <div class="mono canary-stat" id="canaryStat">权重 0%</div>
+        </div>
+      </div>
+      <div class="tab-panel" id="tab-chaos">
+        <div class="chaos-grid">
+          <button type="button" class="chaos-btn danger" id="btnKillNode2">Kill Node #2</button>
+          <button type="button" class="chaos-btn" id="btnRecoverNode2">恢复 Node #2</button>
+          <button type="button" class="chaos-btn warn" id="btnOOM">OOM 选中副本</button>
+          <button type="button" class="chaos-btn" id="btnClearOOM">清理 OOM</button>
+          <button type="button" class="chaos-btn spike" id="btnSpike">5× 流量洪峰</button>
+        </div>
+        <p class="hint">先点击节点内副本卡片以选中，再注入 OOM。</p>
+      </div>
+      <div class="charts" id="chartsPanel">
+        <canvas id="chartCanvas" width="320" height="160" aria-label="集群指标"></canvas>
+      </div>
+    </aside>
+  </div>
+
+  <section class="events panel">
+    <div class="evt-toolbar">
+      <span class="evt-title">kubectl events</span>
+      <button type="button" class="chip-filter is-active" data-filter="all">全部</button>
+      <button type="button" class="chip-filter" data-filter="node">节点</button>
+      <button type="button" class="chip-filter" data-filter="pod">副本</button>
+      <button type="button" class="chip-filter" data-filter="event">事件</button>
+      <input type="text" id="evtCmd" class="evt-cmd mono" placeholder=":describe / :get nodes / :get pods">
+    </div>
+    <div class="evt-log mono" id="evtLog"></div>
+  </section>
+</div>
+
+<div class="drawer" id="podDrawer" aria-hidden="true">
+  <div class="drawer-inner panel">
+    <button type="button" class="drawer-close" id="drawerClose">×</button>
+    <h2 class="drawer-title mono" id="drawerTitle">Pod</h2>
+    <div id="drawerBody"></div>
+  </div>
+</div>
+
+<script>
+/* ===== K8S_ENGINE_START ===== */
+(function () {
+  'use strict';
+
+  const K8S_CONST = Object.freeze({
+    NODE_IDS: ['node-1', 'node-2', 'node-3', 'node-4'],
+    MAX_EVENTS: 1200,
+    MAX_METRIC_POINTS: 240,
+    BASE_RPS: 48,
+    IMAGE_PULL_SEC: 0.45,
+    PROBE_INTERVAL: 0.35,
+    NODE_NOT_READY_GRACE: 2.2,
+    BACKOFF_BASE: 2.0,
+    BACKOFF_MAX: 60,
+    PRESETS: [
+      { name: 'gateway', replicas: 2, version: 'v1', cpuReq: 0.15, cpuLim: 0.4, memReq: 128, memLim: 256 },
+      { name: 'order', replicas: 3, version: 'v1', cpuReq: 0.2, cpuLim: 0.5, memReq: 192, memLim: 384 },
+      { name: 'payment', replicas: 2, version: 'v1', cpuReq: 0.18, cpuLim: 0.45, memReq: 160, memLim: 320 },
+      { name: 'cache', replicas: 2, version: 'v1', cpuReq: 0.12, cpuLim: 0.35, memReq: 256, memLim: 512 }
+    ]
+  });
+
+  function k8sClamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function k8sRng(seed) {
+    let a = (seed >>> 0) || 0x6c078965;
+    return function () {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function k8sUid(prefix) {
+    return prefix + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
+  const POD_PHASE = Object.freeze({
+    Pending: 'Pending',
+    ContainerCreating: 'ContainerCreating',
+    Running: 'Running',
+    Terminating: 'Terminating',
+    Evicted: 'Evicted',
+    OOMKilled: 'OOMKilled',
+    CrashLoopBackOff: 'CrashLoopBackOff'
+  });
+
+  class K8sSimulator {
+    constructor(options) {
+      options = options || {};
+      this.onEvent = typeof options.onEvent === 'function' ? options.onEvent : null;
+      this.seed = (options.seed !== undefined ? Number(options.seed) : Date.now()) >>> 0;
+      this.rng = k8sRng(this.seed);
+      this.simTime = 0;
+      this.nextPodSeq = 1;
+      this.nextEvtId = 1;
+      this.events = [];
+      this.packets = [];
+      this.pending = [];
+      this.pods = new Map();
+      this.workloads = new Map();
+      this.rollouts = new Map();
+      this.canary = { active: false, workload: null, stable: 'v1', canary: 'v2', weight: 0 };
+      this.traffic = { multiplier: 1, spikeUntil: 0 };
+      this.metrics = { rps: [], cpu: [], mem: [], healthy: [], success: [], t: [] };
+      this._metricAccum = 0;
+      this._chaos = { oomPod: null, node2Kill: false, node2RecoverAt: 0 };
+      this._initCluster();
+      if (options.bootstrap !== false) this._bootstrapPresets();
+    }
+
+    _initCluster() {
+      const specs = [
+        { id: 'node-1', cpu: 4, mem: 8192 },
+        { id: 'node-2', cpu: 4, mem: 8192 },
+        { id: 'node-3', cpu: 2, mem: 4096 },
+        { id: 'node-4', cpu: 2, mem: 4096 }
+      ];
+      this.controlPlane = {
+        apiServer: true,
+        scheduler: true,
+        controller: true,
+        etcd: true,
+        heartbeatPhase: 0
+      };
+      this.nodes = {};
+      specs.forEach((s) => {
+        this.nodes[s.id] = {
+          id: s.id,
+          cpuCap: s.cpu,
+          memCap: s.mem,
+          cpuAlloc: 0,
+          memAlloc: 0,
+          ready: true,
+          cordoned: false,
+          unreachableSince: null,
+          pods: []
+        };
+      });
+      this._emit('Normal', 'cluster', 'Cluster', 'K8sChaos Sim 控制平面就绪，四节点生产集群上线', {});
+    }
+
+    _bootstrapPresets() {
+      K8S_CONST.PRESETS.forEach((p) => this.applyWorkloadSpec(p.name, p));
+      this._reconcileAll();
+    }
+
+    _emit(type, involvedKind, involvedName, message, extra) {
+      const e = {
+        id: this.nextEvtId++,
+        time: this.simTime,
+        type,
+        involvedKind,
+        involvedName,
+        message,
+        extra: extra || {}
+      };
+      this.events.push(e);
+      if (this.events.length > K8S_CONST.MAX_EVENTS) this.events.shift();
+      if (this.onEvent) this.onEvent(e);
+      return e;
+    }
+
+    applyWorkloadSpec(name, spec) {
+      const w = {
+        name,
+        replicas: spec.replicas | 0,
+        version: spec.version || 'v1',
+        cpuReq: Number(spec.cpuReq),
+        cpuLim: Number(spec.cpuLim),
+        memReq: Number(spec.memReq),
+        memLim: Number(spec.memLim),
+        hpa: spec.hpa
+          ? Object.assign(
+              { enabled: false, min: 1, max: 10, targetCpu: 0.65, cooldown: 8, lastScaleAt: -1e9 },
+              spec.hpa
+            )
+          : { enabled: false, min: 1, max: 10, targetCpu: 0.65, cooldown: 8, lastScaleAt: -1e9 },
+        desiredReplicas: spec.replicas | 0
+      };
+      this.workloads.set(name, w);
+      this._syncReplicaSet(name);
+      return w;
+    }
+
+    scaleWorkload(name, replicas) {
+      const w = this.workloads.get(name);
+      if (!w) return false;
+      w.desiredReplicas = Math.max(0, replicas | 0);
+      w.replicas = w.desiredReplicas;
+      this._syncReplicaSet(name);
+      this._emit('Normal', 'deployment', name, `伸缩期望副本数 → ${w.desiredReplicas}`, {});
+      return true;
+    }
+
+    setWorkloadResources(name, cpuReq, cpuLim, memReq, memLim) {
+      const w = this.workloads.get(name);
+      if (!w) return false;
+      w.cpuReq = cpuReq;
+      w.cpuLim = cpuLim;
+      w.memReq = memReq;
+      w.memLim = memLim;
+      this.pods.forEach((p) => {
+        if (p.workload === name && p.phase !== POD_PHASE.Terminating) {
+          p.cpuReq = cpuReq;
+          p.cpuLim = cpuLim;
+          p.memReq = memReq;
+          p.memLim = memLim;
+        }
+      });
+      return true;
+    }
+
+    configureHPA(name, cfg) {
+      const w = this.workloads.get(name);
+      if (!w) return false;
+      Object.assign(w.hpa, cfg);
+      w.hpa.enabled = !!cfg.enabled;
+      return true;
+    }
+
+    _syncReplicaSet(name) {
+      const w = this.workloads.get(name);
+      if (!w) return;
+      const live = [];
+      this.pods.forEach((p) => {
+        if (p.workload === name && p.phase !== POD_PHASE.Terminating && p.phase !== POD_PHASE.Evicted) live.push(p);
+      });
+      const need = w.desiredReplicas - live.length;
+      if (need > 0) {
+        for (let i = 0; i < need; i++) this._createPod(name, w.version);
+      } else if (need < 0) {
+        const victims = live.filter((p) => p.phase === POD_PHASE.Running || p.phase === POD_PHASE.Pending).slice(0, -need);
+        victims.forEach((p) => this._terminatePod(p, 'scale down'));
+      }
+    }
+
+    _createPod(workload, version, opts) {
+      opts = opts || {};
+      const w = this.workloads.get(workload);
+      const id = `${workload}-${this.nextPodSeq++}`;
+      const pod = {
+        id,
+        workload,
+        version: version || w.version,
+        node: null,
+        phase: POD_PHASE.Pending,
+        reason: '',
+        cpuReq: w.cpuReq,
+        cpuLim: w.cpuLim,
+        memReq: w.memReq,
+        memLim: w.memLim,
+        cpuUse: 0.02,
+        memUse: w.memReq * 0.4,
+        restarts: 0,
+        ready: false,
+        terminating: false,
+        pullLeft: K8S_CONST.IMAGE_PULL_SEC,
+        probeTimer: 0,
+        backoffUntil: 0,
+        oomLeak: false,
+        createdAt: this.simTime,
+        labels: { app: workload, version: version || w.version }
+      };
+      this.pods.set(id, pod);
+      if (opts.schedule !== false) this._schedulePod(pod);
+      else this.pending.push(pod);
+      return pod;
+    }
+
+    _schedulePod(pod) {
+      const node = this._pickNode(pod);
+      if (!node) {
+        pod.phase = POD_PHASE.Pending;
+        pod.node = null;
+        if (!this.pending.includes(pod)) this.pending.push(pod);
+        const why = this._scheduleFailReason(pod);
+        pod.reason = why;
+        this._emit('Warning', 'pod', pod.id, `调度失败: ${why}`, { reason: why });
+        return false;
+      }
+      const idx = this.pending.indexOf(pod);
+      if (idx >= 0) this.pending.splice(idx, 1);
+      pod.node = node.id;
+      pod.phase = POD_PHASE.ContainerCreating;
+      pod.pullLeft = K8S_CONST.IMAGE_PULL_SEC;
+      pod.ready = false;
+      node.pods.push(pod.id);
+      node.cpuAlloc += pod.cpuReq;
+      node.memAlloc += pod.memReq;
+      pod.reason = '';
+      this._emit('Normal', 'pod', pod.id, `Scheduled → ${node.id}`, { node: node.id });
+      return true;
+    }
+
+    _scheduleFailReason(pod) {
+      let cpuOk = false;
+      let memOk = false;
+      K8S_CONST.NODE_IDS.forEach((nid) => {
+        const n = this.nodes[nid];
+        if (!n.ready || n.cordoned || n.unreachableSince) return;
+        if (n.cpuCap - n.cpuAlloc >= pod.cpuReq) cpuOk = true;
+        if (n.memCap - n.memAlloc >= pod.memReq) memOk = true;
+      });
+      if (!cpuOk && !memOk) return 'Insufficient cpu, Insufficient memory';
+      if (!cpuOk) return 'Insufficient cpu';
+      if (!memOk) return 'Insufficient memory';
+      return 'no nodes available';
+    }
+
+    _pickNode(pod) {
+      let best = null;
+      let bestScore = -1;
+      K8S_CONST.NODE_IDS.forEach((nid) => {
+        const n = this.nodes[nid];
+        if (!n.ready || n.cordoned || n.unreachableSince) return;
+        if (n.cpuCap - n.cpuAlloc < pod.cpuReq) return;
+        if (n.memCap - n.memAlloc < pod.memReq) return;
+        const cpuRem = n.cpuCap - n.cpuAlloc;
+        const memRem = n.memCap - n.memAlloc;
+        const score = cpuRem + memRem * 0.001;
+        if (score > bestScore) {
+          bestScore = score;
+          best = n;
+        }
+      });
+      return best;
+    }
+
+    _terminatePod(pod, reason) {
+      if (pod.terminating) return;
+      pod.terminating = true;
+      pod.phase = POD_PHASE.Terminating;
+      pod.ready = false;
+      this._emit('Normal', 'pod', pod.id, `终止中: ${reason}`, {});
+    }
+
+    _removePodFromNode(pod) {
+      if (pod.node) {
+        const n = this.nodes[pod.node];
+        if (n) {
+          n.pods = n.pods.filter((id) => id !== pod.id);
+          n.cpuAlloc = Math.max(0, n.cpuAlloc - pod.cpuReq);
+          n.memAlloc = Math.max(0, n.memAlloc - pod.memReq);
+        }
+        pod.node = null;
+      }
+    }
+
+    _evictPod(pod) {
+      this._removePodFromNode(pod);
+      pod.phase = POD_PHASE.Evicted;
+      pod.ready = false;
+      this._emit('Warning', 'pod', pod.id, 'Evicted（节点失联）', {});
+      const w = this.workloads.get(pod.workload);
+      const np = this._createPod(pod.workload, pod.version, { schedule: true });
+      np.restarts = pod.restarts;
+    }
+
+    _reconcileAll() {
+      this.workloads.forEach((_, name) => this._syncReplicaSet(name));
+      this._drainPending();
+    }
+
+    _drainPending() {
+      const copy = this.pending.slice();
+      copy.forEach((p) => {
+        if (p.phase === POD_PHASE.Pending) this._schedulePod(p);
+      });
+    }
+
+    step(dt) {
+      dt = k8sClamp(dt, 0.001, 0.5);
+      this.simTime += dt;
+      this.controlPlane.heartbeatPhase = (this.controlPlane.heartbeatPhase + dt * 2.5) % (Math.PI * 2);
+      this._stepNodes(dt);
+      this._stepPods(dt);
+      this._stepHPA(dt);
+      this._stepRollouts(dt);
+      this._stepTraffic(dt);
+      this._stepMetrics(dt);
+      this._drainPending();
+    }
+
+    _stepNodes(dt) {
+      const n2 = this.nodes['node-2'];
+      if (this._chaos.node2Kill && n2.unreachableSince === null) {
+        n2.unreachableSince = this.simTime;
+        n2.ready = false;
+        this._emit('Warning', 'node', 'node-2', 'Node NotReady（混沌：节点击杀）', {});
+      }
+      if (n2.unreachableSince !== null) {
+        const gone = this.simTime - n2.unreachableSince;
+        if (gone >= K8S_CONST.NODE_NOT_READY_GRACE) {
+          n2.pods.slice().forEach((pid) => {
+            const p = this.pods.get(pid);
+            if (p && !p.terminating) this._evictPod(p);
+          });
+          n2.pods = [];
+        }
+      }
+      if (this._chaos.node2RecoverAt && this.simTime >= this._chaos.node2RecoverAt) {
+        n2.ready = true;
+        n2.unreachableSince = null;
+        this._chaos.node2Kill = false;
+        this._chaos.node2RecoverAt = 0;
+        this._emit('Normal', 'node', 'node-2', 'Node Ready（节点恢复参与调度）', {});
+      }
+    }
+
+    _stepPods(dt) {
+      this.pods.forEach((pod) => {
+        if (pod.phase === POD_PHASE.Terminating) {
+          pod.pullLeft -= dt;
+          if (pod.pullLeft <= 0) {
+            this._removePodFromNode(pod);
+            this.pods.delete(pod.id);
+          }
+          return;
+        }
+        if (pod.phase === POD_PHASE.Evicted) return;
+
+        if (pod.phase === POD_PHASE.CrashLoopBackOff) {
+          if (this.simTime < pod.backoffUntil) return;
+          pod.phase = POD_PHASE.ContainerCreating;
+          pod.pullLeft = K8S_CONST.IMAGE_PULL_SEC;
+          pod.ready = false;
+          this._emit('Normal', 'pod', pod.id, '重启容器（退避结束）', {});
+        }
+
+        if (pod.phase === POD_PHASE.ContainerCreating) {
+          if (pod.pullLeft > 0) {
+            pod.pullLeft -= dt;
+            if (pod.pullLeft <= K8S_CONST.IMAGE_PULL_SEC * 0.5 && pod.pullLeft > 0) {
+              if (!pod._pullLogged) {
+                pod._pullLogged = true;
+                this._emit('Normal', 'pod', pod.id, 'Pulling image', {});
+              }
+            }
+          } else {
+            pod.phase = POD_PHASE.Running;
+            pod.probeTimer = K8S_CONST.PROBE_INTERVAL;
+            this._emit('Normal', 'pod', pod.id, 'Created container', {});
+          }
+          return;
+        }
+
+        if (pod.phase === POD_PHASE.Running) {
+          pod.probeTimer -= dt;
+          if (pod.probeTimer <= 0) {
+            pod.probeTimer = K8S_CONST.PROBE_INTERVAL;
+            if (!pod.ready) {
+              pod.ready = true;
+              this._emit('Normal', 'pod', pod.id, 'Readiness probe succeeded', {});
+            }
+          }
+          if (pod.oomLeak || this._chaos.oomPod === pod.id) {
+            pod.memUse += dt * pod.memLim * 0.55;
+          } else {
+            pod.memUse = Math.max(pod.memReq * 0.35, pod.memUse * 0.995 + pod.cpuUse * pod.memReq * 0.02);
+          }
+          if (pod.memUse >= pod.memLim) {
+            this._oomKill(pod);
+          }
+        }
+      });
+    }
+
+    _oomKill(pod) {
+      pod.restarts += 1;
+      pod.phase = POD_PHASE.OOMKilled;
+      pod.ready = false;
+      const backoff = Math.min(K8S_CONST.BACKOFF_MAX, K8S_CONST.BACKOFF_BASE ** Math.min(pod.restarts, 6));
+      pod.backoffUntil = this.simTime + backoff;
+      pod.phase = POD_PHASE.CrashLoopBackOff;
+      pod.memUse = pod.memReq * 0.3;
+      this._emit(
+        'Warning',
+        'pod',
+        pod.id,
+        `OOMKilled exit code 137，重启 #${pod.restarts}，CrashLoopBackOff ${backoff.toFixed(0)}s`,
+        { exitCode: 137 }
+      );
+    }
+
+    _stepHPA(dt) {
+      this.workloads.forEach((w, name) => {
+        if (!w.hpa.enabled) return;
+        if (this.simTime - w.hpa.lastScaleAt < w.hpa.cooldown) return;
+        const pods = this._podsOf(name).filter((p) => p.phase === POD_PHASE.Running);
+        if (!pods.length) return;
+        let cpuRatio = 0;
+        pods.forEach((p) => {
+          cpuRatio += p.cpuUse / Math.max(0.01, p.cpuLim);
+        });
+        cpuRatio /= pods.length;
+        let desired = Math.ceil(pods.length * (cpuRatio / w.hpa.targetCpu));
+        desired = k8sClamp(desired, w.hpa.min, w.hpa.max);
+        if (desired !== w.desiredReplicas) {
+          w.desiredReplicas = desired;
+          w.replicas = desired;
+          w.hpa.lastScaleAt = this.simTime;
+          this._emit('Normal', 'hpa', name, `HPA 伸缩 ${pods.length} → ${desired}（CPU 利用率 ${(cpuRatio * 100).toFixed(0)}%）`, {
+            from: pods.length,
+            to: desired
+          });
+          this._syncReplicaSet(name);
+        }
+      });
+    }
+
+    _podsOf(name) {
+      const out = [];
+      this.pods.forEach((p) => {
+        if (p.workload === name) out.push(p);
+      });
+      return out;
+    }
+
+    startRollingUpdate(name, newVersion, maxSurge, maxUnavailable) {
+      const w = this.workloads.get(name);
+      if (!w) return false;
+      maxSurge = maxSurge !== undefined ? maxSurge : 1;
+      maxUnavailable = maxUnavailable !== undefined ? maxUnavailable : 0;
+      this.rollouts.set(name, {
+        newVersion,
+        maxSurge,
+        maxUnavailable,
+        oldVersion: w.version,
+        stage: 'surge'
+      });
+      w.version = newVersion;
+      this._emit('Normal', 'deployment', name, `滚动更新开始 → ${newVersion}`, { maxSurge, maxUnavailable });
+      this._advanceRollout(name);
+      return true;
+    }
+
+    _advanceRollout(name) {
+      const ro = this.rollouts.get(name);
+      const w = this.workloads.get(name);
+      if (!ro || !w) return;
+      const all = this._podsOf(name).filter((p) => p.phase !== POD_PHASE.Terminating && p.phase !== POD_PHASE.Evicted);
+      const oldP = all.filter((p) => p.version === ro.oldVersion && p.phase === POD_PHASE.Running && p.ready);
+      const newP = all.filter((p) => p.version === ro.newVersion);
+      const newReady = newP.filter((p) => p.ready && p.phase === POD_PHASE.Running);
+      const runningNew = newP.filter((p) => p.phase !== POD_PHASE.Terminating).length;
+      const needNew = w.desiredReplicas - newReady.length;
+      if (runningNew < w.desiredReplicas + ro.maxSurge && needNew > 0) {
+        for (let i = 0; i < Math.min(needNew, ro.maxSurge); i++) this._createPod(name, ro.newVersion);
+      }
+      if (newReady.length >= 1 && oldP.length > 0) {
+        const canKill = Math.max(0, oldP.length - ro.maxUnavailable);
+        if (canKill > 0 && newReady.length >= w.desiredReplicas - ro.maxUnavailable) {
+          this._terminatePod(oldP[0], '滚动更新替换');
+        }
+      }
+      const oldLeft = this._podsOf(name).filter((p) => p.version === ro.oldVersion && p.phase !== POD_PHASE.Terminating).length;
+      if (oldLeft === 0 && newReady.length >= w.desiredReplicas) {
+        this.rollouts.delete(name);
+        this._emit('Normal', 'deployment', name, `滚动更新完成 ${ro.newVersion}`, {});
+      }
+    }
+
+    _stepRollouts() {
+      this.rollouts.forEach((_, name) => this._advanceRollout(name));
+    }
+
+    setCanary(workload, stableVer, canaryVer, weightPct) {
+      this.canary.active = true;
+      this.canary.workload = workload;
+      this.canary.stable = stableVer;
+      this.canary.canary = canaryVer;
+      this.canary.weight = k8sClamp(weightPct, 0, 100);
+      const w = this.workloads.get(workload);
+      if (w) {
+        const haveCanary = this._podsOf(workload).some((p) => p.version === canaryVer);
+        if (!haveCanary) this._createPod(workload, canaryVer);
+      }
+    }
+
+    promoteCanary() {
+      if (!this.canary.active || !this.canary.workload) return;
+      const name = this.canary.workload;
+      const w = this.workloads.get(name);
+      w.version = this.canary.canary;
+      this._podsOf(name)
+        .filter((p) => p.version === this.canary.stable && p.phase === POD_PHASE.Running)
+        .forEach((p) => this._terminatePod(p, '金丝雀全量晋级'));
+      this.canary.weight = 100;
+      this._emit('Normal', 'deployment', name, '金丝雀 100% 全量晋级', {});
+    }
+
+    rollbackCanary() {
+      if (!this.canary.active || !this.canary.workload) return;
+      const name = this.canary.workload;
+      this._podsOf(name)
+        .filter((p) => p.version === this.canary.canary)
+        .forEach((p) => this._terminatePod(p, '金丝雀回滚'));
+      this.canary.weight = 0;
+      this._emit('Warning', 'deployment', name, '金丝雀秒级回滚至稳定版', {});
+    }
+
+    _readyPods() {
+      const list = [];
+      this.pods.forEach((p) => {
+        if (p.ready && p.phase === POD_PHASE.Running && !p.terminating) list.push(p);
+      });
+      return list;
+    }
+
+    _trafficTargets() {
+      const ready = this._readyPods();
+      if (!this.canary.active || !this.canary.workload) return ready;
+      const stable = ready.filter((p) => p.workload !== this.canary.workload || p.version === this.canary.stable);
+      const can = ready.filter((p) => p.workload === this.canary.workload && p.version === this.canary.canary);
+      const w = this.canary.weight / 100;
+      return { stable, canary: can, weight: w, all: ready };
+    }
+
+    _stepTraffic(dt) {
+      if (this.traffic.spikeUntil > 0 && this.simTime >= this.traffic.spikeUntil) {
+        this.traffic.multiplier = 1;
+        this.traffic.spikeUntil = 0;
+        this._emit('Normal', 'ingress', 'gateway', '流量洪峰退去，恢复基线 RPS', {});
+      }
+      const baseRps = K8S_CONST.BASE_RPS * this.traffic.multiplier;
+      const burst = Math.floor(baseRps * dt + this.rng() * 2);
+      const t = this._trafficTargets();
+      let pool = [];
+      if (Array.isArray(t)) pool = t;
+      else if (t.all) pool = t.all;
+      else {
+        const nCan = Math.round(burst * (t.weight || 0));
+        const nSt = burst - nCan;
+        for (let i = 0; i < nSt && t.stable.length; i++) pool.push(t.stable[i % t.stable.length]);
+        for (let i = 0; i < nCan && t.canary.length; i++) pool.push(t.canary[i % t.canary.length]);
+      }
+      if (!pool.length) return;
+      for (let i = 0; i < burst; i++) {
+        const pod = pool[i % pool.length];
+        if (!pod || !pod.ready) continue;
+        const load = 0.08 + this.traffic.multiplier * 0.04;
+        pod.cpuUse = k8sClamp(pod.cpuUse + load * dt * 3, 0.02, pod.cpuLim * 1.05);
+        const err = this.rng() < 0.008 * this.traffic.multiplier;
+        this.packets.push({
+          id: k8sUid('pkt'),
+          t: this.simTime,
+          podId: pod.id,
+          workload: pod.workload,
+          ok: !err,
+          version: pod.version
+        });
+        if (this.packets.length > 400) this.packets.shift();
+      }
+    }
+
+    _stepMetrics(dt) {
+      this._metricAccum += dt;
+      if (this._metricAccum < 0.25) return;
+      this._metricAccum = 0;
+      const ready = this._readyPods();
+      const all = [];
+      this.pods.forEach((p) => all.push(p));
+      let cpuSum = 0;
+      let memSum = 0;
+      let capCpu = 0;
+      let capMem = 0;
+      K8S_CONST.NODE_IDS.forEach((id) => {
+        const n = this.nodes[id];
+        capCpu += n.cpuCap;
+        capMem += n.memCap;
+        cpuSum += n.cpuAlloc;
+        memSum += n.memAlloc;
+      });
+      const rps = K8S_CONST.BASE_RPS * this.traffic.multiplier;
+      const recent = this.packets.slice(-80);
+      const ok = recent.filter((p) => p.ok).length;
+      const success = recent.length ? ok / recent.length : 1;
+      const healthy = all.length ? ready.length / all.length : 1;
+      const pt = {
+        t: this.simTime,
+        rps,
+        cpu: capCpu ? cpuSum / capCpu : 0,
+        mem: capMem ? memSum / capMem : 0,
+        healthy,
+        success
+      };
+      const keys = ['t', 'rps', 'cpu', 'mem', 'healthy', 'success'];
+      keys.forEach((k) => {
+        this.metrics[k].push(pt[k]);
+        if (this.metrics[k].length > K8S_CONST.MAX_METRIC_POINTS) this.metrics[k].shift();
+      });
+    }
+
+    chaosKillNode2() {
+      this._chaos.node2Kill = true;
+      this._chaos.node2RecoverAt = 0;
+    }
+
+    recoverNode2(delaySec) {
+      delaySec = delaySec === undefined ? 0 : Number(delaySec);
+      this._chaos.node2RecoverAt = this.simTime + delaySec;
+    }
+
+    chaosOOM(podId) {
+      this._chaos.oomPod = podId;
+      const p = this.pods.get(podId);
+      if (p) p.oomLeak = true;
+    }
+
+    clearOOM() {
+      if (this._chaos.oomPod) {
+        const p = this.pods.get(this._chaos.oomPod);
+        if (p) {
+          p.oomLeak = false;
+          p.memUse = p.memReq * 0.5;
+        }
+      }
+      this._chaos.oomPod = null;
+    }
+
+    chaosTrafficSpike(mult, durationSec) {
+      mult = mult !== undefined ? mult : 5;
+      durationSec = durationSec !== undefined ? durationSec : 12;
+      this.traffic.multiplier = mult;
+      this.traffic.spikeUntil = this.simTime + durationSec;
+      this._emit('Warning', 'ingress', 'gateway', `${mult}x 流量洪峰注入 ${durationSec}s`, {});
+      K8S_CONST.PRESETS.forEach((p) => {
+        const w = this.workloads.get(p.name);
+        if (w && !w.hpa.enabled)
+          this.configureHPA(p.name, { enabled: true, min: w.desiredReplicas, max: Math.max(12, w.desiredReplicas * 3) });
+      });
+    }
+
+    snapshot() {
+      const nodeSnap = {};
+      K8S_CONST.NODE_IDS.forEach((id) => {
+        const n = this.nodes[id];
+        nodeSnap[id] = {
+          id: n.id,
+          cpuCap: n.cpuCap,
+          memCap: n.memCap,
+          cpuAlloc: n.cpuAlloc,
+          memAlloc: n.memAlloc,
+          cpuUsePct: n.cpuCap ? n.cpuAlloc / n.cpuCap : 0,
+          memUsePct: n.memCap ? n.memAlloc / n.memCap : 0,
+          ready: n.ready,
+          cordoned: n.cordoned,
+          podCount: n.pods.length
+        };
+      });
+      const pods = [];
+      this.pods.forEach((p) => {
+        pods.push({
+          id: p.id,
+          workload: p.workload,
+          version: p.version,
+          node: p.node,
+          phase: p.phase,
+          reason: p.reason,
+          ready: p.ready,
+          restarts: p.restarts,
+          cpuUse: p.cpuUse,
+          memUse: p.memUse,
+          cpuReq: p.cpuReq,
+          memReq: p.memReq,
+          cpuLim: p.cpuLim,
+          memLim: p.memLim
+        });
+      });
+      const pending = this.pending.map((p) => ({ id: p.id, workload: p.workload, reason: p.reason }));
+      return {
+        simTime: this.simTime,
+        controlPlane: Object.assign({}, this.controlPlane),
+        nodes: nodeSnap,
+        workloads: Array.from(this.workloads.values()),
+        pods,
+        pending,
+        canary: Object.assign({}, this.canary),
+        traffic: Object.assign({}, this.traffic),
+        packets: this.packets.slice(-30),
+        metrics: this.metrics,
+        events: this.events.slice(-50)
+      };
+    }
+  }
+
+  globalThis.__K8S_ENGINE_EXPORT__ = {
+    K8sSimulator,
+    K8S_CONST,
+    POD_PHASE
+  };
+})();
+/* ===== K8S_ENGINE_END ===== */
+</script>
+<script>
+(function () {
+  'use strict';
+  const { K8sSimulator, K8S_CONST, POD_PHASE } = globalThis.__K8S_ENGINE_EXPORT__;
+  const sim = new K8sSimulator({ seed: 2026 });
+  const ui = {
+    selectedPod: null,
+    evtFilter: 'all',
+    lastEvtId: 0,
+    animPackets: [],
+    lastFrame: 0,
+    speed: 1,
+    domAccum: 0
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const nodesGrid = $('#nodesGrid');
+  const pendingList = $('#pendingList');
+  const ingressSvg = $('#ingressSvg');
+  const evtLog = $('#evtLog');
+
+  function fmtTime(t) {
+    const m = Math.floor(t / 60);
+    const s = t % 60;
+    return `T+${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`;
+  }
+
+  function phaseClass(ph) {
+    if (ph === POD_PHASE.Running) return 'run';
+    if (ph === POD_PHASE.Pending || ph === POD_PHASE.ContainerCreating) return 'warn';
+    return 'err';
+  }
+
+  function workloadNames() {
+    return Array.from(sim.workloads.keys());
+  }
+
+  function fillSelects() {
+    const names = workloadNames();
+    ['hpaWl', 'rollWl', 'canaryWl'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const cur = el.value;
+      el.innerHTML = names.map((n) => `<option value="${n}">${n}</option>`).join('');
+      if (names.includes(cur)) el.value = cur;
+    });
+  }
+
+  function renderPresets() {
+    const box = $('#presetChips');
+    if (!box) return;
+    box.innerHTML = K8S_CONST.PRESETS.map(
+      (p) => `<button type="button" class="chip" data-preset="${p.name}">${p.name}</button>`
+    ).join('');
+    box.querySelectorAll('.chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = K8S_CONST.PRESETS.find((x) => x.name === btn.dataset.preset);
+        if (p) sim.applyWorkloadSpec(p.name, p);
+        fillSelects();
+      });
+    });
+  }
+
+  function renderNodes(snap) {
+    nodesGrid.innerHTML = K8S_CONST.NODE_IDS.map((nid) => {
+      const n = snap.nodes[nid];
+      const pods = snap.pods.filter((p) => p.node === nid);
+      const readyCls = n.ready ? 'ready' : 'bad';
+      const cardCls = n.ready ? '' : ' not-ready';
+      const podHtml = pods
+        .map((p) => {
+          const sel = ui.selectedPod === p.id ? ' selected' : '';
+          return `<div class="pod-card phase-${p.phase}${sel}" data-pod="${p.id}" role="button" tabindex="0">
+            <div class="pod-title">${p.workload}</div>
+            <div class="pod-meta mono">${p.id} · ${p.version} · ↺${p.restarts}</div>
+            <div class="pod-phase ${phaseClass(p.phase)}">${p.phase}${p.ready ? ' · Ready' : ''}</div>
+          </div>`;
+        })
+        .join('');
+      return `<div class="node-card${cardCls}" data-node="${nid}">
+        <div class="node-head">
+          <span class="node-name mono">${nid}</span>
+          <span class="node-status ${readyCls}">${n.ready ? 'Ready' : 'NotReady'}</span>
+        </div>
+        <div class="bar-row"><div class="bar-label"><span>CPU</span><span class="mono">${n.cpuAlloc.toFixed(2)}/${n.cpuCap}</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${(n.cpuUsePct * 100).toFixed(1)}%"></div></div></div>
+        <div class="bar-row"><div class="bar-label"><span>内存 Mi</span><span class="mono">${Math.round(n.memAlloc)}/${n.memCap}</span></div>
+        <div class="bar-track"><div class="bar-fill mem" style="width:${(n.memUsePct * 100).toFixed(1)}%"></div></div></div>
+        <div class="pods-wrap">${podHtml || '<span class="pod-meta">无副本</span>'}</div>
+      </div>`;
+    }).join('');
+
+  }
+
+  function renderPending(snap) {
+    pendingList.innerHTML =
+      snap.pending.length === 0
+        ? '<li>队列为空</li>'
+        : snap.pending
+            .map((p) => `<li class="mono">${p.id} (${p.workload}) — ${p.reason || '等待调度'}</li>`)
+            .join('');
+    $('#hdrPending').textContent = String(snap.pending.length);
+  }
+
+  function renderHeader(snap) {
+    $('#simClock').textContent = fmtTime(snap.simTime);
+    const m = snap.metrics;
+    const rps = m.rps.length ? m.rps[m.rps.length - 1] : K8S_CONST.BASE_RPS;
+    const healthy = m.healthy.length ? m.healthy[m.healthy.length - 1] : 1;
+    const success = m.success.length ? m.success[m.success.length - 1] : 1;
+    $('#hdrRps').textContent = Math.round(rps).toString();
+    $('#hdrHealthy').textContent = `${(healthy * 100).toFixed(0)}%`;
+    $('#hdrSuccess').textContent = `${(success * 100).toFixed(1)}%`;
+    const phase = snap.controlPlane.heartbeatPhase;
+    document.querySelectorAll('.cp-item .hb').forEach((hb, i) => {
+      hb.style.animationDelay = `${(i * 0.15 + phase) % 1}s`;
+    });
+    $('#canaryStat').textContent = snap.canary.active
+      ? `金丝雀 ${snap.canary.workload} 权重 ${snap.canary.weight}%`
+      : '权重 0%';
+  }
+
+  function spawnVisualPackets() {
+    const recent = sim.packets.slice(-4);
+    recent.forEach((pkt) => {
+      const pod = sim.pods.get(pkt.podId);
+      if (!pod || !pod.node) return;
+      ui.animPackets.push({
+        x: 20,
+        y: 24,
+        tx: 400 + Math.random() * 300,
+        ty: 120 + Math.random() * 200,
+        t: 0,
+        dur: 0.55 + Math.random() * 0.25,
+        ok: pkt.ok
+      });
+    });
+    if (ui.animPackets.length > 24) ui.animPackets.splice(0, ui.animPackets.length - 24);
+  }
+
+  function renderIngress() {
+    const w = 800;
+    const h = 48;
+    let svg = '';
+    ui.animPackets.forEach((p) => {
+      const prog = Math.min(1, p.t / p.dur);
+      const x = p.x + (p.tx - p.x) * prog;
+      const y = p.y + (p.ty - p.y) * prog;
+      const cls = p.ok ? 'pkt' : 'pkt err';
+      svg += `<circle class="${cls}" cx="${x}" cy="${y}" r="4"/>`;
+    });
+    ingressSvg.innerHTML = svg;
+  }
+
+  function renderEvents(snap) {
+    const lines = [];
+    snap.events.forEach((e) => {
+      if (ui.evtFilter === 'node' && e.involvedKind !== 'node') return;
+      if (ui.evtFilter === 'pod' && e.involvedKind !== 'pod') return;
+      if (ui.evtFilter === 'event' && e.type !== 'Warning') return;
+      const cls = e.type === 'Warning' ? 'warn' : e.type === 'Normal' ? 'norm' : 'err';
+      lines.push(
+        `<div class="evt-line ${cls}">${fmtTime(e.time)} [${e.involvedKind}/${e.involvedName}] ${e.message}</div>`
+      );
+    });
+    evtLog.innerHTML = lines.slice(-80).join('') || '<div class="evt-line norm">等待事件…</div>';
+    evtLog.scrollTop = evtLog.scrollHeight;
+  }
+
+  function drawCharts(snap) {
+    const cvs = $('#chartCanvas');
+    if (!cvs) return;
+    const ctx = cvs.getContext('2d');
+    const w = cvs.width;
+    const h = cvs.height;
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, w, h);
+    const series = [
+      { key: 'rps', color: '#45d0ff', scale: 1 / (K8S_CONST.BASE_RPS * 6 || 1) },
+      { key: 'cpu', color: '#2dd4bf', scale: 1 },
+      { key: 'healthy', color: '#3ee08f', scale: 1 },
+      { key: 'success', color: '#ffc857', scale: 1 }
+    ];
+    series.forEach((s, si) => {
+      const arr = snap.metrics[s.key] || [];
+      if (arr.length < 2) return;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = si === 0 ? 2 : 1.2;
+      ctx.globalAlpha = si === 0 ? 1 : 0.65;
+      ctx.beginPath();
+      arr.forEach((v, i) => {
+        const x = (i / (K8S_CONST.MAX_METRIC_POINTS - 1)) * (w - 8) + 4;
+        const y = h - 4 - v * s.scale * (h - 12);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  function openDrawer(podId) {
+    const p = sim.pods.get(podId);
+    if (!p) return;
+    const snap = sim.snapshot();
+    const podEvents = sim.events.filter((e) => e.involvedName === podId).slice(-12);
+    $('#drawerTitle').textContent = podId;
+    $('#drawerBody').innerHTML = `
+      <div class="drawer-kv"><b>工作负载</b> ${p.workload} ${p.version}</div>
+      <div class="drawer-kv"><b>节点</b> ${p.node || '—'}</div>
+      <div class="drawer-kv"><b>阶段</b> ${p.phase} ${p.ready ? '(Ready)' : ''}</div>
+      <div class="drawer-kv"><b>资源</b> CPU ${p.cpuUse.toFixed(2)}/${p.cpuLim} · Mem ${Math.round(p.memUse)}/${p.memLim} Mi</div>
+      <div class="drawer-kv"><b>探针</b> ${p.ready ? 'Readiness OK' : '未就绪'}</div>
+      <div class="drawer-kv"><b>重启</b> ${p.restarts}</div>
+      <h3 style="font-size:12px;margin:12px 0 6px">专属事件</h3>
+      <div class="evt-log" style="height:100px">${podEvents.map((e) => `<div class="evt-line norm">${e.message}</div>`).join('')}</div>
+    `;
+    $('#podDrawer').classList.add('is-open');
+    $('#podDrawer').setAttribute('aria-hidden', 'false');
+  }
+
+  function closeDrawer() {
+    $('#podDrawer').classList.remove('is-open');
+    $('#podDrawer').setAttribute('aria-hidden', 'true');
+  }
+
+  function renderHeavy(snap) {
+    renderNodes(snap);
+    renderPending(snap);
+    renderEvents(snap);
+    drawCharts(snap);
+  }
+
+  function loop(ts) {
+    if (!ui.lastFrame) ui.lastFrame = ts;
+    let dt = Math.min(0.05, (ts - ui.lastFrame) / 1000) * ui.speed;
+    ui.lastFrame = ts;
+    sim.step(dt);
+    ui.animPackets.forEach((p) => {
+      p.t += dt;
+    });
+    ui.animPackets = ui.animPackets.filter((p) => p.t < p.dur);
+    if (Math.random() < dt * 8) spawnVisualPackets();
+    const snap = sim.snapshot();
+    renderHeader(snap);
+    renderIngress();
+    ui.domAccum += dt;
+    if (ui.domAccum >= 0.22) {
+      ui.domAccum = 0;
+      renderHeavy(snap);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  $('#wlForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const name = String(fd.get('name')).trim();
+    if (!name) return;
+    sim.applyWorkloadSpec(name, {
+      replicas: Number(fd.get('replicas')),
+      version: fd.get('version'),
+      cpuReq: Number(fd.get('cpuReq')),
+      cpuLim: Number(fd.get('cpuLim')),
+      memReq: Number(fd.get('memReq')),
+      memLim: Number(fd.get('memLim'))
+    });
+    fillSelects();
+  });
+
+  $('#hpaForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    sim.configureHPA(fd.get('wl'), {
+      enabled: ev.target.querySelector('[name=enabled]').checked,
+      min: Number(fd.get('min')),
+      max: Number(fd.get('max')),
+      targetCpu: Number(fd.get('target')),
+      cooldown: Number(fd.get('cooldown'))
+    });
+  });
+  $('#hpaForm').querySelector('[name=target]').addEventListener('input', (e) => {
+    $('#hpaTargetLbl').textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
+
+  $('#btnRoll').addEventListener('click', () => {
+    const form = $('#rollForm');
+    const fd = new FormData(form);
+    sim.startRollingUpdate(fd.get('wl'), fd.get('ver'), Number(fd.get('surge')), Number(fd.get('unavail')));
+  });
+
+  document.querySelectorAll('.canary-btns .btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wl = $('#canaryWl').value;
+      const w = sim.workloads.get(wl);
+      if (!w) return;
+      const weight = Number(btn.dataset.w);
+      const stable = w.version === 'v2' ? 'v1' : w.version;
+      const canary = stable === 'v1' ? 'v2' : 'v1';
+      sim.setCanary(wl, stable, canary, weight);
+    });
+  });
+  $('#btnPromote').addEventListener('click', () => sim.promoteCanary());
+  $('#btnRollback').addEventListener('click', () => sim.rollbackCanary());
+
+  $('#btnKillNode2').addEventListener('click', () => sim.chaosKillNode2());
+  $('#btnRecoverNode2').addEventListener('click', () => sim.recoverNode2(0.5));
+  $('#btnOOM').addEventListener('click', () => {
+    if (ui.selectedPod) sim.chaosOOM(ui.selectedPod);
+  });
+  $('#btnClearOOM').addEventListener('click', () => sim.clearOOM());
+  $('#btnSpike').addEventListener('click', () => sim.chaosTrafficSpike(5, 14));
+
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('is-active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('is-active'));
+      tab.classList.add('is-active');
+      document.getElementById(`tab-${tab.dataset.tab}`).classList.add('is-active');
+    });
+  });
+
+  document.querySelectorAll('.chip-filter').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('.chip-filter').forEach((c) => c.classList.remove('is-active'));
+      chip.classList.add('is-active');
+      ui.evtFilter = chip.dataset.filter;
+    });
+  });
+
+  $('#evtCmd').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const v = e.target.value.trim().toLowerCase();
+  if (v.includes('node')) ui.evtFilter = 'node';
+    else if (v.includes('pod')) ui.evtFilter = 'pod';
+    else if (v.includes('event')) ui.evtFilter = 'event';
+    else ui.evtFilter = 'all';
+    document.querySelectorAll('.chip-filter').forEach((c) => {
+      c.classList.toggle('is-active', c.dataset.filter === ui.evtFilter);
+    });
+    if (ui.selectedPod && v.includes('describe')) openDrawer(ui.selectedPod);
+    e.target.value = '';
+  });
+
+  $('#drawerClose').addEventListener('click', closeDrawer);
+
+  nodesGrid.addEventListener('click', (e) => {
+    const card = e.target.closest('.pod-card');
+    if (!card) return;
+    ui.selectedPod = card.dataset.pod;
+    openDrawer(ui.selectedPod);
+  });
+
+  globalThis.K8sChaos = {
+    sim,
+    state: () => sim.snapshot(),
+    ui: () => ({ ...ui }),
+    openPod(id) {
+      ui.selectedPod = id;
+      openDrawer(id);
+    }
+  };
+
+  fillSelects();
+  renderPresets();
+  for (let i = 0; i < 40; i++) sim.step(0.05);
+  renderHeavy(sim.snapshot());
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

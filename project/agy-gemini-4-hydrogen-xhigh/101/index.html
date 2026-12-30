@@ -1,0 +1,3169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="RaftLab：严格遵循 Raft 共识状态机的 5 节点分布式共识集群与脑裂故障模拟器，支持 RequestVote / AppendEntries 实时数据包追踪、选举超时环、日志对齐矩阵与网络分区愈合演练。" />
+  <title>RaftLab · Raft 分布式共识集群与脑裂故障模拟器</title>
+  <style>
+    :root {
+      color-scheme: dark;
+
+      /* Core Surface & Text Tokens */
+      --bg-canvas: #090d14;
+      --bg-panel: #101723;
+      --bg-elevated: #162032;
+      --bg-card: #131c2b;
+      --bg-inset: #0b1019;
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.30);
+
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+
+      /* Protocol & Packet Semantic Colors */
+      --role-follower: #38bdf8;
+      --role-candidate: #22d3ee;
+      --role-leader: #f59e0b;
+      --role-leader-bright: #fbbf24;
+      --role-dead: #ef4444;
+
+      --pkt-rv: #22d3ee;       /* RequestVote 青蓝 */
+      --pkt-vg: #34d399;       /* VoteGranted 赞成绿 */
+      --pkt-vd: #f87171;       /* VoteDenied 拒绝红 */
+      --pkt-hb: #fde047;       /* Heartbeat 微弱黄点 */
+      --pkt-ae: #fb923c;       /* AppendEntries 亮橙 */
+      --pkt-ack: #f8fafc;      /* AppendAck 确认白 */
+
+      --log-uncommitted: #f59e0b;
+      --log-committed: #10b981;
+      --log-conflict: #ef4444;
+
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      inline-size: 100%;
+      block-size: 100dvh;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.4;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      inline-size: 100%;
+      block-size: 100dvh;
+      min-block-size: 0;
+    }
+
+    /* ================= Topbar ================= */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 10px;
+      padding: 7px 14px;
+      background: var(--bg-panel);
+      border-block-end: 1px solid var(--border-subtle);
+      z-index: 10;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-inline-size: 0;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      inline-size: 30px;
+      block-size: 30px;
+      border-radius: 8px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      flex-shrink: 0;
+    }
+
+    .brand-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand-title-wrap h1 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .brand-sub {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .telemetry-strip {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .stat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .stat-pill strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .stat-pill.is-leader strong {
+      color: var(--role-leader-bright);
+    }
+
+    .stat-pill.is-danger {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fecaca;
+    }
+
+    .stat-pill.is-danger strong {
+      color: #fca5a5;
+    }
+
+    .client-form {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .cmd-input-wrap {
+      display: flex;
+      align-items: center;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding-inline: 7px;
+      block-size: 30px;
+      transition: border-color 140ms ease;
+    }
+
+    .cmd-input-wrap:focus-within {
+      border-color: var(--role-leader);
+      outline: 2px solid rgba(245, 158, 11, 0.25);
+      outline-offset: 1px;
+    }
+
+    .cmd-prefix {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-inline-end: 5px;
+      user-select: none;
+    }
+
+    #cmd-input {
+      background: transparent;
+      border: 0;
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      inline-size: 106px;
+      outline: none;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      block-size: 30px;
+      padding-inline: 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: #1e2b40;
+      border-color: rgba(148, 163, 184, 0.5);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--role-follower);
+      outline-offset: 2px;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: #d97706;
+      border-color: #f59e0b;
+      color: #0b0f17;
+      font-weight: 700;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #f59e0b;
+      border-color: #fbbf24;
+    }
+
+    .btn-warn {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: #fecaca;
+    }
+
+    .btn-warn:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: #ef4444;
+    }
+
+    .btn-success {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(16, 185, 129, 0.58);
+      color: #a7f3d0;
+    }
+
+    .btn-success:hover:not(:disabled) {
+      background: rgba(16, 185, 129, 0.30);
+      border-color: #10b981;
+    }
+
+    .btn-sm {
+      block-size: 26px;
+      padding-inline: 8px;
+      font-size: 11px;
+    }
+
+    .playback-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .seg-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .seg-btn.is-active {
+      background: var(--bg-elevated);
+      color: var(--role-follower);
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+
+    .seg-btn:focus-visible {
+      outline: 2px solid var(--role-follower);
+      outline-offset: 1px;
+    }
+
+    .client-feedback {
+      font-size: 10.5px;
+      color: var(--role-leader-bright);
+      max-inline-size: 115px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .client-feedback:empty {
+      display: none;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* ================= Main Workspace Grid ================= */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 390px;
+      gap: 10px;
+      padding: 10px 14px 12px;
+      min-block-size: 0;
+      min-inline-size: 0;
+      overflow: hidden;
+    }
+
+    .stage-column {
+      display: grid;
+      grid-template-rows: minmax(0, 1.38fr) minmax(190px, 0.92fr);
+      gap: 10px;
+      min-block-size: 0;
+      min-inline-size: 0;
+    }
+
+    .control-column {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 10px;
+      min-block-size: 0;
+      min-inline-size: 0;
+    }
+
+    .panel-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      display: flex;
+      flex-direction: column;
+      min-block-size: 0;
+      min-inline-size: 0;
+      overflow: clip;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: rgba(255, 255, 255, 0.015);
+      border-block-end: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin: 0;
+    }
+
+    .panel-hint {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* ================= Topology Stage ================= */
+    .topology-wrap {
+      position: relative;
+      flex: 1 1 auto;
+      display: grid;
+      place-items: center;
+      padding: 8px;
+      min-block-size: 0;
+      min-inline-size: 0;
+      background: radial-gradient(circle at 50% 48%, rgba(30, 41, 59, 0.34) 0%, rgba(9, 13, 20, 0.1) 72%);
+    }
+
+    .topology-stage {
+      position: relative;
+      aspect-ratio: 860 / 430;
+      inline-size: min(100%, calc(100%));
+      block-size: auto;
+      max-block-size: 100%;
+      max-inline-size: 100%;
+      /* Ensure container shrinks cleanly inside flex/grid height limits */
+    }
+
+    /* Maintain exact 2:1 box inside any rectangular container */
+    @supports (container-type: size) {
+      .topology-wrap {
+        container-type: size;
+      }
+      .topology-stage {
+        inline-size: min(100cqi, calc(100cqb * 2));
+        block-size: min(100cqb, calc(100cqi / 2));
+      }
+    }
+
+    #topo-svg {
+      display: block;
+      inline-size: 100%;
+      block-size: 100%;
+      overflow: visible;
+      user-select: none;
+    }
+
+    .link-group {
+      cursor: pointer;
+    }
+
+    .link-hit {
+      fill: rgba(255, 255, 255, 0.002);
+      stroke: none;
+    }
+
+    .link-hover-dot {
+      fill: #0f172a;
+      stroke: rgba(56, 189, 248, 0.85);
+      stroke-width: 1.5;
+      opacity: 0;
+      transition: opacity 140ms ease;
+      pointer-events: none;
+    }
+
+    .link-group:hover .link-hover-dot {
+      opacity: 1;
+    }
+
+    .link-group.is-cut .link-hover-dot {
+      opacity: 0;
+    }
+
+    .link-line {
+      stroke: rgba(148, 163, 184, 0.25);
+      stroke-width: 2;
+      fill: none;
+      transition: stroke 160ms ease, stroke-width 160ms ease;
+    }
+
+    .link-group:hover .link-line {
+      stroke: rgba(56, 189, 248, 0.72);
+      stroke-width: 3;
+    }
+
+    .link-group.is-cut .link-line {
+      stroke: rgba(239, 68, 68, 0.42);
+      stroke-width: 1.75;
+      stroke-dasharray: 5 6;
+    }
+
+    .link-group.is-cut:hover .link-line {
+      stroke: rgba(52, 211, 153, 0.8);
+      stroke-width: 2.5;
+    }
+
+    .link-cut-badge {
+      pointer-events: none;
+    }
+
+    .partition-wall-line {
+      stroke: #ef4444;
+      stroke-width: 3;
+      stroke-dasharray: 10 7;
+      stroke-linecap: round;
+      animation: laser-march 0.9s linear infinite;
+    }
+
+    .partition-wall-glow {
+      stroke: rgba(239, 68, 68, 0.28);
+      stroke-width: 12;
+      stroke-linecap: round;
+    }
+
+    @keyframes laser-march {
+      to {
+        stroke-dashoffset: -34;
+      }
+    }
+
+    @keyframes leader-halo {
+      0% {
+        r: 48;
+        opacity: 0.65;
+        stroke-width: 2.5;
+      }
+      100% {
+        r: 68;
+        opacity: 0;
+        stroke-width: 0.5;
+      }
+    }
+
+    .leader-pulse-circle {
+      fill: none;
+      stroke: #fbbf24;
+      animation: leader-halo 2.1s cubic-bezier(0.18, 0.75, 0.35, 1) infinite;
+    }
+
+    /* Interactive HTML Node Pods layered over SVG vertices */
+    .nodes-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .node-pod {
+      position: absolute;
+      transform: translate(-50%, -46px);
+      inline-size: 136px;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      user-select: none;
+    }
+
+    .node-ring-hotspot {
+      position: relative;
+      inline-size: 92px;
+      block-size: 92px;
+      border-radius: 50%;
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: transform 140ms ease;
+    }
+
+    .node-ring-hotspot:hover {
+      transform: scale(1.03);
+    }
+
+    .node-id-label {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.1;
+    }
+
+    .node-role-tag {
+      margin-block-start: 2px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: var(--role-follower);
+    }
+
+    .node-pod.role-Candidate .node-role-tag {
+      color: var(--role-candidate);
+      border-color: rgba(34, 211, 238, 0.5);
+    }
+
+    .node-pod.role-Leader .node-role-tag {
+      color: #0b0f17;
+      background: var(--role-leader-bright);
+      border-color: #fde68a;
+    }
+
+    .node-pod.is-dead .node-id-label {
+      color: var(--text-muted);
+      text-decoration: line-through;
+    }
+
+    .node-pod.is-dead .node-role-tag {
+      color: #fecaca;
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(239, 68, 68, 0.55);
+    }
+
+    .node-timer-text {
+      margin-block-start: 2px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-secondary);
+      max-inline-size: 74px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+    }
+
+    .power-btn {
+      position: absolute;
+      inset-block-start: -4px;
+      inset-inline-end: -6px;
+      inline-size: 26px;
+      block-size: 26px;
+      border-radius: 50%;
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      background: #182334;
+      color: #34d399;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
+    }
+
+    .power-btn:hover {
+      background: #223047;
+      border-color: #ef4444;
+      color: #f87171;
+      transform: scale(1.08);
+    }
+
+    .node-pod.is-dead .power-btn {
+      background: #3f161b;
+      border-color: #ef4444;
+      color: #fca5a5;
+    }
+
+    .node-pod.is-dead .power-btn:hover {
+      background: #113a2d;
+      border-color: #34d399;
+      color: #6ee7b7;
+    }
+
+    .power-btn:focus-visible {
+      outline: 2px solid var(--role-follower);
+      outline-offset: 2px;
+    }
+
+    .node-meta-row {
+      margin-block-start: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      pointer-events: none;
+    }
+
+    .node-meta-pill {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(11, 16, 25, 0.92);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      pointer-events: auto;
+      cursor: pointer;
+      transition: border-color 120ms ease;
+    }
+
+    .node-pod.is-selected .node-meta-pill {
+      border-color: var(--role-follower);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+
+    .node-pod.role-Leader .node-meta-pill {
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+
+    .node-write-btn {
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.16);
+      color: #fde68a;
+      font-size: 10px;
+      font-weight: 600;
+      white-space: nowrap;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    .node-write-btn:hover {
+      background: rgba(245, 158, 11, 0.32);
+    }
+
+    /* Packet Legend */
+    .legend-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .dot {
+      inline-size: 8px;
+      block-size: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* ================= Log Alignment Matrix ================= */
+    .matrix-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .matrix-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .swatch {
+      inline-size: 12px;
+      block-size: 10px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    .swatch.uncommitted {
+      border: 1.5px dashed var(--log-uncommitted);
+      background: rgba(245, 158, 11, 0.14);
+    }
+
+    .swatch.committed {
+      border: 1.5px solid var(--log-committed);
+      background: rgba(16, 185, 129, 0.32);
+    }
+
+    .swatch.conflict {
+      border: 2px solid var(--log-conflict);
+      background: rgba(239, 68, 68, 0.28);
+    }
+
+    .kv-inspector {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      max-inline-size: 320px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .kv-inspector strong {
+      color: var(--log-committed);
+    }
+
+    .matrix-scroll {
+      --scrollbar-thumb: #334155;
+      --scrollbar-track: #0b1019;
+      flex: 1 1 auto;
+      min-block-size: 0;
+      overflow: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      padding: 8px 10px;
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .matrix-scroll { scrollbar-width: auto; }
+      .matrix-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+      .matrix-scroll::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
+      .matrix-scroll::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+    }
+
+    .log-matrix-table {
+      border-collapse: separate;
+      border-spacing: 5px 5px;
+      inline-size: max-content;
+      min-inline-size: 100%;
+    }
+
+    .log-matrix-table th {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-align: center;
+      padding-block-end: 2px;
+    }
+
+    .log-matrix-table th.node-col-head {
+      text-align: left;
+      padding-inline-start: 4px;
+      inline-size: 174px;
+      min-inline-size: 174px;
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--bg-panel);
+      z-index: 2;
+    }
+
+    .matrix-row-head {
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 5px 8px;
+      z-index: 1;
+      vertical-align: middle;
+    }
+
+    .matrix-row-head.is-dead {
+      opacity: 0.55;
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+
+    .row-head-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .row-node-name {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .row-role-badge {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+
+    .row-role-badge.Leader { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
+    .row-role-badge.Candidate { background: rgba(34, 211, 238, 0.18); color: #22d3ee; }
+    .row-role-badge.Follower { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
+    .row-role-badge.Dead { background: rgba(239, 68, 68, 0.20); color: #fca5a5; }
+
+    .row-head-meta {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-secondary);
+      margin-block-start: 2px;
+      display: flex;
+      gap: 7px;
+    }
+
+    .log-slot {
+      min-inline-size: 102px;
+      max-inline-size: 132px;
+      padding: 5px 7px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      vertical-align: middle;
+      transition: transform 120ms ease, border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .log-slot.empty {
+      border: 1px dashed rgba(148, 163, 184, 0.12);
+      background: rgba(15, 23, 42, 0.28);
+      text-align: center;
+      color: rgba(148, 163, 184, 0.25);
+      font-size: 11px;
+    }
+
+    .log-slot.uncommitted {
+      border: 1.5px dashed var(--log-uncommitted);
+      background: rgba(245, 158, 11, 0.11);
+      color: #fde68a;
+    }
+
+    .log-slot.committed {
+      border: 1.5px solid var(--log-committed);
+      background: rgba(16, 185, 129, 0.18);
+      color: #d1fae5;
+    }
+
+    .log-slot.conflict {
+      border: 2px solid var(--log-conflict);
+      background: rgba(239, 68, 68, 0.20);
+      color: #fecaca;
+      box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.25);
+    }
+
+    .slot-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9.5px;
+      opacity: 0.9;
+      margin-block-end: 2px;
+    }
+
+    .slot-cmd {
+      font-size: 11px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* ================= Right Control Column ================= */
+    .controls-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .fault-actions {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 7px;
+    }
+
+    .fault-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    .slider-group {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-block-start: 4px;
+      border-block-start: 1px solid var(--border-subtle);
+    }
+
+    .slider-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .slider-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .slider-label-row output {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    /* Modern Web Guidance Native Range Slider */
+    input[type="range"] {
+      --slider-track-size: 6px;
+      --slider-thumb-size: 15px;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: #263246;
+      --slider-fill-color: #38bdf8;
+      --slider-thumb-color: #f8fafc;
+      --slider-direction: to right;
+
+      --attr-min: attr(min type(<number>), 0);
+      --attr-max: attr(max type(<number>), 100);
+      --control-value: attr(value type(<number>), 50);
+      --slider-progress: calc(progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%);
+
+      appearance: none;
+      inline-size: 100%;
+      block-size: 24px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    @supports not (opacity: progress(1, 0, 100)) {
+      input[type="range"] {
+        --slider-progress: calc((var(--control-value) - var(--attr-min)) / (var(--attr-max) - var(--attr-min)) * 100%);
+      }
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+    }
+
+    input[type="range"]::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+    }
+
+    input[type="range"]:focus-visible {
+      outline: 2px solid var(--slider-fill-color);
+      outline-offset: 2px;
+    }
+
+    /* ================= Event Log Stream ================= */
+    .log-stream-scroll {
+      --scrollbar-thumb: #334155;
+      --scrollbar-track: #0b1019;
+      flex: 1 1 auto;
+      min-block-size: 0;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      padding: 8px 10px;
+      background: var(--bg-inset);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .log-stream-scroll { scrollbar-width: auto; }
+      .log-stream-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+      .log-stream-scroll::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
+      .log-stream-scroll::-webkit-scrollbar-track { background: var(--scrollbar-track); }
+    }
+
+    .event-item {
+      display: grid;
+      grid-template-columns: auto auto 1fr;
+      align-items: start;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 5px;
+      background: rgba(16, 23, 35, 0.72);
+      border-inline-start: 2.5px solid #475569;
+      font-size: 11px;
+      line-height: 1.38;
+    }
+
+    .event-item.ELECTION { border-inline-start-color: var(--pkt-rv); }
+    .event-item.VOTE     { border-inline-start-color: var(--pkt-vg); }
+    .event-item.LEADER   { border-inline-start-color: var(--role-leader-bright); background: rgba(245, 158, 11, 0.08); }
+    .event-item.CLIENT   { border-inline-start-color: var(--pkt-ae); }
+    .event-item.COMMIT   { border-inline-start-color: var(--log-committed); background: rgba(16, 185, 129, 0.07); }
+    .event-item.CONFLICT { border-inline-start-color: var(--log-conflict); background: rgba(239, 68, 68, 0.10); }
+    .event-item.FAULT    { border-inline-start-color: var(--log-conflict); background: rgba(239, 68, 68, 0.08); }
+    .event-item.DROP     { border-inline-start-color: #94a3b8; opacity: 0.85; }
+    .event-item.HB       { border-inline-start-color: rgba(253, 224, 71, 0.45); opacity: 0.76; }
+
+    .ev-time {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      padding-block-start: 1px;
+    }
+
+    .ev-badge {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .ev-msg {
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    /* Responsive fallback for narrower screens */
+    @media (max-width: 1120px) {
+      html, body, .app-shell {
+        block-size: auto;
+        min-block-size: 100dvh;
+        overflow: auto;
+      }
+      .workspace {
+        grid-template-columns: 1fr;
+        overflow: visible;
+      }
+      .stage-column {
+        grid-template-rows: 460px auto;
+      }
+      .log-stream-scroll {
+        max-block-size: 300px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Client Controls -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="9" stroke="#38BDF8" stroke-width="1.6" stroke-dasharray="14 4" />
+            <circle cx="12" cy="5.5" r="2.2" fill="#FBBF24" />
+            <circle cx="6.2" cy="16" r="2" fill="#34D399" />
+            <circle cx="17.8" cy="16" r="2" fill="#34D399" />
+          </svg>
+        </div>
+        <div class="brand-title-wrap">
+          <h1>RaftLab <span class="brand-sub">Raft 分布式共识集群与脑裂故障模拟器</span></h1>
+          <div class="telemetry-strip">
+            <span class="stat-pill" id="pill-term">Term <strong>T0</strong></span>
+            <span class="stat-pill is-leader" id="pill-leader">Leader <strong>选举中</strong></span>
+            <span class="stat-pill" id="pill-commit">Commit <strong>#0</strong></span>
+            <span class="stat-pill" id="pill-quorum">Quorum <strong>3/5</strong></span>
+            <span class="stat-pill" id="pill-net">网络 <strong>全连通</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <form class="client-form" id="cmd-form">
+        <div class="cmd-input-wrap">
+          <span class="cmd-prefix">CMD&gt;</span>
+          <input id="cmd-input" type="text" value="SET x=42" maxlength="28" aria-label="客户端业务指令" />
+        </div>
+        <button type="submit" class="btn btn-primary" id="btn-submit-log">向 Leader 提交日志</button>
+        <button type="button" class="btn btn-warn hidden" id="btn-dirty-write" title="向少数派旧主写入一条无法达成多数派的脏日志">向少数派旧主注入脏写</button>
+        <span class="client-feedback" id="client-feedback" aria-live="polite"></span>
+      </form>
+
+      <div class="playback-group">
+        <button type="button" class="btn" id="btn-toggle-play" aria-pressed="false">⏸ 暂停</button>
+        <button type="button" class="btn" id="btn-step" title="按单步向前推进仿真事件">⏭ 单步推进</button>
+        <div class="segmented" role="group" aria-label="仿真时间倍速">
+          <button type="button" class="seg-btn" data-speed="0.25" id="btn-speed-025">0.25x</button>
+          <button type="button" class="seg-btn is-active" data-speed="1" id="btn-speed-1">1x</button>
+          <button type="button" class="seg-btn" data-speed="2" id="btn-speed-2">2x</button>
+        </div>
+        <button type="button" class="btn" id="btn-reset" title="重置为 Term 0 重新观测随机选主">↺ 重置集群</button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace">
+      <!-- Left/Center Stage -->
+      <div class="stage-column">
+        <!-- Topology & RPC Flight Visualization -->
+        <section class="panel-card" aria-label="5 节点环形拓扑与 RPC 数据包飞行">
+          <div class="panel-header">
+            <h2 class="panel-title">
+              5 节点环形共识拓扑
+              <span class="panel-hint">点击节点 ⏻ 电源键可模拟宕机/重启 · 点击任意连线可单独切断/恢复该链路</span>
+            </h2>
+            <div class="legend-row" aria-label="RPC 数据包图例">
+              <span class="legend-item"><span class="dot" style="background: var(--pkt-rv);"></span>RequestVote</span>
+              <span class="legend-item"><span class="dot" style="background: var(--pkt-vg);"></span>VoteGranted</span>
+              <span class="legend-item"><span class="dot" style="background: var(--pkt-hb); opacity: 0.8;"></span>Heartbeat</span>
+              <span class="legend-item"><span class="dot" style="background: var(--pkt-ae);"></span>AppendEntries</span>
+              <span class="legend-item"><span class="dot" style="background: var(--pkt-ack); border: 1px solid #64748b;"></span>AppendAck</span>
+            </div>
+          </div>
+
+          <div class="topology-wrap">
+            <div class="topology-stage" id="topology-stage">
+              <svg id="topo-svg" viewBox="0 0 860 430" preserveAspectRatio="xMidYMid meet">
+                <defs>
+                  <filter id="glow-soft" x="-40%" y="-40%" width="180%" height="180%">
+                    <feGaussianBlur stdDeviation="2.5" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+                <g id="layer-links"></g>
+                <g id="layer-partition"></g>
+                <g id="layer-rings"></g>
+                <g id="layer-packets"></g>
+              </svg>
+              <div class="nodes-overlay" id="nodes-overlay"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5-Node Horizontal Log Alignment Matrix -->
+        <section class="panel-card" aria-label="5 节点横向日志对齐矩阵">
+          <div class="panel-header">
+            <h2 class="panel-title">5 节点横向日志对齐矩阵</h2>
+            <div class="matrix-legend">
+              <span class="matrix-chip"><span class="swatch uncommitted"></span>未提交复制中</span>
+              <span class="matrix-chip"><span class="swatch committed"></span>已多数派提交 Commit</span>
+              <span class="matrix-chip"><span class="swatch conflict"></span>冲突待覆盖</span>
+            </div>
+            <div class="kv-inspector" id="kv-inspector" title="点击节点可查看该节点已应用到本地状态机的键值">
+              状态机 [S1]: <strong>空</strong>
+            </div>
+          </div>
+          <div class="matrix-scroll" id="matrix-scroll">
+            <table class="log-matrix-table" id="log-matrix-table">
+              <thead id="matrix-thead"></thead>
+              <tbody id="matrix-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Control & Telemetry Column -->
+      <aside class="control-column">
+        <!-- Fault Injection & Network Sliders -->
+        <section class="panel-card" aria-label="故障注入与网络参数控制">
+          <div class="panel-header">
+            <h2 class="panel-title">脑裂故障演练与网络参数</h2>
+            <span class="panel-hint" id="sim-clock-badge">t = 0.0s</span>
+          </div>
+          <div class="controls-body">
+            <div class="fault-actions">
+              <button type="button" class="btn btn-warn" id="btn-partition">切为 [S1,S2] vs [S3,S4,S5] 分区</button>
+              <div class="fault-row-2">
+                <button type="button" class="btn btn-sm" id="btn-isolate-leader">孤立当前 Leader (2v3)</button>
+                <button type="button" class="btn btn-sm btn-success" id="btn-heal-all">恢复全部节点与链路</button>
+              </div>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-item">
+                <div class="slider-label-row">
+                  <label for="slider-delay">网络单向延迟</label>
+                  <output id="out-delay" for="slider-delay">260 ms</output>
+                </div>
+                <input type="range" id="slider-delay" min="80" max="800" step="20" value="260" />
+              </div>
+
+              <div class="slider-item">
+                <div class="slider-label-row">
+                  <label for="slider-loss">随机丢包率</label>
+                  <output id="out-loss" for="slider-loss">0%</output>
+                </div>
+                <input type="range" id="slider-loss" min="0" max="40" step="2" value="0" />
+              </div>
+
+              <div class="slider-item">
+                <div class="slider-label-row">
+                  <label for="slider-speed">时间倍速</label>
+                  <output id="out-speed" for="slider-speed">1.00x</output>
+                </div>
+                <input type="range" id="slider-speed" min="0.25" max="2.0" step="0.25" value="1" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Structured Cluster Event Log Stream -->
+        <section class="panel-card" aria-label="结构化集群事件日志流">
+          <div class="panel-header">
+            <h2 class="panel-title">集群事件与 RPC 日志流</h2>
+            <div class="playback-group">
+              <div class="segmented" role="group" aria-label="日志过滤">
+                <button type="button" class="seg-btn is-active" id="btn-filter-core">关键事件</button>
+                <button type="button" class="seg-btn" id="btn-filter-all">全部 RPC</button>
+              </div>
+              <button type="button" class="btn btn-sm" id="btn-clear-log">清空</button>
+            </div>
+          </div>
+          <div class="log-stream-scroll" id="event-log" role="log" aria-live="off"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      /* =====================================================================
+       * 1. Raft Constants & Topology Coordinates (Strict 5-Node Ring)
+       * ===================================================================== */
+      const NODE_IDS = ['S1', 'S2', 'S3', 'S4', 'S5'];
+      const QUORUM = 3;
+      const HEARTBEAT_INTERVAL = 420; // ms
+      const MIN_ELECTION_TIMEOUT = 1500; // ms
+      const MAX_ELECTION_TIMEOUT = 3000; // ms
+      const MAX_EVENTS = 260;
+
+      // Convex pentagon layout: {S1, S2} on left, {S3, S4, S5} on right
+      const VIEW_W = 860;
+      const VIEW_H = 430;
+      const CX = 430;
+      const CY = 208;
+      const RX = 278;
+      const RY = 146;
+      const RING_R = 46;
+      const RING_CIRC = 2 * Math.PI * RING_R;
+
+      const ANGLES_DEG = {
+        S1: -144,
+        S2: 144,
+        S3: 72,
+        S4: 0,
+        S5: -72,
+      };
+
+      const NODE_POS = {};
+      for (const id of NODE_IDS) {
+        const rad = (ANGLES_DEG[id] * Math.PI) / 180;
+        NODE_POS[id] = {
+          x: Math.round((CX + RX * Math.cos(rad)) * 10) / 10,
+          y: Math.round((CY + RY * Math.sin(rad)) * 10) / 10,
+        };
+      }
+
+      const ALL_LINKS = [];
+      for (let i = 0; i < NODE_IDS.length; i++) {
+        for (let j = i + 1; j < NODE_IDS.length; j++) {
+          ALL_LINKS.push([NODE_IDS[i], NODE_IDS[j]]);
+        }
+      }
+
+      const SAMPLE_COMMANDS = [
+        'SET x=42',
+        'SET y=108',
+        'SET role=primary',
+        'INC x',
+        'SET cache=warm',
+        'DEL y',
+        'SET z=256',
+      ];
+
+      /* =====================================================================
+       * 2. Simulation State
+       * ===================================================================== */
+      const sim = {
+        simTime: 0,
+        playing: true,
+        speed: 1,
+        networkDelay: 260,
+        packetLoss: 0, // 0..0.40
+        nodes: {},
+        packets: [],
+        dropEffects: [],
+        cuts: new Set(), // canonical key "S1-S3"
+        partitionGroupA: null, // e.g. Set(['S1', 'S2']) when 2v3 partition preset active
+        events: [],
+        showAllEvents: false,
+        selectedNode: 'S1',
+        preferredLeaderTarget: null,
+        nextPacketId: 1,
+        nextEventId: 1,
+        sampleCmdCursor: 0,
+        feedbackTimer: null,
+      };
+
+      function linkKey(a, b) {
+        return a < b ? `${a}-${b}` : `${b}-${a}`;
+      }
+
+      function isLinkCut(a, b) {
+        return a !== b && sim.cuts.has(linkKey(a, b));
+      }
+
+      function randomTimeout(min = MIN_ELECTION_TIMEOUT, max = MAX_ELECTION_TIMEOUT) {
+        return min + Math.random() * (max - min);
+      }
+
+      function createNode(id, initialTimeout) {
+        return {
+          id,
+          role: 'Follower', // 'Follower' | 'Candidate' | 'Leader'
+          alive: true,
+          currentTerm: 0,
+          votedFor: null,
+          log: [], // [{ term, index, command }]
+          commitIndex: 0,
+          lastApplied: 0,
+          kv: {},
+          electionTimeout: initialTimeout ?? randomTimeout(),
+          electionElapsed: 0,
+          heartbeatElapsed: 0,
+          votesGranted: new Set(),
+          votesDenied: new Set(),
+          nextIndex: {},
+          matchIndex: {},
+          conflictIndices: new Set(),
+          pulseAt: -9999,
+        };
+      }
+
+      function lastLogIndex(node) {
+        return node.log.length;
+      }
+
+      function lastLogTerm(node) {
+        return node.log.length > 0 ? node.log[node.log.length - 1].term : 0;
+      }
+
+      function logTermAt(node, idx) {
+        if (idx <= 0 || idx > node.log.length) return 0;
+        return node.log[idx - 1].term;
+      }
+
+      function applyCommandToKV(kv, command) {
+        const trimmed = String(command || '').trim();
+        if (!trimmed || trimmed === 'NO-OP') return;
+        const setMatch = /^SET\s+([A-Za-z0-9_.-]+)\s*=\s*(.+)$/i.exec(trimmed);
+        if (setMatch) {
+          kv[setMatch[1]] = setMatch[2].trim();
+          return;
+        }
+        const delMatch = /^DEL\s+([A-Za-z0-9_.-]+)$/i.exec(trimmed);
+        if (delMatch) {
+          delete kv[delMatch[1]];
+          return;
+        }
+        const incMatch = /^INC\s+([A-Za-z0-9_.-]+)$/i.exec(trimmed);
+        if (incMatch) {
+          const cur = Number(kv[incMatch[1]] ?? 0);
+          kv[incMatch[1]] = Number.isFinite(cur) ? String(cur + 1) : '1';
+          return;
+        }
+        const kvAssign = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(trimmed);
+        if (kvAssign) {
+          kv[kvAssign[1]] = kvAssign[2].trim();
+          return;
+        }
+        kv._last = trimmed;
+      }
+
+      function applyCommittedEntries(node) {
+        while (node.lastApplied < node.commitIndex && node.lastApplied < node.log.length) {
+          node.lastApplied += 1;
+          const entry = node.log[node.lastApplied - 1];
+          applyCommandToKV(node.kv, entry.command);
+        }
+      }
+
+      function rebuildKVFromLog(node) {
+        node.kv = {};
+        for (let i = 0; i < node.lastApplied && i < node.log.length; i++) {
+          applyCommandToKV(node.kv, node.log[i].command);
+        }
+      }
+
+      function addEvent(category, text, term = null, isVerbose = false) {
+        sim.events.push({
+          id: sim.nextEventId++,
+          time: sim.simTime,
+          category,
+          term,
+          text,
+          isVerbose,
+        });
+        if (sim.events.length > MAX_EVENTS) {
+          sim.events.splice(0, sim.events.length - MAX_EVENTS);
+        }
+      }
+
+      /* =====================================================================
+       * 3. Genuine Raft Consensus State Machine
+       * ===================================================================== */
+      function stepDownToFollower(node, newTerm, reason = null) {
+        const prevRole = node.role;
+        const termChanged = newTerm > node.currentTerm;
+        node.role = 'Follower';
+        if (termChanged) {
+          node.currentTerm = newTerm;
+          node.votedFor = null;
+        }
+        node.votesGranted.clear();
+        node.votesDenied.clear();
+        node.electionElapsed = 0;
+        node.electionTimeout = randomTimeout();
+        if (reason) {
+          addEvent(prevRole === 'Leader' ? 'CONFLICT' : 'ELECTION', reason, newTerm);
+        }
+      }
+
+      function sendPacket(from, to, type, payload) {
+        const jitter = 0.88 + Math.random() * 0.24;
+        const totalDelay = Math.max(40, sim.networkDelay * jitter);
+        const id = sim.nextPacketId++;
+        const targetNode = sim.nodes[to];
+
+        let fate = 'deliver';
+        let dropProgress = 1;
+        let finishAt = sim.simTime + totalDelay;
+
+        if (isLinkCut(from, to)) {
+          fate = 'partitioned';
+          dropProgress = 0.5;
+          finishAt = sim.simTime + totalDelay * dropProgress;
+        } else if (!targetNode || !targetNode.alive) {
+          fate = 'dead_target';
+          dropProgress = 0.84;
+          finishAt = sim.simTime + totalDelay * dropProgress;
+        } else if (Math.random() < sim.packetLoss) {
+          fate = 'lost';
+          dropProgress = 0.44 + Math.random() * 0.24;
+          finishAt = sim.simTime + totalDelay * dropProgress;
+        }
+
+        sim.packets.push({
+          id,
+          from,
+          to,
+          type,
+          payload,
+          startAt: sim.simTime,
+          totalDelay,
+          finishAt,
+          fate,
+          dropProgress,
+        });
+      }
+
+      function startElection(node) {
+        if (!node.alive) return;
+        node.role = 'Candidate';
+        node.currentTerm += 1;
+        node.votedFor = node.id;
+        node.votesGranted = new Set([node.id]);
+        node.votesDenied = new Set();
+        node.electionElapsed = 0;
+        node.electionTimeout = randomTimeout();
+
+        addEvent(
+          'ELECTION',
+          `${node.id} 选举超时，升任 Candidate (T${node.currentTerm}) 并广播 RequestVote`,
+          node.currentTerm
+        );
+
+        const req = {
+          term: node.currentTerm,
+          candidateId: node.id,
+          lastLogIndex: lastLogIndex(node),
+          lastLogTerm: lastLogTerm(node),
+        };
+        for (const peerId of NODE_IDS) {
+          if (peerId !== node.id) {
+            sendPacket(node.id, peerId, 'RequestVote', { ...req });
+          }
+        }
+      }
+
+      function handleRequestVote(receiver, msg, from) {
+        if (msg.term > receiver.currentTerm) {
+          stepDownToFollower(receiver, msg.term);
+        }
+
+        const myLastTerm = lastLogTerm(receiver);
+        const myLastIdx = lastLogIndex(receiver);
+        const isLogAtLeastAsUpToDate =
+          msg.lastLogTerm > myLastTerm ||
+          (msg.lastLogTerm === myLastTerm && msg.lastLogIndex >= myLastIdx);
+
+        const canVote =
+          msg.term === receiver.currentTerm &&
+          (receiver.votedFor === null || receiver.votedFor === msg.candidateId) &&
+          isLogAtLeastAsUpToDate;
+
+        if (canVote) {
+          receiver.votedFor = msg.candidateId;
+          receiver.electionElapsed = 0;
+          receiver.electionTimeout = randomTimeout();
+          addEvent(
+            'VOTE',
+            `${receiver.id} 向 ${msg.candidateId} 投出赞成票 (T${receiver.currentTerm})`,
+            receiver.currentTerm
+          );
+          sendPacket(receiver.id, from, 'VoteGranted', {
+            term: receiver.currentTerm,
+            voteGranted: true,
+          });
+        } else {
+          let reason = '本任期已投票';
+          if (msg.term < receiver.currentTerm) {
+            reason = `候选人任期过旧 (T${msg.term} < T${receiver.currentTerm})`;
+          } else if (!isLogAtLeastAsUpToDate) {
+            reason = `选举安全限制：候选人日志(${msg.lastLogTerm}/${msg.lastLogIndex})不如本地(${myLastTerm}/${myLastIdx})新`;
+          }
+          addEvent(
+            'DROP',
+            `${receiver.id} 拒绝投票给 ${msg.candidateId}：${reason}`,
+            receiver.currentTerm
+          );
+          sendPacket(receiver.id, from, 'VoteDenied', {
+            term: receiver.currentTerm,
+            voteGranted: false,
+            reason,
+          });
+        }
+      }
+
+      function handleRequestVoteReply(candidate, reply, from) {
+        if (reply.term > candidate.currentTerm) {
+          stepDownToFollower(
+            candidate,
+            reply.term,
+            `${candidate.id} 收到 ${from} 更高任期 T${reply.term} 响应，退位为 Follower`
+          );
+          return;
+        }
+        if (candidate.role !== 'Candidate' || reply.term !== candidate.currentTerm) {
+          return;
+        }
+        if (reply.voteGranted) {
+          candidate.votesGranted.add(from);
+          if (candidate.votesGranted.size >= QUORUM) {
+            becomeLeader(candidate);
+          }
+        } else {
+          candidate.votesDenied.add(from);
+        }
+      }
+
+      function becomeLeader(node) {
+        node.role = 'Leader';
+        node.heartbeatElapsed = 0;
+        node.pulseAt = sim.simTime;
+        node.votesGranted.clear();
+        node.votesDenied.clear();
+
+        // Raft §8: Commit a NO-OP barrier in new terms > 1 so stale minority suffixes
+        // and prior-term uncommitted entries resolve deterministically on heal.
+        if (node.currentTerm > 1) {
+          node.log.push({
+            term: node.currentTerm,
+            index: lastLogIndex(node) + 1,
+            command: 'NO-OP',
+          });
+        }
+
+        const nextIdx = lastLogIndex(node) + 1;
+        for (const pid of NODE_IDS) {
+          node.nextIndex[pid] = pid === node.id ? nextIdx : Math.min(nextIdx, lastLogIndex(node) + 1);
+          node.matchIndex[pid] = pid === node.id ? lastLogIndex(node) : 0;
+        }
+        if (node.currentTerm > 1) {
+          // Ensure NO-OP starts unreplicated to peers
+          const prevEnd = lastLogIndex(node);
+          for (const pid of NODE_IDS) {
+            if (pid !== node.id) node.nextIndex[pid] = prevEnd;
+          }
+        }
+
+        addEvent(
+          'LEADER',
+          `${node.id} 赢得多数派选票，当选 T${node.currentTerm} Leader！`,
+          node.currentTerm
+        );
+        broadcastAppendEntries(node);
+      }
+
+      function sendAppendEntriesToPeer(leader, peerId) {
+        const nextIdx = Math.max(1, leader.nextIndex[peerId] ?? 1);
+        const prevLogIndex = nextIdx - 1;
+        const prevLogTerm = logTermAt(leader, prevLogIndex);
+        const entries = leader.log.slice(prevLogIndex).map((e) => ({ ...e }));
+        const rpcType = entries.length > 0 ? 'AppendEntries' : 'Heartbeat';
+
+        if (rpcType === 'Heartbeat') {
+          addEvent(
+            'HB',
+            `${leader.id} -> ${peerId} 发送 Heartbeat (T${leader.currentTerm}, C=${leader.commitIndex})`,
+            leader.currentTerm,
+            true
+          );
+        }
+
+        sendPacket(leader.id, peerId, rpcType, {
+          term: leader.currentTerm,
+          leaderId: leader.id,
+          prevLogIndex,
+          prevLogTerm,
+          entries,
+          leaderCommit: leader.commitIndex,
+        });
+      }
+
+      function broadcastAppendEntries(leader) {
+        if (!leader.alive || leader.role !== 'Leader') return;
+        for (const peerId of NODE_IDS) {
+          if (peerId !== leader.id) {
+            sendAppendEntriesToPeer(leader, peerId);
+          }
+        }
+      }
+
+      function handleAppendEntries(receiver, msg, from) {
+        if (msg.term < receiver.currentTerm) {
+          sendPacket(receiver.id, from, 'AppendAck', {
+            term: receiver.currentTerm,
+            success: false,
+            matchIndex: 0,
+            isHeartbeat: msg.entries.length === 0,
+          });
+          return;
+        }
+
+        const wasLeader = receiver.role === 'Leader';
+        const hadHigherTerm = msg.term > receiver.currentTerm;
+        if (hadHigherTerm || receiver.role !== 'Follower') {
+          stepDownToFollower(
+            receiver,
+            msg.term,
+            wasLeader
+              ? `${receiver.id} 收到新主 ${msg.leaderId} 的更高任期 T${msg.term} 心跳，立即自动退位为 Follower！`
+              : null
+          );
+        }
+
+        receiver.electionElapsed = 0;
+        receiver.electionTimeout = randomTimeout();
+
+        // Consistency check at prevLogIndex
+        if (msg.prevLogIndex > 0) {
+          const localPrevTerm = logTermAt(receiver, msg.prevLogIndex);
+          if (msg.prevLogIndex > lastLogIndex(receiver) || localPrevTerm !== msg.prevLogTerm) {
+            if (msg.prevLogIndex <= lastLogIndex(receiver)) {
+              for (let k = msg.prevLogIndex; k <= lastLogIndex(receiver); k++) {
+                receiver.conflictIndices.add(k);
+              }
+              addEvent(
+                'CONFLICT',
+                `${receiver.id} 检测到日志在 #${msg.prevLogIndex} 处冲突 (本地 T${localPrevTerm} ≠ 新主 T${msg.prevLogTerm})，准备回退覆写`,
+                receiver.currentTerm
+              );
+            }
+            sendPacket(receiver.id, from, 'AppendAck', {
+              term: receiver.currentTerm,
+              success: false,
+              conflictIndex: Math.min(msg.prevLogIndex, lastLogIndex(receiver) + 1),
+              isHeartbeat: msg.entries.length === 0,
+            });
+            return;
+          }
+        }
+
+        // Append & overwrite conflicting suffixes
+        let overwrittenCount = 0;
+        let appendedCount = 0;
+        for (let i = 0; i < msg.entries.length; i++) {
+          const incoming = msg.entries[i];
+          const pos = incoming.index - 1;
+          if (pos < receiver.log.length) {
+            if (receiver.log[pos].term !== incoming.term) {
+              overwrittenCount = receiver.log.length - pos;
+              receiver.log.length = pos;
+              receiver.log.push({ ...incoming });
+              appendedCount += 1;
+            }
+          } else {
+            receiver.log.push({ ...incoming });
+            appendedCount += 1;
+          }
+        }
+
+        if (overwrittenCount > 0) {
+          addEvent(
+            'CONFLICT',
+            `${receiver.id} 被新主 ${msg.leaderId} 权威日志强制覆写回滚 ${overwrittenCount} 条分叉未提交条目，实现一致性追平！`,
+            receiver.currentTerm
+          );
+        } else if (appendedCount > 0) {
+          const firstIdx = msg.entries[0].index;
+          const lastIdx = msg.entries[msg.entries.length - 1].index;
+          const rangeLabel = firstIdx === lastIdx ? `#${firstIdx}` : `#${firstIdx}..#${lastIdx}`;
+          addEvent(
+            'CLIENT',
+            `${receiver.id} 复制日志 ${rangeLabel} (${msg.entries[msg.entries.length - 1].command})`,
+            receiver.currentTerm
+          );
+        }
+
+        // Clear resolved conflict markers up to new match point
+        const matchIdx = msg.prevLogIndex + msg.entries.length;
+        for (const cIdx of Array.from(receiver.conflictIndices)) {
+          if (cIdx <= matchIdx || cIdx > lastLogIndex(receiver)) {
+            receiver.conflictIndices.delete(cIdx);
+          }
+        }
+
+        if (msg.leaderCommit > receiver.commitIndex) {
+          const prevCommit = receiver.commitIndex;
+          receiver.commitIndex = Math.min(msg.leaderCommit, lastLogIndex(receiver));
+          applyCommittedEntries(receiver);
+          if (receiver.commitIndex > prevCommit) {
+            addEvent(
+              'COMMIT',
+              `${receiver.id} 推进 commitIndex -> #${receiver.commitIndex} 并应用至状态机`,
+              receiver.currentTerm,
+              true
+            );
+          }
+        }
+
+        sendPacket(receiver.id, from, 'AppendAck', {
+          term: receiver.currentTerm,
+          success: true,
+          matchIndex: matchIdx,
+          isHeartbeat: msg.entries.length === 0,
+        });
+      }
+
+      function advanceLeaderCommitIndex(leader) {
+        for (let n = lastLogIndex(leader); n > leader.commitIndex; n--) {
+          const entry = leader.log[n - 1];
+          if (!entry || entry.term !== leader.currentTerm) continue;
+
+          let count = 1; // Leader itself
+          for (const pid of NODE_IDS) {
+            if (pid !== leader.id && (leader.matchIndex[pid] || 0) >= n) {
+              count += 1;
+            }
+          }
+          if (count >= QUORUM) {
+            leader.commitIndex = n;
+            applyCommittedEntries(leader);
+            addEvent(
+              'COMMIT',
+              `Leader ${leader.id} 达成多数派确认 (${count}/5)，提交 #${n} (${entry.command})，全局 CommitIndex = #${n}`,
+              leader.currentTerm
+            );
+            // Propagate commitIndex promptly so followers visually turn solid emerald
+            broadcastAppendEntries(leader);
+            break;
+          }
+        }
+      }
+
+      function handleAppendAck(leader, reply, from) {
+        if (reply.term > leader.currentTerm) {
+          stepDownToFollower(
+            leader,
+            reply.term,
+            `${leader.id} 收到 ${from} 更高任期 T${reply.term} 回复，自动退位为 Follower`
+          );
+          return;
+        }
+        if (leader.role !== 'Leader' || reply.term !== leader.currentTerm) return;
+
+        if (reply.success) {
+          const prevMatch = leader.matchIndex[from] || 0;
+          leader.matchIndex[from] = Math.max(prevMatch, reply.matchIndex);
+          leader.nextIndex[from] = leader.matchIndex[from] + 1;
+          advanceLeaderCommitIndex(leader);
+
+          // If peer still lags behind leader's log, send next batch right away
+          if (leader.nextIndex[from] <= lastLogIndex(leader)) {
+            sendAppendEntriesToPeer(leader, from);
+          }
+        } else {
+          const curNext = leader.nextIndex[from] || 1;
+          leader.nextIndex[from] = Math.max(1, Math.min(curNext - 1, reply.conflictIndex || curNext - 1));
+          sendAppendEntriesToPeer(leader, from);
+        }
+      }
+
+      function handleRpcDelivery(pkt) {
+        const target = sim.nodes[pkt.to];
+        if (!target || !target.alive) return;
+
+        switch (pkt.type) {
+          case 'RequestVote':
+            handleRequestVote(target, pkt.payload, pkt.from);
+            break;
+          case 'VoteGranted':
+          case 'VoteDenied':
+            handleRequestVoteReply(target, pkt.payload, pkt.from);
+            break;
+          case 'Heartbeat':
+          case 'AppendEntries':
+            handleAppendEntries(target, pkt.payload, pkt.from);
+            break;
+          case 'AppendAck':
+            handleAppendAck(target, pkt.payload, pkt.from);
+            break;
+        }
+      }
+
+      function advanceSimBy(dtMs) {
+        if (dtMs <= 0) return;
+        sim.simTime += dtMs;
+
+        // 1. Node timers
+        for (const id of NODE_IDS) {
+          const node = sim.nodes[id];
+          if (!node.alive) continue;
+
+          if (node.role === 'Leader') {
+            node.heartbeatElapsed += dtMs;
+            if (node.heartbeatElapsed >= HEARTBEAT_INTERVAL) {
+              node.heartbeatElapsed = 0;
+              broadcastAppendEntries(node);
+            }
+          } else {
+            node.electionElapsed += dtMs;
+            if (node.electionElapsed >= node.electionTimeout) {
+              startElection(node);
+            }
+          }
+        }
+
+        // 2. Packet arrivals / mid-flight drops
+        const remaining = [];
+        for (const pkt of sim.packets) {
+          // If link was cut or target crashed while in-flight
+          if (pkt.fate === 'deliver') {
+            if (isLinkCut(pkt.from, pkt.to)) {
+              const progress = Math.min(0.92, (sim.simTime - pkt.startAt) / pkt.totalDelay);
+              sim.dropEffects.push({
+                from: pkt.from,
+                to: pkt.to,
+                progress,
+                label: '分区阻断',
+                color: '#ef4444',
+                createdAt: sim.simTime,
+              });
+              continue;
+            }
+            if (!sim.nodes[pkt.to].alive) {
+              const progress = Math.min(0.86, (sim.simTime - pkt.startAt) / pkt.totalDelay);
+              sim.dropEffects.push({
+                from: pkt.from,
+                to: pkt.to,
+                progress,
+                label: '节点宕机',
+                color: '#ef4444',
+                createdAt: sim.simTime,
+              });
+              continue;
+            }
+          }
+
+          if (sim.simTime >= pkt.finishAt) {
+            if (pkt.fate === 'deliver') {
+              handleRpcDelivery(pkt);
+            } else {
+              const labelMap = {
+                partitioned: '分区阻断',
+                dead_target: '宕机不可达',
+                lost: '随机丢包',
+              };
+              const colorMap = {
+                partitioned: '#ef4444',
+                dead_target: '#f87171',
+                lost: '#f59e0b',
+              };
+              if (pkt.fate === 'lost') {
+                addEvent(
+                  'DROP',
+                  `数据包丢失：${pkt.from} -> ${pkt.to} [${pkt.type}]`,
+                  pkt.payload?.term ?? null
+                );
+              }
+              sim.dropEffects.push({
+                from: pkt.from,
+                to: pkt.to,
+                progress: pkt.dropProgress,
+                label: labelMap[pkt.fate] || '丢弃',
+                color: colorMap[pkt.fate] || '#ef4444',
+                createdAt: sim.simTime,
+              });
+            }
+          } else {
+            remaining.push(pkt);
+          }
+        }
+        sim.packets = remaining;
+
+        // 3. Cleanup expired visual drop effects
+        sim.dropEffects = sim.dropEffects.filter((e) => sim.simTime - e.createdAt < 560);
+      }
+
+      /* =====================================================================
+       * 4. Client Commands, Partition & Crash Helpers
+       * ===================================================================== */
+      function getAliveLeaders() {
+        return NODE_IDS.map((id) => sim.nodes[id])
+          .filter((n) => n.alive && n.role === 'Leader')
+          .sort((a, b) => b.currentTerm - a.currentTerm);
+      }
+
+      function getHighestTermLeader() {
+        const leaders = getAliveLeaders();
+        return leaders.length > 0 ? leaders[0] : null;
+      }
+
+      function findMinorityLeader() {
+        const leaders = getAliveLeaders();
+        if (leaders.length >= 2) {
+          return leaders[leaders.length - 1];
+        }
+        if (leaders.length === 1) {
+          const comp = getConnectedComponent(leaders[0].id);
+          if (comp.size < QUORUM) return leaders[0];
+        }
+        return null;
+      }
+
+      function getConnectedComponent(startId) {
+        const visited = new Set();
+        if (!sim.nodes[startId]?.alive) return visited;
+        const queue = [startId];
+        visited.add(startId);
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          for (const nxt of NODE_IDS) {
+            if (!visited.has(nxt) && sim.nodes[nxt].alive && !isLinkCut(cur, nxt)) {
+              visited.add(nxt);
+              queue.push(nxt);
+            }
+          }
+        }
+        return visited;
+      }
+
+      function submitClientCommand(command, targetNodeId = null) {
+        const cmd = String(command || '').trim();
+        if (!cmd) return false;
+
+        let target = targetNodeId ? sim.nodes[targetNodeId] : getHighestTermLeader();
+        if (!target || !target.alive || target.role !== 'Leader') {
+          showFeedback('当前无可用 Leader，写入被拒绝');
+          addEvent('FAULT', `客户端写入 "${cmd}" 失败：集群当前无存活 Leader`);
+          return false;
+        }
+
+        const entry = {
+          term: target.currentTerm,
+          index: lastLogIndex(target) + 1,
+          command: cmd,
+        };
+        target.log.push(entry);
+        target.matchIndex[target.id] = entry.index;
+        target.heartbeatElapsed = 0;
+
+        const comp = getConnectedComponent(target.id);
+        const isMinority = comp.size < QUORUM;
+        addEvent(
+          isMinority ? 'CONFLICT' : 'CLIENT',
+          `客户端向 ${target.id} (T${target.currentTerm}${isMinority ? ' · 少数派孤岛' : ''}) 提交日志 #${entry.index}: ${cmd}`,
+          target.currentTerm
+        );
+        showFeedback(
+          isMinority
+            ? `脏写 ${target.id} #${entry.index}`
+            : `写入 ${target.id} #${entry.index}`
+        );
+
+        broadcastAppendEntries(target);
+        return true;
+      }
+
+      function showFeedback(msg) {
+        const el = document.getElementById('client-feedback');
+        el.textContent = msg;
+        clearTimeout(sim.feedbackTimer);
+        sim.feedbackTimer = setTimeout(() => {
+          el.textContent = '';
+        }, 3200);
+      }
+
+      function toggleNodePower(nodeId) {
+        const node = sim.nodes[nodeId];
+        if (!node) return;
+        if (node.alive) {
+          node.alive = false;
+          node.role = 'Follower';
+          node.votesGranted.clear();
+          node.votesDenied.clear();
+          node.electionElapsed = 0;
+          node.heartbeatElapsed = 0;
+          addEvent('FAULT', `${nodeId} 节点电源切断，模拟宕机离线！`, node.currentTerm);
+        } else {
+          node.alive = true;
+          node.role = 'Follower';
+          // Persistent currentTerm, votedFor, log remain intact; volatile indices rebuild
+          node.commitIndex = 0;
+          node.lastApplied = 0;
+          rebuildKVFromLog(node);
+          node.electionElapsed = 0;
+          node.electionTimeout = randomTimeout();
+          node.heartbeatElapsed = 0;
+          addEvent('ELECTION', `${nodeId} 重启上线 (保留持久化 T${node.currentTerm}, 日志 ${node.log.length} 条)`, node.currentTerm);
+        }
+        renderAll();
+      }
+
+      function toggleSingleLink(a, b) {
+        const key = linkKey(a, b);
+        sim.partitionGroupA = null;
+        if (sim.cuts.has(key)) {
+          sim.cuts.delete(key);
+          addEvent('ELECTION', `网络链路 ${a} ↔ ${b} 已恢复连通`);
+        } else {
+          sim.cuts.add(key);
+          addEvent('FAULT', `网络链路 ${a} ✂ ${b} 被手动切断`);
+        }
+        renderAll();
+      }
+
+      function applyTwoGroupPartition(groupAIds, label) {
+        const setA = new Set(groupAIds);
+        sim.cuts.clear();
+        for (const [a, b] of ALL_LINKS) {
+          if (setA.has(a) !== setA.has(b)) {
+            sim.cuts.add(linkKey(a, b));
+          }
+        }
+        sim.partitionGroupA = setA;
+        const groupB = NODE_IDS.filter((id) => !setA.has(id));
+        addEvent('FAULT', `注入脑裂网络分区：[${Array.from(setA).join(',')}] ✂ [${groupB.join(',')}] (${label})`);
+        renderAll();
+      }
+
+      function healAllPartitions() {
+        if (sim.cuts.size === 0) return;
+        sim.cuts.clear();
+        sim.partitionGroupA = null;
+        addEvent('LEADER', '网络分区已愈合，全集群链路恢复连通！');
+        // Prompt immediate heartbeat/sync from alive leaders so healing manifests rapidly
+        for (const leader of getAliveLeaders()) {
+          leader.heartbeatElapsed = HEARTBEAT_INTERVAL;
+        }
+        renderAll();
+      }
+
+      function healAllNodesAndLinks() {
+        let changed = false;
+        for (const id of NODE_IDS) {
+          if (!sim.nodes[id].alive) {
+            toggleNodePower(id);
+            changed = true;
+          }
+        }
+        if (sim.cuts.size > 0) {
+          healAllPartitions();
+          changed = true;
+        }
+        if (!changed) {
+          showFeedback('所有节点与链路均处于健康状态');
+        }
+      }
+
+      /* =====================================================================
+       * 5. Bootstrapping & Reset
+       * ===================================================================== */
+      function initCluster(warmBoot = true) {
+        sim.simTime = 0;
+        sim.packets = [];
+        sim.dropEffects = [];
+        sim.cuts.clear();
+        sim.partitionGroupA = null;
+        sim.events = [];
+        sim.nextPacketId = 1;
+        sim.nextEventId = 1;
+        sim.selectedNode = 'S1';
+        sim.preferredLeaderTarget = null;
+        sim.sampleCmdCursor = 0;
+
+        for (const id of NODE_IDS) {
+          // On warm boot, keep S1's randomized timeout slightly earlier (still strictly in 1.5s-3.0s)
+          // so S1 wins initial Term 1 reliably, making [S1,S2] vs [S3,S4,S5] split-brain immediately intuitive.
+          const tOut = warmBoot
+            ? (id === 'S1' ? randomTimeout(1510, 1660) : randomTimeout(2150, 2950))
+            : randomTimeout();
+          sim.nodes[id] = createNode(id, tOut);
+        }
+
+        if (warmBoot) {
+          addEvent('ELECTION', '集群启动：5 节点初始化为 Follower (随机超时 1.5s–3.0s)');
+          // Run genuine Raft simulation synchronously to complete initial election + 2 sample log replications
+          let guard = 0;
+          let sample1Sent = false;
+          let sample2Sent = false;
+          while (guard < 420) {
+            guard += 1;
+            advanceSimBy(20);
+            const leader = getHighestTermLeader();
+            if (leader && !sample1Sent) {
+              sample1Sent = true;
+              submitClientCommand('SET alpha=1', leader.id);
+            }
+            if (leader && sample1Sent && !sample2Sent && leader.commitIndex >= 1) {
+              sample2Sent = true;
+              submitClientCommand('SET mode=raft', leader.id);
+            }
+            if (
+              sample2Sent &&
+              NODE_IDS.every((id) => sim.nodes[id].commitIndex >= 2 && sim.nodes[id].lastApplied >= 2)
+            ) {
+              // Advance just enough for final AppendAck to settle cleanly and kick one heartbeat wave
+              advanceSimBy(120);
+              const curLeader = getHighestTermLeader();
+              if (curLeader) broadcastAppendEntries(curLeader);
+              break;
+            }
+          }
+          document.getElementById('cmd-input').value = SAMPLE_COMMANDS[0];
+        } else {
+          addEvent('ELECTION', '集群已重置为 Term 0，观测新一轮随机选举超时竞选');
+        }
+        renderAll();
+      }
+
+      /* =====================================================================
+       * 6. Conflict Detection & Matrix State Classifier
+       * ===================================================================== */
+      function getSlotState(node, idx) {
+        if (idx > node.log.length) return 'empty';
+        const entry = node.log[idx - 1];
+        if (node.commitIndex >= idx) return 'committed';
+        if (node.conflictIndices.has(idx)) return 'conflict';
+
+        // Check if any committed entry or higher-term entry at idx differs
+        let committedRef = null;
+        let maxTermAtIdx = entry.term;
+        for (const id of NODE_IDS) {
+          const peer = sim.nodes[id];
+          if (peer.log.length >= idx) {
+            const pe = peer.log[idx - 1];
+            if (peer.commitIndex >= idx) committedRef = pe;
+            if (pe.term > maxTermAtIdx) maxTermAtIdx = pe.term;
+          }
+        }
+        if (
+          committedRef &&
+          (entry.term !== committedRef.term || entry.command !== committedRef.command)
+        ) {
+          return 'conflict';
+        }
+        if (entry.term < maxTermAtIdx) {
+          return 'conflict';
+        }
+        return 'uncommitted';
+      }
+
+      /* =====================================================================
+       * 7. SVG & DOM Rendering
+       * ===================================================================== */
+      const svgLinks = document.getElementById('layer-links');
+      const svgPartition = document.getElementById('layer-partition');
+      const svgRings = document.getElementById('layer-rings');
+      const svgPackets = document.getElementById('layer-packets');
+      const nodesOverlay = document.getElementById('nodes-overlay');
+
+      let domBuilt = false;
+      const linkElements = {};
+      const nodeDom = {};
+      const ringDom = {};
+
+      function buildStaticStageDom() {
+        if (domBuilt) return;
+        domBuilt = true;
+
+        // 1. Links
+        for (const [a, b] of ALL_LINKS) {
+          const key = linkKey(a, b);
+          const pa = NODE_POS[a];
+          const pb = NODE_POS[b];
+          const mx = (pa.x + pb.x) / 2;
+          const my = (pa.y + pb.y) / 2;
+
+          const dx = pb.x - pa.x;
+          const dy = pb.y - pa.y;
+          const segLen = Math.hypot(dx, dy);
+          const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+          const hitLen = Math.max(28, segLen - 116);
+
+          const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          g.setAttribute('class', 'link-group');
+          g.setAttribute('role', 'button');
+          g.setAttribute('tabindex', '0');
+          g.setAttribute('aria-label', `切换链路 ${a} 与 ${b}`);
+
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          line.setAttribute('class', 'link-line');
+          line.setAttribute('x1', pa.x);
+          line.setAttribute('y1', pa.y);
+          line.setAttribute('x2', pb.x);
+          line.setAttribute('y2', pb.y);
+
+          const hit = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          hit.setAttribute('class', 'link-hit');
+          hit.setAttribute('x', (-hitLen / 2).toFixed(1));
+          hit.setAttribute('y', '-10');
+          hit.setAttribute('width', hitLen.toFixed(1));
+          hit.setAttribute('height', '20');
+          hit.setAttribute('rx', '6');
+          hit.setAttribute('transform', `translate(${mx.toFixed(1)}, ${my.toFixed(1)}) rotate(${angleDeg.toFixed(2)})`);
+
+          const hoverDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          hoverDot.setAttribute('class', 'link-hover-dot');
+          hoverDot.setAttribute('cx', mx.toFixed(1));
+          hoverDot.setAttribute('cy', my.toFixed(1));
+          hoverDot.setAttribute('r', '7');
+
+          const cutBadge = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          cutBadge.setAttribute('class', 'link-cut-badge hidden');
+          cutBadge.innerHTML = `
+            <circle cx="${mx}" cy="${my}" r="9" fill="#1f1116" stroke="#ef4444" stroke-width="1.4"></circle>
+            <text x="${mx}" y="${my + 3.5}" text-anchor="middle" fill="#fca5a5" font-size="10" font-weight="700">✕</text>
+          `;
+
+          g.append(line, hit, hoverDot, cutBadge);
+          g.addEventListener('click', () => toggleSingleLink(a, b));
+          g.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              toggleSingleLink(a, b);
+            }
+          });
+
+          svgLinks.appendChild(g);
+          linkElements[key] = { g, cutBadge };
+        }
+
+        // 2. Per-node SVG rings & HTML cards
+        for (const id of NODE_IDS) {
+          const pos = NODE_POS[id];
+
+          const rg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          rg.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
+
+          const halo = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          halo.setAttribute('class', 'leader-pulse-circle hidden');
+          halo.setAttribute('cx', '0');
+          halo.setAttribute('cy', '0');
+          halo.setAttribute('r', '48');
+
+          const bgCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          bgCircle.setAttribute('cx', '0');
+          bgCircle.setAttribute('cy', '0');
+          bgCircle.setAttribute('r', String(RING_R));
+          bgCircle.setAttribute('fill', '#111827');
+          bgCircle.setAttribute('stroke', 'rgba(148, 163, 184, 0.20)');
+          bgCircle.setAttribute('stroke-width', '5');
+
+          const arc = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          arc.setAttribute('cx', '0');
+          arc.setAttribute('cy', '0');
+          arc.setAttribute('r', String(RING_R));
+          arc.setAttribute('fill', 'none');
+          arc.setAttribute('stroke', '#38bdf8');
+          arc.setAttribute('stroke-width', '5');
+          arc.setAttribute('stroke-linecap', 'round');
+          arc.setAttribute('transform', 'rotate(-90)');
+          arc.setAttribute('stroke-dasharray', RING_CIRC.toFixed(2));
+          arc.setAttribute('stroke-dashoffset', '0');
+
+          const crown = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          crown.setAttribute('class', 'hidden');
+          crown.setAttribute('transform', 'translate(0, -55)');
+          crown.innerHTML = `
+            <path d="M-12 5 L-14 -7 L-6 -1 L0 -10 L6 -1 L14 -7 L12 5 Z" fill="#fbbf24" stroke="#fef3c7" stroke-width="1.1" stroke-linejoin="round"></path>
+          `;
+
+          const deadCross = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          deadCross.setAttribute('class', 'hidden');
+          deadCross.innerHTML = `
+            <line x1="-22" y1="-22" x2="22" y2="22" stroke="#ef4444" stroke-width="4" stroke-linecap="round" opacity="0.78"></line>
+            <line x1="22" y1="-22" x2="-22" y2="22" stroke="#ef4444" stroke-width="4" stroke-linecap="round" opacity="0.78"></line>
+          `;
+
+          rg.append(halo, bgCircle, arc, crown, deadCross);
+          svgRings.appendChild(rg);
+          ringDom[id] = { halo, bgCircle, arc, crown, deadCross };
+
+          // HTML Pod overlaid precisely at vertex
+          const pod = document.createElement('div');
+          pod.className = 'node-pod role-Follower';
+          pod.id = `node-pod-${id}`;
+          pod.style.left = `${(pos.x / VIEW_W) * 100}%`;
+          pod.style.top = `${(pos.y / VIEW_H) * 100}%`;
+
+          pod.innerHTML = `
+            <div class="node-ring-hotspot" data-select="${id}">
+              <span class="node-id-label">${id}</span>
+              <span class="node-role-tag" id="role-${id}">Follower</span>
+              <span class="node-timer-text" id="timer-${id}">2.0s</span>
+              <button type="button" class="power-btn" id="power-${id}" data-power="${id}" aria-label="切换 ${id} 电源" title="点击模拟 ${id} 宕机 / 重启">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                  <path d="M12 3v9"></path>
+                  <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+                </svg>
+              </button>
+            </div>
+            <div class="node-meta-row">
+              <div class="node-meta-pill" data-select="${id}" id="meta-${id}">
+                <span>T:0</span><span>C:0</span><span>L:0</span>
+              </div>
+              <button type="button" class="node-write-btn hidden" id="write-${id}" data-write="${id}">+ 写此主</button>
+            </div>
+          `;
+
+          pod.querySelector(`#power-${id}`).addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            toggleNodePower(id);
+          });
+
+          pod.querySelector(`#write-${id}`).addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const cmd = document.getElementById('cmd-input').value.trim() || nextSuggestedCommand();
+            if (submitClientCommand(cmd, id)) {
+              advanceSampleInput();
+              renderAll();
+            }
+          });
+
+          pod.querySelectorAll('[data-select]').forEach((el) => {
+            el.addEventListener('click', () => {
+              sim.selectedNode = id;
+              renderAll();
+            });
+          });
+
+          nodesOverlay.appendChild(pod);
+          nodeDom[id] = {
+            pod,
+            roleEl: pod.querySelector(`#role-${id}`),
+            timerEl: pod.querySelector(`#timer-${id}`),
+            metaEl: pod.querySelector(`#meta-${id}`),
+            writeBtn: pod.querySelector(`#write-${id}`),
+            powerBtn: pod.querySelector(`#power-${id}`),
+          };
+        }
+      }
+
+      function renderPartitionWall() {
+        svgPartition.innerHTML = '';
+        if (sim.cuts.size === 0) return;
+
+        // Check if nodes cleanly split into 2+ components with a nice separator line
+        let groupA = null;
+        if (sim.partitionGroupA && sim.partitionGroupA.size > 0 && sim.partitionGroupA.size < NODE_IDS.length) {
+          groupA = sim.partitionGroupA;
+        } else {
+          // Detect connected components across cuts alone (ignoring alive/dead so wall reflects link topology)
+          const compA = new Set(['S1']);
+          const q = ['S1'];
+          while (q.length > 0) {
+            const c = q.shift();
+            for (const nxt of NODE_IDS) {
+              if (!compA.has(nxt) && !isLinkCut(c, nxt)) {
+                compA.add(nxt);
+                q.push(nxt);
+              }
+            }
+          }
+          if (compA.size > 0 && compA.size < NODE_IDS.length) {
+            // Check that ALL cross edges are indeed cut
+            const allCrossCut = ALL_LINKS.every(([a, b]) => compA.has(a) === compA.has(b) || isLinkCut(a, b));
+            if (allCrossCut) groupA = compA;
+          }
+        }
+
+        if (!groupA) return;
+
+        // Compute geometric hyperplane bisecting groupA and groupB centroids
+        let ax = 0, ay = 0, ac = 0, bx = 0, by = 0, bc = 0;
+        for (const id of NODE_IDS) {
+          if (groupA.has(id)) {
+            ax += NODE_POS[id].x;
+            ay += NODE_POS[id].y;
+            ac += 1;
+          } else {
+            bx += NODE_POS[id].x;
+            by += NODE_POS[id].y;
+            bc += 1;
+          }
+        }
+        ax /= ac; ay /= ac; bx /= bc; by /= bc;
+        const mx = (ax + bx) / 2;
+        const my = (ay + by) / 2;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len = Math.hypot(dx, dy) || 1;
+        // Normal vector perpendicular to (dx, dy)
+        const nx = -dy / len;
+        const ny = dx / len;
+        const span = 212;
+
+        const x1 = mx - nx * span;
+        const y1 = my - ny * span;
+        const x2 = mx + nx * span;
+        const y2 = my + ny * span;
+
+        const glow = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        glow.setAttribute('class', 'partition-wall-glow');
+        glow.setAttribute('x1', x1);
+        glow.setAttribute('y1', y1);
+        glow.setAttribute('x2', x2);
+        glow.setAttribute('y2', y2);
+
+        const wall = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        wall.setAttribute('class', 'partition-wall-line');
+        wall.setAttribute('x1', x1);
+        wall.setAttribute('y1', y1);
+        wall.setAttribute('x2', x2);
+        wall.setAttribute('y2', y2);
+
+        // Place label badge near the top end of the laser wall to stay clear of central packets
+        const topPt = y1 <= y2 ? { x: x1, y: y1 } : { x: x2, y: y2 };
+        const tagX = Math.max(70, Math.min(VIEW_W - 70, topPt.x + (mx - topPt.x) * 0.14));
+        const tagY = Math.max(18, Math.min(VIEW_H - 18, topPt.y + (my - topPt.y) * 0.14));
+
+        const tag = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        tag.setAttribute('transform', `translate(${tagX.toFixed(1)}, ${tagY.toFixed(1)})`);
+        tag.innerHTML = `
+          <rect x="-56" y="-11" width="112" height="22" rx="11" fill="#2a0e14" stroke="#ef4444" stroke-width="1.4"></rect>
+          <text x="0" y="3.5" text-anchor="middle" fill="#fecaca" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">脑裂激光墙 SPLIT</text>
+        `;
+
+        svgPartition.append(glow, wall, tag);
+      }
+
+      function renderLinksAndNodes() {
+        for (const [a, b] of ALL_LINKS) {
+          const key = linkKey(a, b);
+          const cut = isLinkCut(a, b);
+          const el = linkElements[key];
+          el.g.classList.toggle('is-cut', cut);
+          el.cutBadge.classList.toggle('hidden', !cut);
+        }
+
+        const leaders = getAliveLeaders();
+        const isSplitBrain = leaders.length >= 2;
+
+        for (const id of NODE_IDS) {
+          const n = sim.nodes[id];
+          const dom = nodeDom[id];
+          const ring = ringDom[id];
+
+          dom.pod.className = `node-pod role-${n.role}${n.alive ? '' : ' is-dead'}${sim.selectedNode === id ? ' is-selected' : ''}`;
+          dom.roleEl.textContent = !n.alive ? '宕机' : n.role;
+
+          if (!n.alive) {
+            dom.timerEl.textContent = 'POWER OFF';
+            ring.arc.setAttribute('stroke-dashoffset', String(RING_CIRC));
+            ring.arc.setAttribute('stroke', '#334155');
+            ring.halo.classList.add('hidden');
+            ring.crown.classList.add('hidden');
+            ring.deadCross.classList.remove('hidden');
+            dom.powerBtn.title = `重启 ${id}`;
+          } else if (n.role === 'Leader') {
+            const comp = getConnectedComponent(id);
+            dom.timerEl.textContent = comp.size < QUORUM ? '孤岛旧主' : 'HB 运行中';
+            ring.arc.setAttribute('stroke-dashoffset', '0');
+            ring.arc.setAttribute('stroke', '#fbbf24');
+            ring.halo.classList.remove('hidden');
+            ring.crown.classList.remove('hidden');
+            ring.deadCross.classList.add('hidden');
+            dom.powerBtn.title = `点击模拟 ${id} 宕机`;
+          } else {
+            const remainMs = Math.max(0, n.electionTimeout - n.electionElapsed);
+            const frac = Math.max(0, Math.min(1, remainMs / n.electionTimeout));
+            const offset = RING_CIRC * (1 - frac);
+            dom.timerEl.textContent =
+              n.role === 'Candidate'
+                ? `${(remainMs / 1000).toFixed(1)}s·${n.votesGranted.size}/${QUORUM}票`
+                : `${(remainMs / 1000).toFixed(2)}s`;
+            ring.arc.setAttribute('stroke-dashoffset', offset.toFixed(2));
+            ring.arc.setAttribute('stroke', n.role === 'Candidate' ? '#22d3ee' : '#38bdf8');
+            ring.halo.classList.add('hidden');
+            ring.crown.classList.add('hidden');
+            ring.deadCross.classList.add('hidden');
+            dom.powerBtn.title = `点击模拟 ${id} 宕机`;
+          }
+
+          const voteLabel = n.votedFor ? n.votedFor : '-';
+          dom.metaEl.innerHTML = `<span>T:${n.currentTerm}</span><span>V:${voteLabel}</span><span>C:${n.commitIndex}</span>`;
+
+          // Show quick "+ 写此主" when multiple leaders exist or when node is an isolated leader
+          const comp = getConnectedComponent(id);
+          const showWrite = n.alive && n.role === 'Leader' && (isSplitBrain || comp.size < QUORUM);
+          dom.writeBtn.classList.toggle('hidden', !showWrite);
+          if (showWrite) {
+            dom.writeBtn.textContent = comp.size < QUORUM ? '+ 写入脏日志' : '+ 写此主';
+          }
+        }
+      }
+
+      function packetStyle(pkt) {
+        switch (pkt.type) {
+          case 'RequestVote':
+            return { color: '#22d3ee', text: `RV T${pkt.payload.term}`, r: 6, isHb: false };
+          case 'VoteGranted':
+            return { color: '#34d399', text: 'VOTE ✓', r: 6, isHb: false };
+          case 'VoteDenied':
+            return { color: '#f87171', text: 'DENY ✕', r: 5, isHb: false };
+          case 'Heartbeat':
+            return { color: '#fde047', text: '', r: 3.8, isHb: true };
+          case 'AppendEntries': {
+            const first = pkt.payload.entries[0];
+            return { color: '#fb923c', text: `AE #${first.index}`, r: 6.5, isHb: false };
+          }
+          case 'AppendAck':
+            return pkt.payload.isHeartbeat
+              ? { color: 'rgba(248, 250, 252, 0.55)', text: '', r: 3.2, isHb: true }
+              : { color: '#f8fafc', text: pkt.payload.success ? 'ACK ✓' : 'NAK ↩', r: 5.5, isHb: false };
+          default:
+            return { color: '#94a3b8', text: pkt.type, r: 5, isHb: false };
+        }
+      }
+
+      function renderPackets() {
+        const parts = [];
+        for (const pkt of sim.packets) {
+          const pA = NODE_POS[pkt.from];
+          const pB = NODE_POS[pkt.to];
+          const dx = pB.x - pA.x;
+          const dy = pB.y - pA.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const ux = dx / len;
+          const uy = dy / len;
+          // Right-hand lane offset so outbound and reply packets never collide
+          const lane = 8;
+          const ox = -uy * lane;
+          const oy = ux * lane;
+
+          const t = Math.max(0, Math.min(1, (sim.simTime - pkt.startAt) / pkt.totalDelay));
+          // Start/end slightly outside node circle edge
+          const startMargin = 48;
+          const usableLen = Math.max(20, len - startMargin * 2);
+          const dist = startMargin + usableLen * t;
+          const x = pA.x + ux * dist + ox;
+          const y = pA.y + uy * dist + oy;
+
+          const st = packetStyle(pkt);
+          if (st.isHb) {
+            parts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${st.r}" fill="${st.color}" opacity="0.72"></circle>`);
+          } else {
+            parts.push(
+              `<g transform="translate(${x.toFixed(1)}, ${y.toFixed(1)})" filter="url(#glow-soft)">` +
+                `<circle cx="0" cy="0" r="${st.r}" fill="${st.color}"></circle>` +
+                `<rect x="9" y="-9" width="${st.text.length * 6.4 + 8}" height="16" rx="4" fill="#0b1019" fill-opacity="0.88" stroke="${st.color}" stroke-width="0.9"></rect>` +
+                `<text x="13" y="2.5" fill="${st.color}" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">${st.text}</text>` +
+              `</g>`
+            );
+          }
+        }
+
+        for (const eff of sim.dropEffects) {
+          const pA = NODE_POS[eff.from];
+          const pB = NODE_POS[eff.to];
+          const x = pA.x + (pB.x - pA.x) * eff.progress;
+          const y = pA.y + (pB.y - pA.y) * eff.progress;
+          const age = Math.min(1, (sim.simTime - eff.createdAt) / 560);
+          const op = (1 - age).toFixed(2);
+          const r = (7 + age * 12).toFixed(1);
+          parts.push(
+            `<g transform="translate(${x.toFixed(1)}, ${y.toFixed(1)})" opacity="${op}">` +
+              `<circle cx="0" cy="0" r="${r}" fill="none" stroke="${eff.color}" stroke-width="1.8"></circle>` +
+              `<text x="0" y="-12" text-anchor="middle" fill="${eff.color}" font-size="9.5" font-weight="700">${eff.label}</text>` +
+            `</g>`
+          );
+        }
+
+        svgPackets.innerHTML = parts.join('');
+      }
+
+      let lastMatrixSig = '';
+      function renderLogMatrix() {
+        let maxLen = 0;
+        for (const id of NODE_IDS) {
+          if (sim.nodes[id].log.length > maxLen) maxLen = sim.nodes[id].log.length;
+        }
+        const cols = Math.max(4, maxLen);
+
+        // Build compact signature to skip redundant table DOM rebuilds during idle frames
+        const sigParts = [sim.selectedNode, cols];
+        for (const id of NODE_IDS) {
+          const n = sim.nodes[id];
+          sigParts.push(
+            `${id}:${n.alive ? 1 : 0}:${n.role}:${n.currentTerm}:${n.commitIndex}:${n.lastApplied}:${n.log.map((e) => `${e.term}/${e.command}/${getSlotState(n, e.index)}`).join(',')}`
+          );
+        }
+        const sig = sigParts.join('|');
+        if (sig === lastMatrixSig) return;
+        lastMatrixSig = sig;
+
+        // KV Inspector for selected node
+        const sel = sim.nodes[sim.selectedNode];
+        const kvEntries = Object.entries(sel.kv);
+        const kvText = kvEntries.length > 0
+          ? kvEntries.map(([k, v]) => `${k}=${v}`).join(', ')
+          : '空';
+        document.getElementById('kv-inspector').innerHTML =
+          `状态机 [${sel.id} · applied=${sel.lastApplied}]: <strong>${escapeHtml(kvText)}</strong>`;
+
+        // Table Header
+        let thHtml = '<tr><th class="node-col-head">节点状态 / Commit</th>';
+        for (let idx = 1; idx <= cols; idx++) {
+          thHtml += `<th>Idx #${idx}</th>`;
+        }
+        thHtml += '</tr>';
+        document.getElementById('matrix-thead').innerHTML = thHtml;
+
+        // Table Rows
+        let tbHtml = '';
+        for (const id of NODE_IDS) {
+          const n = sim.nodes[id];
+          const badgeCls = n.alive ? n.role : 'Dead';
+          const badgeLabel = n.alive ? n.role : '宕机';
+          tbHtml += `<tr>`;
+          tbHtml += `
+            <th class="matrix-row-head ${n.alive ? '' : 'is-dead'}">
+              <div class="row-head-top">
+                <span class="row-node-name">${id}</span>
+                <span class="row-role-badge ${badgeCls}">${badgeLabel}</span>
+              </div>
+              <div class="row-head-meta">
+                <span>T:${n.currentTerm}</span>
+                <span>C:${n.commitIndex}</span>
+                <span>A:${n.lastApplied}</span>
+              </div>
+            </th>
+          `;
+
+          for (let idx = 1; idx <= cols; idx++) {
+            const state = getSlotState(n, idx);
+            if (state === 'empty') {
+              tbHtml += `<td class="log-slot empty">—</td>`;
+            } else {
+              const entry = n.log[idx - 1];
+              const stateTag = state === 'committed' ? '✓' : state === 'conflict' ? '⚠ 冲突' : '◷';
+              tbHtml += `
+                <td class="log-slot ${state}" title="节点 ${id} · Index #${idx} · Term ${entry.term} · ${entry.command}">
+                  <div class="slot-top">
+                    <span>T${entry.term}</span>
+                    <span>${stateTag}</span>
+                  </div>
+                  <div class="slot-cmd">${escapeHtml(entry.command)}</div>
+                </td>
+              `;
+            }
+          }
+          tbHtml += `</tr>`;
+        }
+        document.getElementById('matrix-tbody').innerHTML = tbHtml;
+      }
+
+      function renderTopTelemetryAndButtons() {
+        const leaders = getAliveLeaders();
+        const highestTerm = Math.max(...NODE_IDS.map((id) => sim.nodes[id].currentTerm));
+        const maxCommit = Math.max(...NODE_IDS.map((id) => sim.nodes[id].commitIndex));
+        const aliveCount = NODE_IDS.filter((id) => sim.nodes[id].alive).length;
+
+        document.getElementById('pill-term').innerHTML = `Term <strong>T${highestTerm}</strong>`;
+
+        const pillLeader = document.getElementById('pill-leader');
+        if (leaders.length === 0) {
+          pillLeader.innerHTML = `Leader <strong>选举中</strong>`;
+          pillLeader.classList.remove('is-leader');
+        } else if (leaders.length === 1) {
+          pillLeader.innerHTML = `Leader <strong>${leaders[0].id} (T${leaders[0].currentTerm})</strong>`;
+          pillLeader.classList.add('is-leader');
+        } else {
+          pillLeader.innerHTML = `双主脑裂 <strong>${leaders.map((l) => `${l.id}(T${l.currentTerm})`).join(' / ')}</strong>`;
+          pillLeader.classList.add('is-leader');
+        }
+
+        document.getElementById('pill-commit').innerHTML = `Commit <strong>#${maxCommit}</strong>`;
+        document.getElementById('pill-quorum').innerHTML = `在线 <strong>${aliveCount}/5</strong> (多数≥3)`;
+
+        const pillNet = document.getElementById('pill-net');
+        if (sim.cuts.size === 0) {
+          pillNet.innerHTML = `网络 <strong>全连通</strong>`;
+          pillNet.classList.remove('is-danger');
+        } else {
+          pillNet.innerHTML = `网络 <strong>脑裂 (${sim.cuts.size} 断链)</strong>`;
+          pillNet.classList.add('is-danger');
+        }
+
+        // Split-brain dirty write quick button
+        const minorityLeader = findMinorityLeader();
+        const dirtyBtn = document.getElementById('btn-dirty-write');
+        if (minorityLeader && leaders.length >= 2) {
+          dirtyBtn.classList.remove('hidden');
+          dirtyBtn.textContent = `旧主 ${minorityLeader.id} 写脏日志`;
+          dirtyBtn.dataset.target = minorityLeader.id;
+        } else {
+          dirtyBtn.classList.add('hidden');
+        }
+
+        // Partition button label
+        const partBtn = document.getElementById('btn-partition');
+        if (sim.cuts.size > 0) {
+          partBtn.textContent = '愈合网络分区 (恢复全连通)';
+          partBtn.classList.remove('btn-warn');
+          partBtn.classList.add('btn-success');
+        } else {
+          partBtn.textContent = '切为 [S1,S2] vs [S3,S4,S5] 分区';
+          partBtn.classList.add('btn-warn');
+          partBtn.classList.remove('btn-success');
+        }
+
+        document.getElementById('sim-clock-badge').textContent = `t = ${(sim.simTime / 1000).toFixed(1)}s`;
+      }
+
+      let lastRenderedEventId = 0;
+      let lastRenderedShowAll = false;
+      function renderEventLog() {
+        const container = document.getElementById('event-log');
+        const newestId = sim.events.length > 0 ? sim.events[sim.events.length - 1].id : 0;
+        if (newestId === lastRenderedEventId && sim.showAllEvents === lastRenderedShowAll) {
+          return;
+        }
+        const wasAtBottom =
+          container.scrollHeight - container.scrollTop - container.clientHeight < 32;
+
+        lastRenderedEventId = newestId;
+        lastRenderedShowAll = sim.showAllEvents;
+
+        const filtered = sim.showAllEvents
+          ? sim.events
+          : sim.events.filter((e) => !e.isVerbose);
+
+        const html = filtered
+          .slice(-110)
+          .map((ev) => {
+            const termStr = ev.term !== null ? `T${ev.term} ` : '';
+            return `
+              <div class="event-item ${ev.category}">
+                <span class="ev-time">${(ev.time / 1000).toFixed(2)}s</span>
+                <span class="ev-badge">${termStr}${ev.category}</span>
+                <span class="ev-msg">${escapeHtml(ev.text)}</span>
+              </div>
+            `;
+          })
+          .join('');
+
+        container.innerHTML = html;
+        if (wasAtBottom || filtered.length <= 20) {
+          container.scrollTop = container.scrollHeight;
+        }
+      }
+
+      function renderAll() {
+        buildStaticStageDom();
+        renderPartitionWall();
+        renderLinksAndNodes();
+        renderPackets();
+        renderLogMatrix();
+        renderTopTelemetryAndButtons();
+        renderEventLog();
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      /* =====================================================================
+       * 8. UI Controls, Sliders & Playback Loop
+       * ===================================================================== */
+      function nextSuggestedCommand() {
+        sim.sampleCmdCursor = (sim.sampleCmdCursor + 1) % SAMPLE_COMMANDS.length;
+        return SAMPLE_COMMANDS[sim.sampleCmdCursor];
+      }
+
+      function advanceSampleInput() {
+        const input = document.getElementById('cmd-input');
+        if (SAMPLE_COMMANDS.includes(input.value.trim())) {
+          input.value = nextSuggestedCommand();
+        }
+      }
+
+      function syncSliderCSS(slider) {
+        slider.style.setProperty('--attr-min', slider.min || '0');
+        slider.style.setProperty('--attr-max', slider.max || '100');
+        slider.style.setProperty('--control-value', slider.value);
+      }
+
+      function setSimulationSpeed(spd) {
+        const val = Math.max(0.25, Math.min(2, Number(spd) || 1));
+        sim.speed = val;
+        const slider = document.getElementById('slider-speed');
+        slider.value = String(val);
+        syncSliderCSS(slider);
+        document.getElementById('out-speed').textContent = `${val.toFixed(2)}x`;
+
+        document.querySelectorAll('[data-speed]').forEach((btn) => {
+          btn.classList.toggle('is-active', Number(btn.dataset.speed) === val);
+        });
+      }
+
+      function setPlaying(playing) {
+        sim.playing = playing;
+        const btn = document.getElementById('btn-toggle-play');
+        btn.setAttribute('aria-pressed', String(!playing));
+        btn.textContent = playing ? '⏸ 暂停' : '▶ 继续';
+      }
+
+      function stepOnce() {
+        if (sim.playing) setPlaying(false);
+        // Advance cleanly to next discrete event or 85ms tick so packets & timers visibly progress
+        let nextAt = sim.simTime + 85;
+        for (const pkt of sim.packets) {
+          if (pkt.finishAt > sim.simTime && pkt.finishAt < nextAt) {
+            nextAt = pkt.finishAt + 0.5;
+          }
+        }
+        const delta = Math.max(25, Math.min(90, nextAt - sim.simTime));
+        advanceSimBy(delta);
+        renderAll();
+      }
+
+      function bindUI() {
+        // Client command submission
+        document.getElementById('cmd-form').addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const input = document.getElementById('cmd-input');
+          const cmd = input.value.trim();
+          if (!cmd) return;
+          if (submitClientCommand(cmd)) {
+            advanceSampleInput();
+            renderAll();
+          }
+        });
+
+        document.getElementById('btn-dirty-write').addEventListener('click', (ev) => {
+          const targetId = ev.currentTarget.dataset.target || findMinorityLeader()?.id;
+          if (!targetId) return;
+          const dirtyCmd = `SET dirty_${Math.floor(sim.simTime / 100) % 100}=999`;
+          submitClientCommand(dirtyCmd, targetId);
+          renderAll();
+        });
+
+        // Playback controls
+        document.getElementById('btn-toggle-play').addEventListener('click', () => {
+          setPlaying(!sim.playing);
+        });
+
+        document.getElementById('btn-step').addEventListener('click', stepOnce);
+
+        document.querySelectorAll('[data-speed]').forEach((btn) => {
+          btn.addEventListener('click', () => setSimulationSpeed(btn.dataset.speed));
+        });
+
+        document.getElementById('btn-reset').addEventListener('click', () => {
+          initCluster(false);
+          setPlaying(true);
+        });
+
+        // Partition & fault controls
+        document.getElementById('btn-partition').addEventListener('click', () => {
+          if (sim.cuts.size > 0) {
+            healAllPartitions();
+          } else {
+            applyTwoGroupPartition(['S1', 'S2'], '2 vs 3 脑裂');
+          }
+        });
+
+        document.getElementById('btn-isolate-leader').addEventListener('click', () => {
+          const leader = getHighestTermLeader();
+          if (!leader) {
+            showFeedback('当前无存活 Leader 可孤立');
+            return;
+          }
+          const idx = NODE_IDS.indexOf(leader.id);
+          const neighbor = NODE_IDS[(idx + 1) % NODE_IDS.length];
+          applyTwoGroupPartition([leader.id, neighbor], `孤立当前主 ${leader.id}`);
+        });
+
+        document.getElementById('btn-heal-all').addEventListener('click', healAllNodesAndLinks);
+
+        // Sliders
+        const delaySlider = document.getElementById('slider-delay');
+        const lossSlider = document.getElementById('slider-loss');
+        const speedSlider = document.getElementById('slider-speed');
+
+        [delaySlider, lossSlider, speedSlider].forEach(syncSliderCSS);
+
+        delaySlider.addEventListener('input', () => {
+          sim.networkDelay = Number(delaySlider.value);
+          document.getElementById('out-delay').textContent = `${sim.networkDelay} ms`;
+          syncSliderCSS(delaySlider);
+        });
+
+        lossSlider.addEventListener('input', () => {
+          const pct = Number(lossSlider.value);
+          sim.packetLoss = pct / 100;
+          document.getElementById('out-loss').textContent = `${pct}%`;
+          syncSliderCSS(lossSlider);
+        });
+
+        speedSlider.addEventListener('input', () => {
+          setSimulationSpeed(speedSlider.value);
+        });
+
+        // Event log filters
+        document.getElementById('btn-filter-core').addEventListener('click', () => {
+          sim.showAllEvents = false;
+          document.getElementById('btn-filter-core').classList.add('is-active');
+          document.getElementById('btn-filter-all').classList.remove('is-active');
+          lastRenderedEventId = -1;
+          renderEventLog();
+        });
+
+        document.getElementById('btn-filter-all').addEventListener('click', () => {
+          sim.showAllEvents = true;
+          document.getElementById('btn-filter-all').classList.add('is-active');
+          document.getElementById('btn-filter-core').classList.remove('is-active');
+          lastRenderedEventId = -1;
+          renderEventLog();
+        });
+
+        document.getElementById('btn-clear-log').addEventListener('click', () => {
+          sim.events = [];
+          lastRenderedEventId = -1;
+          renderEventLog();
+        });
+
+        // Keyboard shortcut: Space pauses/resumes when not editing input
+        document.addEventListener('keydown', (ev) => {
+          if (ev.code === 'Space' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'BUTTON') {
+            ev.preventDefault();
+            setPlaying(!sim.playing);
+          }
+        });
+      }
+
+      /* =====================================================================
+       * 9. Main Animation Loop & Read-Only Inspection Hook
+       * ===================================================================== */
+      let lastFrameTs = null;
+      function frame(ts) {
+        if (lastFrameTs === null) lastFrameTs = ts;
+        const realDelta = Math.min(80, Math.max(0, ts - lastFrameTs));
+        lastFrameTs = ts;
+
+        if (sim.playing && realDelta > 0) {
+          advanceSimBy(realDelta * sim.speed);
+          renderAll();
+        }
+        requestAnimationFrame(frame);
+      }
+
+      // Expose clean read-only state inspector for deterministic inspection if needed
+      window.__raftSim = {
+        getState: () => ({
+          simTime: sim.simTime,
+          playing: sim.playing,
+          speed: sim.speed,
+          networkDelay: sim.networkDelay,
+          packetLoss: sim.packetLoss,
+          cuts: Array.from(sim.cuts),
+          inFlightCount: sim.packets.length,
+          nodes: NODE_IDS.map((id) => {
+            const n = sim.nodes[id];
+            return {
+              id: n.id,
+              role: n.role,
+              alive: n.alive,
+              currentTerm: n.currentTerm,
+              votedFor: n.votedFor,
+              commitIndex: n.commitIndex,
+              lastApplied: n.lastApplied,
+              log: n.log.map((e) => ({ ...e })),
+              kv: { ...n.kv },
+            };
+          }),
+        }),
+      };
+
+      bindUI();
+      initCluster(true);
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,2053 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Radiance2D GI — 2D 全局光照与动态霓虹阴影辐射度画板</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%2300e8ff'/></svg>">
+<style>
+  :root {
+    --bg-deep: #05070c;
+    --panel: rgba(10, 13, 22, 0.78);
+    --panel-strong: rgba(12, 16, 26, 0.9);
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #eef3f8;
+    --muted: #93a0b3;
+    --dim: #6b7788;
+    --cyan: #00e8ff;
+    --magenta: #ff2ea6;
+    --amber: #ffb347;
+    --danger: #ff5d73;
+    --ok: #5dffb0;
+    --target: 28px;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (pointer: coarse) { :root { --target: 38px; } }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg-deep); color: var(--text);
+    font-family: var(--font); font-size: 12px; line-height: 1.35;
+    overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased;
+  }
+  .app-shell { position: relative; width: 100%; height: 100dvh; overflow: hidden; background: #03050a; }
+  .canvas-stage {
+    position: absolute; top: 70px; left: 236px; right: 236px; bottom: 12px;
+    touch-action: none; cursor: crosshair; border-radius: 16px; overflow: hidden;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06), 0 18px 50px rgba(0,0,0,0.35);
+    background: #04060a;
+  }
+  .canvas-stage.expand-left { left: 12px; }
+  .canvas-stage.expand-right { right: 12px; }
+  #gl-canvas { display: block; width: 100%; height: 100%; }
+  #cursor-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+
+  .topbar {
+    position: absolute; top: 10px; left: 10px; right: 10px; z-index: 20;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; border-radius: 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(16px); box-shadow: 0 10px 40px rgba(0,0,0,0.35);
+  }
+  .brand { display: flex; flex-direction: column; min-width: 132px; padding: 0 6px; }
+  .brand-title { font-weight: 800; letter-spacing: 0.06em; font-size: 13px; }
+  .brand-title em { font-style: normal; color: var(--cyan); text-shadow: 0 0 12px rgba(0,232,255,0.55); }
+  .brand-sub { color: var(--muted); font-size: 10px; }
+  .preset-row { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }
+  .chip, .icon-btn, .seg-btn, .tool-btn, .swatch {
+    border: 1px solid var(--border); background: rgba(255,255,255,0.04);
+    color: var(--text); border-radius: 9px; cursor: pointer;
+    min-height: var(--target); padding: 0 10px; font: inherit;
+    white-space: nowrap;
+  }
+  .chip:hover, .icon-btn:hover, .seg-btn:hover, .tool-btn:hover { border-color: rgba(0,232,255,0.45); }
+  .chip.active, .seg-btn.active, .tool-btn.active {
+    background: rgba(0,232,255,0.14); border-color: rgba(0,232,255,0.7);
+    box-shadow: 0 0 16px rgba(0,232,255,0.18);
+  }
+  .hud-pills { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+  .pill {
+    font-family: var(--mono); font-size: 11px; color: var(--cyan);
+    background: rgba(0,0,0,0.28); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px 8px;
+  }
+
+  .dock {
+    position: absolute; z-index: 18; top: 78px; bottom: 12px;
+    width: 220px; display: flex; flex-direction: column; gap: 8px;
+    padding: 10px; border-radius: 16px;
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(16px); overflow: auto;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.32);
+    transition: transform 0.22s ease, opacity 0.22s ease;
+  }
+  .dock.left { left: 10px; }
+  .dock.right { right: 10px; }
+  .dock.collapsed.left { transform: translateX(calc(-100% - 16px)); opacity: 0; pointer-events: none; }
+  .dock.collapsed.right { transform: translateX(calc(100% + 16px)); opacity: 0; pointer-events: none; }
+  .dock h3 { margin: 2px 0 4px; font-size: 11px; color: var(--muted); font-weight: 700; letter-spacing: 0.08em; }
+  .tool-grid, .seg-row, .swatch-row { display: grid; gap: 6px; }
+  .tool-grid { grid-template-columns: 1fr 1fr; }
+  .view-grid { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .seg-row { grid-template-columns: 1fr 1fr 1fr; }
+  .swatch-row { grid-template-columns: repeat(6, 1fr); }
+  .tool-btn, .seg-btn { width: 100%; }
+  .swatch { min-height: 22px; padding: 0; border-radius: 7px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+  input[type="range"] { width: 100%; accent-color: var(--cyan); }
+  input[type="color"] { width: 100%; height: 32px; border: 1px solid var(--border); background: transparent; border-radius: 8px; }
+  .row-btns { display: flex; gap: 6px; }
+  .row-btns .icon-btn { flex: 1; }
+  .toggle {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 8px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.03);
+  }
+  .toggle input { accent-color: var(--cyan); }
+  .collapse-fab {
+    position: absolute; z-index: 22; top: 86px;
+    width: 28px; height: 48px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--panel-strong); color: var(--text); cursor: pointer;
+  }
+  .collapse-fab.left { left: 234px; }
+  .collapse-fab.right { right: 234px; }
+  .collapse-fab.left.shifted { left: 10px; }
+  .collapse-fab.right.shifted { right: 10px; }
+
+  .split-divider {
+    position: absolute; top: 0; bottom: 0; left: 50%; width: 22px;
+    transform: translateX(-50%); z-index: 12; cursor: ew-resize; display: none; touch-action: none;
+  }
+  .split-divider.active { display: block; }
+  .split-divider::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+    transform: translateX(-50%); background: rgba(255,255,255,0.85);
+    box-shadow: 0 0 12px rgba(0,232,255,0.7);
+  }
+  .split-badge {
+    position: absolute; top: 86px; z-index: 13; display: none;
+    padding: 4px 8px; border-radius: 8px; background: rgba(0,0,0,0.45);
+    border: 1px solid var(--border); color: var(--muted); font-size: 11px;
+  }
+  .split-badge.active { display: block; }
+  #split-label-left { left: 12px; top: 12px; }
+  #split-label-right { right: 12px; top: 12px; }
+
+  .error-banner {
+    display: none; position: absolute; inset: 20% 12%; z-index: 40;
+    padding: 18px; border-radius: 14px; background: rgba(40,8,12,0.92);
+    border: 1px solid rgba(255,93,115,0.5); color: #ffd5db;
+  }
+  .error-banner.show { display: block; }
+
+  @media (max-width: 860px) {
+    .topbar { top: 6px; left: 6px; right: 6px; padding: 6px 8px; gap: 6px; }
+    .brand { min-width: 0; }
+    .brand-sub { display: none; }
+    .preset-row { width: 100%; }
+    .chip { flex: 1 1 46%; font-size: 11px; padding: 0 6px; }
+    .hud-pills { margin-left: 0; }
+    .canvas-stage { top: 112px; left: 8px; right: 8px; bottom: 38vh; }
+    .canvas-stage.expand-left, .canvas-stage.expand-right { left: 8px; right: 8px; }
+    .dock {
+      width: calc(50% - 12px); top: auto; bottom: 8px; height: calc(38vh - 16px);
+      padding: 8px;
+    }
+    .dock.left { left: 8px; }
+    .dock.right { right: 8px; }
+    .dock.collapsed.left, .dock.collapsed.right { transform: translateY(calc(100% + 18px)); }
+    .collapse-fab { width: 36px; height: 28px; top: auto; bottom: calc(38vh - 6px); }
+    .collapse-fab.left, .collapse-fab.left.shifted { left: 8px; }
+    .collapse-fab.right, .collapse-fab.right.shifted { right: 8px; }
+    .split-badge { top: 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <div class="canvas-stage" id="stage">
+    <canvas id="gl-canvas"></canvas>
+    <canvas id="cursor-overlay"></canvas>
+    <div class="split-divider" id="split-divider"></div>
+    <div class="split-badge" id="split-label-left">完整全局光照</div>
+    <div class="split-badge" id="split-label-right">SDF 距离场</div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">Radiance2D <em>GI</em></div>
+      <div class="brand-sub" id="scene-name">赛博雨夜霓虹小巷</div>
+    </div>
+    <div class="preset-row">
+      <button class="chip preset-btn active" data-scene="0" type="button">赛博雨夜霓虹小巷</button>
+      <button class="chip preset-btn" data-scene="1" type="button">彩绘玻璃大教堂</button>
+      <button class="chip preset-btn" data-scene="2" type="button">光学迷宫反射室</button>
+      <button class="chip preset-btn" data-scene="3" type="button">暖光烛影静室</button>
+    </div>
+    <div class="hud-pills">
+      <span class="pill" id="fps-readout">FPS --</span>
+      <span class="pill" id="quality-readout">质量 中</span>
+    </div>
+  </header>
+
+  <aside class="dock left" id="dock-left">
+    <h3>光学画笔</h3>
+    <div class="tool-grid">
+      <button class="tool-btn active" data-tool="neon" type="button">霓虹</button>
+      <button class="tool-btn" data-tool="wall" type="button">墙体</button>
+      <button class="tool-btn" data-tool="glass" type="button">彩玻</button>
+      <button class="tool-btn" data-tool="mirror" type="button">镜板</button>
+      <button class="tool-btn" data-tool="eraser" type="button">橡皮</button>
+    </div>
+    <h3>笔型</h3>
+    <div class="seg-row">
+      <button class="seg-btn mode-btn active" data-mode="free" type="button">自由</button>
+      <button class="seg-btn mode-btn" data-mode="line" type="button">直线</button>
+      <button class="seg-btn mode-btn" data-mode="circle" type="button">圆形</button>
+    </div>
+    <div class="field">
+      <label>笔刷粗细 <span id="size-val">14</span></label>
+      <input id="size-slider" type="range" min="2" max="48" step="1" value="14">
+    </div>
+    <div class="field">
+      <label>辐射亮度 <span id="emit-val">1.40</span></label>
+      <input id="emit-slider" type="range" min="0.2" max="3" step="0.05" value="1.4">
+    </div>
+    <div class="field">
+      <label>色彩</label>
+      <input id="color-picker" type="color" value="#00e8ff">
+    </div>
+    <div class="swatch-row" id="swatches"></div>
+    <h3>墙体反射底色</h3>
+    <div class="seg-row">
+      <button class="seg-btn albedo-btn active" data-albedo="#9aa3ad" type="button">浅灰</button>
+      <button class="seg-btn albedo-btn" data-albedo="#8a4a38" type="button">暖砖</button>
+      <button class="seg-btn albedo-btn" data-albedo="#6d675f" type="button">石材</button>
+    </div>
+    <div class="row-btns">
+      <button class="icon-btn" id="undo-btn" type="button">撤销</button>
+      <button class="icon-btn" id="redo-btn" type="button">重做</button>
+    </div>
+  </aside>
+
+  <aside class="dock right" id="dock-right">
+    <h3>光照模式</h3>
+    <div class="view-grid">
+      <button class="seg-btn view-btn active" data-view="0" type="button">完整全局光照</button>
+      <button class="seg-btn view-btn" data-view="1" type="button">仅材质底稿</button>
+      <button class="seg-btn view-btn" data-view="2" type="button">SDF 距离场</button>
+      <button class="seg-btn view-btn" data-view="3" type="button">纯光照能量场</button>
+      <button class="seg-btn view-btn" data-view="4" type="button">对比</button>
+    </div>
+    <h3>对比右侧</h3>
+    <div class="seg-row">
+      <button class="seg-btn split-r-btn" data-right="1" type="button">材质</button>
+      <button class="seg-btn split-r-btn active" data-right="2" type="button">SDF</button>
+      <button class="seg-btn split-r-btn" data-right="3" type="button">能量</button>
+    </div>
+    <div class="field">
+      <label>光线质量档位</label>
+      <div class="seg-row">
+        <button class="seg-btn tier-btn" data-tier="low" type="button">低</button>
+        <button class="seg-btn tier-btn active" data-tier="med" type="button">中</button>
+        <button class="seg-btn tier-btn" data-tier="high" type="button">高</button>
+      </div>
+    </div>
+    <label class="toggle">光源微颤 <input id="flicker-toggle" type="checkbox" checked></label>
+    <label class="toggle">雨丝氛围 <input id="rain-toggle" type="checkbox" checked></label>
+    <div class="field">
+      <label>全局环境光 <span id="ambient-val">0.06</span></label>
+      <input id="ambient-slider" type="range" min="0" max="0.35" step="0.01" value="0.06">
+    </div>
+    <div class="field">
+      <label>光能传播衰减 <span id="falloff-val">0.95</span></label>
+      <input id="falloff-slider" type="range" min="0.4" max="2.6" step="0.05" value="0.95">
+    </div>
+    <div class="row-btns">
+      <button class="icon-btn" id="clear-btn" type="button">清空</button>
+      <button class="icon-btn" id="export-btn" type="button">导出 PNG</button>
+    </div>
+  </aside>
+
+  <button class="collapse-fab left" id="collapse-left" type="button" title="收起左侧工具坞">‹</button>
+  <button class="collapse-fab right" id="collapse-right" type="button" title="收起右侧工具坞">›</button>
+  <div class="error-banner" id="error-banner"></div>
+</div>
+<script>
+(() => {
+  "use strict";
+
+  const MAT = { AIR: 0, NEON: 64, WALL: 128, GLASS: 192, MIRROR: 255 };
+  const SCENE_NAMES = ["赛博雨夜霓虹小巷", "彩绘玻璃大教堂", "光学迷宫反射室", "暖光烛影静室"];
+  const SWATCHES = ["#00e8ff", "#ff2ea6", "#ffb347", "#f4f7ff", "#7cff6b", "#7aa2ff", "#ff5d73", "#c084fc", "#ffe08a", "#9aa3ad", "#8a4a38", "#6d675f"];
+
+  const canvas = document.getElementById("gl-canvas");
+  const overlay = document.getElementById("cursor-overlay");
+  const overlayCtx = overlay.getContext("2d");
+  const stage = document.getElementById("stage");
+  const banner = document.getElementById("error-banner");
+
+  const gl = canvas.getContext("webgl2", {
+    antialias: false,
+    alpha: false,
+    preserveDrawingBuffer: true,
+    premultipliedAlpha: false
+  });
+
+  const colorCanvas = document.createElement("canvas");
+  const metaCanvas = document.createElement("canvas");
+  const colorCtx = colorCanvas.getContext("2d", { willReadFrequently: false });
+  const metaCtx = metaCanvas.getContext("2d", { willReadFrequently: false });
+
+  const state = {
+    ready: false,
+    backend: "webgl2",
+    sceneId: 0,
+    viewMode: 0,
+    splitRight: 2,
+    splitX: 0.5,
+    tool: "neon",
+    mode: "free",
+    color: "#00e8ff",
+    wallAlbedo: "#9aa3ad",
+    brush: 14,
+    emission: 1.4,
+    ambient: 0.06,
+    falloff: 0.95,
+    flicker: true,
+    rain: true,
+    tier: "med",
+    simW: 320,
+    simH: 180,
+    giW: 160,
+    giH: 90,
+    strokes: [],
+    redo: [],
+    drawing: false,
+    draft: null,
+    dirty: true,
+    framesSinceEdit: 99,
+    frameIdx: 0,
+    lastFrameMs: 16,
+    fps: 0,
+    time: 0,
+    historyGI: false
+  };
+
+  let useFloatGI = false;
+  let programs = {};
+  let texs = {};
+  let fbos = {};
+  let vao = null;
+  let quality = { rays: 12, steps: 28, simMax: 320 };
+
+  function showError(msg) {
+    banner.textContent = msg;
+    banner.classList.add("show");
+  }
+
+  if (!gl) {
+    showError("当前环境不支持 WebGL2，无法启动 Radiance2D GI。");
+    return;
+  }
+
+  const VS = `#version 300 es
+  const vec2 P[3] = vec2[3](vec2(-1.0,-1.0), vec2(3.0,-1.0), vec2(-1.0,3.0));
+  out vec2 vUv;
+  void main(){
+    vec2 p = P[gl_VertexID];
+    vUv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+  }`;
+
+  const GLSL_PACK = `
+  vec4 packCoord16(vec2 p){
+    float x = clamp(floor(p.x + 0.5), 0.0, 65280.0);
+    float y = clamp(floor(p.y + 0.5), 0.0, 65280.0);
+    return vec4(floor(x / 256.0) / 255.0, mod(x, 256.0) / 255.0, floor(y / 256.0) / 255.0, mod(y, 256.0) / 255.0);
+  }
+  vec2 unpackCoord16(vec4 c){
+    float x = floor(c.r * 255.0 + 0.5) * 256.0 + floor(c.g * 255.0 + 0.5);
+    float y = floor(c.b * 255.0 + 0.5) * 256.0 + floor(c.a * 255.0 + 0.5);
+    return vec2(x, y);
+  }
+  vec2 packDist16(float d){
+    float v = clamp(floor(d * 63.0 + 0.5), 0.0, 65534.0);
+    return vec2(floor(v / 256.0) / 255.0, mod(v, 256.0) / 255.0);
+  }
+  float unpackDist16(vec2 p){
+    return (floor(p.r * 255.0 + 0.5) * 256.0 + floor(p.g * 255.0 + 0.5)) / 63.0;
+  }
+  int matKind(float r){
+    if (r < 0.12) return 0;
+    if (r < 0.37) return 1;
+    if (r < 0.62) return 2;
+    if (r < 0.87) return 3;
+    return 4;
+  }
+  `;
+
+  const FS_JFA_INIT = `#version 300 es
+  precision highp float;
+  uniform sampler2D uSceneMeta;
+  uniform ivec2 uSimSize;
+  uniform int uSeedMode;
+  out vec4 fragColor;
+  ${GLSL_PACK}
+  void main(){
+    ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), uSimSize - 1);
+    float mat = texelFetch(uSceneMeta, px, 0).r;
+    int kind = matKind(mat);
+    bool seed = (uSeedMode == 0) ? (mat > 0.12) : (kind == uSeedMode);
+    if (seed) fragColor = packCoord16(vec2(px));
+    else fragColor = vec4(1.0);
+  }`;
+
+  const FS_JFA_STEP = `#version 300 es
+  precision highp float;
+  uniform sampler2D uJfaIn;
+  uniform ivec2 uSimSize;
+  uniform int uStep;
+  out vec4 fragColor;
+  ${GLSL_PACK}
+  void main(){
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec2 cur = vec2(px);
+    float bestD2 = 1e20;
+    vec4 bestPacked = vec4(1.0);
+    for (int dy = -1; dy <= 1; dy++){
+      for (int dx = -1; dx <= 1; dx++){
+        ivec2 np = px + ivec2(dx, dy) * uStep;
+        if (np.x < 0 || np.y < 0 || np.x >= uSimSize.x || np.y >= uSimSize.y) continue;
+        vec4 cand = texelFetch(uJfaIn, np, 0);
+        if (cand.r > 0.99 && cand.g > 0.99) continue;
+        vec2 seed = unpackCoord16(cand);
+        vec2 diff = seed - cur;
+        float d2 = dot(diff, diff);
+        if (d2 < bestD2){ bestD2 = d2; bestPacked = cand; }
+      }
+    }
+    fragColor = bestPacked;
+  }`;
+
+  const FS_SDF = `#version 300 es
+  precision highp float;
+  uniform sampler2D uJfaOut;
+  uniform ivec2 uSimSize;
+  out vec4 fragColor;
+  ${GLSL_PACK}
+  void main(){
+    ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), uSimSize - 1);
+    vec4 so = texelFetch(uJfaOut, px, 0);
+    float dOut = 512.0;
+    if (!(so.r > 0.99 && so.g > 0.99)) dOut = length(unpackCoord16(so) - vec2(px));
+    fragColor = vec4(packDist16(dOut), 0.0, 1.0);
+  }`;
+
+  function giShader(isFloat) {
+    const hdr = isFloat ? `
+      vec3 decodeGI(vec4 v){ return max(v.rgb, vec3(0.0)); }
+      vec4 encodeGI(vec3 c){ return vec4(clamp(c, 0.0, 32.0), 1.0); }
+    ` : `
+      const float HDR_MAX = 8.0;
+      vec3 decodeGI(vec4 v){ vec3 e = clamp(v.rgb, 0.0, 1.0); return e * e * HDR_MAX; }
+      vec4 encodeGI(vec3 c){ vec3 s = sqrt(clamp(c, 0.0, HDR_MAX) / HDR_MAX); return vec4(s, 1.0); }
+    `;
+    return `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    uniform sampler2D uSceneColor;
+    uniform sampler2D uSceneMeta;
+    uniform sampler2D uSdfTex;
+    uniform sampler2D uPrevGI;
+    uniform sampler2D uMirrorJfa;
+    uniform sampler2D uLightJfa;
+    uniform ivec2 uSimSize;
+    uniform ivec2 uGiSize;
+    uniform vec2 uInvSimSize;
+    uniform float uTime;
+    uniform float uFrame;
+    uniform int uRayCount;
+    uniform int uMaxSteps;
+    uniform float uAmbient;
+    uniform float uFalloff;
+    uniform int uFlickerOn;
+    uniform int uLite;
+    out vec4 fragColor;
+    ${GLSL_PACK}
+    ${hdr}
+
+    float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+    vec3 srgbToLinear(vec3 c){ return pow(max(c, vec3(0.0)), vec3(2.2)); }
+
+    float sdfAt(vec2 p){
+      ivec2 ip = clamp(ivec2(p), ivec2(0), uSimSize - 1);
+      return unpackDist16(texelFetch(uSdfTex, ip, 0).rg);
+    }
+    vec2 sdfGrad(vec2 p){
+      float dx = sdfAt(p + vec2(1.6, 0.0)) - sdfAt(p - vec2(1.6, 0.0));
+      float dy = sdfAt(p + vec2(0.0, 1.6)) - sdfAt(p - vec2(0.0, 1.6));
+      vec2 g = vec2(dx, dy);
+      float l = length(g);
+      return l > 1e-4 ? g / l : vec2(0.0, 1.0);
+    }
+    vec4 metaAt(vec2 p){
+      ivec2 ip = clamp(ivec2(p), ivec2(0), uSimSize - 1);
+      return texelFetch(uSceneMeta, ip, 0);
+    }
+    vec3 colorAt(vec2 p){
+      ivec2 ip = clamp(ivec2(p), ivec2(0), uSimSize - 1);
+      return srgbToLinear(texelFetch(uSceneColor, ip, 0).rgb);
+    }
+    float flickerMul(float fl, vec2 pos){
+      if (uFlickerOn == 0 || fl < 0.01) return 1.0;
+      float phase = fl * 19.7 + dot(floor(pos * 0.05), vec2(2.3, 4.7));
+      if (fl < 0.55) {
+        float pulse = 0.94 + 0.06 * sin(uTime * 6.1 + phase) + 0.03 * sin(uTime * 21.0 + phase * 1.8);
+        return max(0.74, pulse);
+      }
+      float flame = 0.86 + 0.12 * sin(uTime * 7.6 + phase) + 0.07 * sin(uTime * 14.2 + phase * 2.1);
+      return clamp(flame, 0.62, 1.2);
+    }
+    vec3 emissionAt(vec2 p){
+      vec4 m = metaAt(p);
+      float inten = m.g * 3.15;
+      return colorAt(p) * inten * flickerMul(m.b, p);
+    }
+    vec3 prevGI(vec2 p){
+      vec2 uv = clamp(p * uInvSimSize, uInvSimSize * 0.5, 1.0 - uInvSimSize * 0.5);
+      return decodeGI(texture(uPrevGI, uv));
+    }
+    vec2 nearestSeed(sampler2D tex, vec2 p){
+      ivec2 ip = clamp(ivec2(p), ivec2(0), uSimSize - 1);
+      vec4 c = texelFetch(tex, ip, 0);
+      if (c.r > 0.99 && c.g > 0.99) return vec2(-1.0);
+      return unpackCoord16(c);
+    }
+
+    vec2 skipSurface(vec2 p, vec2 dir){
+      int k0 = matKind(metaAt(p).r);
+      for (int i = 0; i < 28; i++){
+        vec2 q = p + dir * 0.7;
+        if (q.x < 1.0 || q.y < 1.0 || q.x > float(uSimSize.x - 2) || q.y > float(uSimSize.y - 2)) { p = q; break; }
+        int k = matKind(metaAt(q).r);
+        p = q;
+        if (k == 0) break;
+        if (k0 != 0 && k != k0) break;
+      }
+      return p + dir * 0.35;
+    }
+    vec2 backupExterior(vec2 p, vec2 dir){
+      for (int i = 0; i < 10; i++){
+        if (sdfAt(p) > 1.15 && matKind(metaAt(p).r) == 0) break;
+        p -= dir * 0.75;
+      }
+      return p;
+    }
+    int findHitKind(inout vec2 p, vec2 dir){
+      int kind = matKind(metaAt(p).r);
+      if (kind != 0) return kind;
+      for (int i = 1; i <= 4; i++){
+        vec2 q = p + dir * float(i) * 0.7;
+        kind = matKind(metaAt(q).r);
+        if (kind != 0){ p = q; return kind; }
+      }
+      for (int oy = -1; oy <= 1; oy++){
+        for (int ox = -1; ox <= 1; ox++){
+          vec2 q = p + vec2(float(ox), float(oy));
+          kind = matKind(metaAt(q).r);
+          if (kind != 0){ p = q; return kind; }
+        }
+      }
+      return 0;
+    }
+
+    vec3 traceRay(vec2 origin, vec2 dir, float seed){
+      vec3 throughput = vec3(1.0);
+      vec3 radiance = vec3(0.0);
+      vec2 pos = origin;
+      float cone = 1.0;
+      for (int bounce = 0; bounce < 6; bounce++){
+        float t = 0.9;
+        bool hit = false;
+        vec2 hp = pos;
+        for (int s = 0; s < 48; s++){
+          if (s >= uMaxSteps) break;
+          hp = pos + dir * t;
+          if (hp.x < 1.0 || hp.y < 1.0 || hp.x > float(uSimSize.x - 2) || hp.y > float(uSimSize.y - 2)) break;
+          float d = sdfAt(hp);
+          cone = min(cone, clamp(8.5 * d / max(t, 1.0), 0.0, 1.0));
+          if (d < 0.9){ hit = true; break; }
+          t += max(d * 0.9, 0.65);
+        }
+        float atten = 1.0 / (1.0 + t * 0.010 * uFalloff);
+        if (!hit){
+          radiance += throughput * vec3(uAmbient * 0.55) * atten;
+          break;
+        }
+        vec2 hitP = hp;
+        int kind = findHitKind(hitP, dir);
+        vec2 ext = backupExterior(hitP, dir);
+        if (kind == 0){
+          pos = hp + dir * 1.4;
+          continue;
+        }
+        if (kind == 1){
+          float spec = bounce > 0 ? 2.8 : 0.82;
+          radiance += throughput * emissionAt(hitP) * mix(0.22, 1.0, cone) * atten * spec;
+          break;
+        }
+        if (kind == 3){
+          vec3 filterCol = max(colorAt(hitP), vec3(0.04));
+          throughput *= mix(vec3(1.0), filterCol, 0.64) * 1.62;
+          float jitter = (ign(hitP + seed + float(bounce) * 13.1) - 0.5) * 0.22;
+          float a = atan(dir.y, dir.x) + jitter;
+          dir = vec2(cos(a), sin(a));
+          pos = skipSurface(hitP, dir);
+          cone = 1.0;
+          continue;
+        }
+        if (kind == 4){
+          vec2 ms = nearestSeed(uMirrorJfa, ext);
+          vec2 n = (ms.x >= 0.0 && length(ext - ms) > 0.15) ? normalize(ext - ms) : sdfGrad(ext);
+          if (dot(n, dir) > 0.0) n = -n;
+          dir = reflect(dir, normalize(n));
+          pos = skipSurface(ext, dir);
+          throughput *= 0.98;
+          cone = 1.0;
+          continue;
+        }
+        vec3 albedo = colorAt(hitP);
+        vec2 n = sdfGrad(ext);
+        vec3 bounceLight = prevGI(ext + n * 2.6);
+        radiance += throughput * albedo * (bounceLight * 0.78 + vec3(uAmbient * 0.35)) * mix(0.18, 1.0, cone) * atten;
+        break;
+      }
+      return radiance;
+    }
+
+    vec3 traceDirect(vec2 origin, vec2 target, float seed){
+      vec2 delta = target - origin;
+      float dist = length(delta);
+      if (dist < 1.15) return emissionAt(target);
+      vec2 dir = delta / dist;
+      vec3 throughput = vec3(1.0);
+      vec2 pos = origin;
+      float traveled = 0.85;
+      for (int s = 0; s < 48; s++){
+        if (s >= uMaxSteps) break;
+        vec2 hp = origin + dir * traveled;
+        if (hp.x < 1.0 || hp.y < 1.0 || hp.x > float(uSimSize.x - 2) || hp.y > float(uSimSize.y - 2)) return vec3(0.0);
+        float d = sdfAt(hp);
+        if (d < 0.9 || traveled >= dist - 0.6){
+          vec2 hitP = hp;
+          int kind = findHitKind(hitP, dir);
+          if (kind == 1 || traveled >= dist - 0.8){
+            float atten = 1.0 / (1.0 + dist * 0.009 * uFalloff);
+            return throughput * emissionAt(kind == 1 ? hitP : target) * atten;
+          }
+          if (kind == 3){
+            vec3 filterCol = max(colorAt(hitP), vec3(0.04));
+            throughput *= mix(vec3(1.0), filterCol, 0.66) * 1.55;
+            pos = skipSurface(hitP, dir);
+            traveled = length(pos - origin);
+            continue;
+          }
+          return vec3(0.0);
+        }
+        traveled += max(d * 0.9, 0.65);
+      }
+      return vec3(0.0);
+    }
+
+    vec3 sampleLight(vec2 origin, vec2 lightPos, float seed){
+      float ang = ign(origin + seed) * 6.2831853;
+      float rad = ign(origin.yx + seed * 1.73) * 6.5;
+      vec2 tgt = lightPos + vec2(cos(ang), sin(ang)) * rad;
+      if (matKind(metaAt(tgt).r) != 1) tgt = lightPos;
+      return traceDirect(origin, tgt, seed);
+    }
+
+    vec3 gatherDirect(vec2 origin, float seed){
+      vec3 acc = vec3(0.0);
+      vec2 seen0 = vec2(-99.0);
+      vec2 seen1 = vec2(-99.0);
+      vec2 seen2 = vec2(-99.0);
+      vec2 seen3 = vec2(-99.0);
+      vec2 seen4 = vec2(-99.0);
+      int nseen = 0;
+      for (int i = 0; i < 5; i++){
+        vec2 probe = origin;
+        if (i == 1) probe += vec2(28.0, 0.0);
+        else if (i == 2) probe += vec2(-28.0, 0.0);
+        else if (i == 3) probe += vec2(0.0, 28.0);
+        else if (i == 4) probe += vec2(0.0, -28.0);
+        vec2 L = nearestSeed(uLightJfa, probe);
+        if (L.x < 0.0) continue;
+        bool dup = false;
+        if (nseen > 0 && length(L - seen0) < 7.0) dup = true;
+        if (nseen > 1 && length(L - seen1) < 7.0) dup = true;
+        if (nseen > 2 && length(L - seen2) < 7.0) dup = true;
+        if (nseen > 3 && length(L - seen3) < 7.0) dup = true;
+        if (dup) continue;
+        if (nseen == 0) seen0 = L;
+        else if (nseen == 1) seen1 = L;
+        else if (nseen == 2) seen2 = L;
+        else seen3 = L;
+        nseen++;
+        acc += sampleLight(origin, L, seed + float(i) * 11.0);
+        if (nseen >= (uLite == 1 ? 3 : 4)) break;
+      }
+      if (uLite == 1) return acc * 0.24;
+      return acc * 0.22;
+    }
+
+    vec2 nudgeToAir(vec2 p){
+      if (sdfAt(p) > 1.05 && matKind(metaAt(p).r) == 0) return p;
+      for (int i = 0; i < 8; i++){
+        float a = float(i) * 0.78539816;
+        vec2 q = p + vec2(cos(a), sin(a)) * 2.4;
+        if (sdfAt(q) > 1.05 && matKind(metaAt(q).r) == 0) return q;
+      }
+      return p;
+    }
+
+    vec3 traceMirrorPath(vec2 origin, vec2 mirrorHint, float seed){
+      vec2 delta = mirrorHint - origin;
+      float dist = length(delta);
+      if (dist < 1.6 || dist > 210.0) return vec3(0.0);
+      vec2 dir = delta / dist;
+      vec3 throughput = vec3(1.0);
+      float traveled = 0.85;
+      bool sawMirror = false;
+      vec2 pos = origin;
+      for (int bounce = 0; bounce < 5; bounce++){
+        bool hit = false;
+        vec2 hp = pos;
+        for (int s = 0; s < 48; s++){
+          if (s >= uMaxSteps) break;
+          hp = pos + dir * traveled;
+          if (hp.x < 1.0 || hp.y < 1.0 || hp.x > float(uSimSize.x - 2) || hp.y > float(uSimSize.y - 2)) break;
+          float d = sdfAt(hp);
+          if (d < 0.9){ hit = true; break; }
+          traveled += max(d * 0.9, 0.65);
+        }
+        if (!hit) return vec3(0.0);
+        vec2 hitP = hp;
+        int kind = findHitKind(hitP, dir);
+        vec2 ext = backupExterior(hitP, dir);
+        float atten = 1.0 / (1.0 + traveled * 0.009 * uFalloff);
+        if (kind == 1){
+          if (!sawMirror) return vec3(0.0);
+          return throughput * emissionAt(hitP) * atten * 2.15;
+        }
+        if (kind == 3){
+          vec3 filterCol = max(colorAt(hitP), vec3(0.04));
+          throughput *= mix(vec3(1.0), filterCol, 0.66) * 1.5;
+          pos = skipSurface(hitP, dir);
+          traveled = 0.7;
+          continue;
+        }
+        if (kind == 4){
+          sawMirror = true;
+          vec2 ms = nearestSeed(uMirrorJfa, ext);
+          vec2 n = (ms.x >= 0.0 && length(ext - ms) > 0.15) ? normalize(ext - ms) : sdfGrad(ext);
+          if (dot(n, dir) > 0.0) n = -n;
+          dir = reflect(dir, normalize(n));
+          pos = skipSurface(ext, dir);
+          traveled = 0.7;
+          throughput *= 0.98;
+          continue;
+        }
+        return vec3(0.0);
+      }
+      return vec3(0.0);
+    }
+
+    void main(){
+      ivec2 giPx = ivec2(gl_FragCoord.xy);
+      vec2 uv = (vec2(giPx) + 0.5) / vec2(uGiSize);
+      vec2 fragPos = uv * vec2(uSimSize);
+      vec4 startMeta = metaAt(fragPos);
+      int startKind = matKind(startMeta.r);
+      if (startKind == 1){
+        fragColor = encodeGI(emissionAt(fragPos));
+        return;
+      }
+      if (startKind == 2){
+        vec2 n = sdfGrad(fragPos);
+        vec3 acc = vec3(0.0);
+        acc += prevGI(fragPos + n * 3.0);
+        acc += prevGI(fragPos + vec2(3.0, 0.0));
+        acc += prevGI(fragPos - vec2(3.0, 0.0));
+        acc += prevGI(fragPos + vec2(0.0, 3.0));
+        acc += prevGI(fragPos + vec2(2.2, 2.2));
+        acc += prevGI(fragPos + vec2(-2.2, 2.2));
+        fragColor = encodeGI(acc * 0.15 + colorAt(fragPos) * uAmbient);
+        return;
+      }
+
+      vec2 origin = nudgeToAir(fragPos);
+      float rot = ign(vec2(giPx) + uFrame * 0.37) * 6.2831853;
+      vec3 sum = vec3(0.0);
+      int rays = uRayCount;
+      for (int i = 0; i < 24; i++){
+        if (i >= rays) break;
+        float a = rot + (float(i) + 0.5) * 6.2831853 / float(rays);
+        vec2 dir = vec2(cos(a), sin(a));
+        sum += traceRay(origin, dir, float(i) * 17.0 + uFrame);
+      }
+      vec3 gi = gatherDirect(origin, uFrame) + sum / float(max(rays, 1));
+      vec2 mirA = nearestSeed(uMirrorJfa, origin);
+      if (mirA.x >= 0.0) {
+        vec2 jittered = mirA + vec2(ign(fragPos + uFrame) - 0.5, ign(fragPos.yx + uFrame * 1.7) - 0.5) * 3.4;
+        gi += traceMirrorPath(origin, jittered, uFrame + 5.0) * 0.95;
+      }
+      if (uLite == 0) {
+        vec2 mirB = nearestSeed(uMirrorJfa, origin + vec2(-17.0, 15.0));
+        if (mirB.x >= 0.0 && length(mirB - mirA) > 8.0) {
+          vec2 jitteredB = mirB + vec2(ign(fragPos + 9.0) - 0.5, ign(fragPos.yx + 4.0) - 0.5) * 3.4;
+          gi += traceMirrorPath(origin, jitteredB, uFrame + 9.0) * 0.48;
+        }
+      }
+      if (startKind == 3) gi *= mix(vec3(1.0), colorAt(fragPos), 0.55);
+      if (startKind == 4) gi *= 1.12;
+      fragColor = encodeGI(gi);
+    }`;
+  }
+
+  const FS_DENOISE = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  uniform sampler2D uTex;
+  uniform vec2 uTexel;
+  uniform int uFloatGI;
+  out vec4 fragColor;
+  vec3 decodeGI(vec4 v){
+    if (uFloatGI == 1) return max(v.rgb, vec3(0.0));
+    vec3 e = clamp(v.rgb, 0.0, 1.0);
+    return e * e * 8.0;
+  }
+  vec4 encodeGI(vec3 c){
+    if (uFloatGI == 1) return vec4(clamp(c, 0.0, 32.0), 1.0);
+    vec3 s = sqrt(clamp(c, 0.0, 8.0) / 8.0);
+    return vec4(s, 1.0);
+  }
+  void main(){
+    vec3 c = decodeGI(texture(uTex, vUv));
+    float lc = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec3 acc = c * 0.34;
+    float wsum = 0.34;
+    for (int y = -2; y <= 2; y++){
+      for (int x = -2; x <= 2; x++){
+        if (x == 0 && y == 0) continue;
+        vec2 o = vec2(float(x), float(y)) * uTexel;
+        vec3 s = decodeGI(texture(uTex, vUv + o));
+        float ls = dot(s, vec3(0.2126, 0.7152, 0.0722));
+        float spat = exp(-float(x * x + y * y) * 0.28);
+        float w = 0.085 * spat * exp(-abs(ls - lc) * 2.6);
+        acc += s * w;
+        wsum += w;
+      }
+    }
+    fragColor = encodeGI(acc / max(wsum, 1e-4));
+  }`;
+
+  const FS_TEMPORAL = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  uniform sampler2D uCurr;
+  uniform sampler2D uPrev;
+  uniform float uBlendAlpha;
+  uniform int uHasHistory;
+  out vec4 fragColor;
+  void main(){
+    vec4 c = texture(uCurr, vUv);
+    if (uHasHistory == 0){ fragColor = c; return; }
+    vec4 p = texture(uPrev, vUv);
+    fragColor = mix(p, c, clamp(uBlendAlpha, 0.04, 1.0));
+  }`;
+
+  const FS_BRIGHT = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  uniform sampler2D uTex;
+  uniform float uThreshold;
+  uniform int uFloatGI;
+  out vec4 fragColor;
+  vec3 decodeGI(vec4 v){
+    if (uFloatGI == 1) return max(v.rgb, vec3(0.0));
+    vec3 e = clamp(v.rgb, 0.0, 1.0);
+    return e * e * 8.0;
+  }
+  vec4 encodeGI(vec3 c){
+    if (uFloatGI == 1) return vec4(clamp(c, 0.0, 32.0), 1.0);
+    vec3 s = sqrt(clamp(c, 0.0, 8.0) / 8.0);
+    return vec4(s, 1.0);
+  }
+  void main(){
+    vec3 c = decodeGI(texture(uTex, vUv));
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float w = smoothstep(uThreshold, uThreshold + 0.85, l);
+    fragColor = encodeGI(c * w);
+  }`;
+
+  const FS_BLUR = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  uniform sampler2D uTex;
+  uniform vec2 uDir;
+  uniform int uFloatGI;
+  out vec4 fragColor;
+  vec3 decodeGI(vec4 v){
+    if (uFloatGI == 1) return max(v.rgb, vec3(0.0));
+    vec3 e = clamp(v.rgb, 0.0, 1.0);
+    return e * e * 8.0;
+  }
+  vec4 encodeGI(vec3 c){
+    if (uFloatGI == 1) return vec4(clamp(c, 0.0, 32.0), 1.0);
+    vec3 s = sqrt(clamp(c, 0.0, 8.0) / 8.0);
+    return vec4(s, 1.0);
+  }
+  void main(){
+    vec3 c = decodeGI(texture(uTex, vUv)) * 0.227027;
+    c += decodeGI(texture(uTex, vUv + uDir * 1.384615)) * 0.316216;
+    c += decodeGI(texture(uTex, vUv - uDir * 1.384615)) * 0.316216;
+    c += decodeGI(texture(uTex, vUv + uDir * 3.230769)) * 0.070270;
+    c += decodeGI(texture(uTex, vUv - uDir * 3.230769)) * 0.070270;
+    fragColor = encodeGI(c);
+  }`;
+
+  const FS_COMPOSITE = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  uniform sampler2D uSceneColor;
+  uniform sampler2D uSceneMeta;
+  uniform sampler2D uSdfTex;
+  uniform sampler2D uGI;
+  uniform sampler2D uBloom;
+  uniform sampler2D uBloomWide;
+  uniform vec2 uInvSimSize;
+  uniform ivec2 uSimSize;
+  uniform int uViewMode;
+  uniform int uSplitRight;
+  uniform float uSplitX;
+  uniform float uBloomAmt;
+  uniform float uTime;
+  uniform int uRainOn;
+    uniform int uSceneId;
+    uniform int uFloatGI;
+    uniform float uExposure;
+  out vec4 fragColor;
+  ${GLSL_PACK}
+
+  vec3 decodeGI(vec4 v){
+    if (uFloatGI == 1) return max(v.rgb, vec3(0.0));
+    vec3 e = clamp(v.rgb, 0.0, 1.0);
+    return e * e * 8.0;
+  }
+  vec3 acesFilm(vec3 x){
+    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
+  vec3 linearToSrgb(vec3 c){ return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
+  float hash12(vec2 p){
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  vec3 materialView(vec2 uv){
+    vec3 col = texture(uSceneColor, uv).rgb;
+    int k = matKind(texture(uSceneMeta, uv).r);
+    if (k == 0) col = vec3(0.04, 0.05, 0.07);
+    if (k == 4) col = mix(col, vec3(0.82, 0.88, 0.95), 0.35);
+    return col;
+  }
+  vec3 sdfView(vec2 uv){
+    float d = unpackDist16(texture(uSdfTex, uv).rg);
+    float t = clamp(d / 48.0, 0.0, 1.0);
+    vec3 a = vec3(0.02, 0.04, 0.08);
+    vec3 b = vec3(0.05, 0.55, 0.72);
+    vec3 c = vec3(0.95, 0.85, 0.35);
+    vec3 col = mix(a, b, smoothstep(0.0, 0.35, t));
+    col = mix(col, c, smoothstep(0.35, 1.0, t));
+    float band = abs(fract(d * 0.12) - 0.5);
+    col += vec3(0.08) * smoothstep(0.46, 0.5, band);
+    return col;
+  }
+  vec3 giView(vec2 uv){
+    vec3 gi = decodeGI(texture(uGI, uv));
+    return linearToSrgb(acesFilm(gi * 1.15));
+  }
+  vec3 finalView(vec2 uv){
+    vec3 gi = decodeGI(texture(uGI, uv));
+    vec3 bloom = decodeGI(texture(uBloom, uv)) * 0.75 + decodeGI(texture(uBloomWide, uv)) * 0.55;
+    vec4 meta = texture(uSceneMeta, uv);
+    int k = matKind(meta.r);
+    vec3 albedo = texture(uSceneColor, uv).rgb;
+    vec3 hdr = gi;
+    if (k == 1) hdr = gi * 0.92 + pow(albedo, vec3(2.2)) * meta.g * 2.6;
+    else if (k == 2) hdr = pow(albedo, vec3(2.2)) * (gi * 1.45 + vec3(0.012));
+    else if (k == 3) hdr = gi * mix(vec3(0.28), pow(max(albedo, vec3(0.04)), vec3(2.2)), 0.86) + pow(albedo, vec3(2.2)) * 0.05;
+    else if (k == 4) hdr = gi * 1.12 + vec3(0.04, 0.05, 0.06);
+    hdr += bloom * uBloomAmt;
+    vec3 mapped = linearToSrgb(acesFilm(hdr * uExposure));
+    if (uRainOn == 1 && uSceneId == 0){
+      vec2 p = uv * vec2(float(uSimSize.x), float(uSimSize.y));
+      float rain = 0.0;
+      for (int i = 0; i < 3; i++){
+        float fi = float(i);
+        vec2 q = p * (0.042 + fi * 0.012) + vec2(uTime * (20.0 + fi * 8.0), -uTime * (104.0 + fi * 24.0));
+        q.x += q.y * 0.37;
+        float n = hash12(floor(q));
+        float streak = smoothstep(0.905, 1.0, n) * smoothstep(0.18, 0.0, abs(fract(q.x) - 0.5));
+        rain += streak * (0.42 + 0.12 * fi);
+      }
+      float luma = dot(mapped, vec3(0.3, 0.5, 0.2));
+      mapped += vec3(0.58, 0.72, 0.90) * rain * (0.14 + luma * 0.52);
+    }
+    return mapped;
+  }
+  vec3 pickView(int mode, vec2 uv){
+    if (mode == 1) return materialView(uv);
+    if (mode == 2) return sdfView(uv);
+    if (mode == 3) return giView(uv);
+    return finalView(uv);
+  }
+  void main(){
+    vec2 uv = vUv;
+    vec3 col;
+    if (uViewMode == 4){
+      col = (uv.x < uSplitX) ? finalView(uv) : pickView(uSplitRight, uv);
+    } else {
+      col = pickView(uViewMode, uv);
+    }
+    fragColor = vec4(col, 1.0);
+  }`;
+
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(s);
+      throw new Error(log || "shader compile failed");
+    }
+    return s;
+  }
+  function createProgram(fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, VS));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p) || "program link failed");
+    }
+    const uniforms = {};
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) {
+      const info = gl.getActiveUniform(p, i);
+      uniforms[info.name] = gl.getUniformLocation(p, info.name);
+    }
+    return { p, uniforms };
+  }
+
+  function makeTexture(w, h, internalFmt, fmt, type, filter) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFmt, w, h, 0, fmt, type, null);
+    return t;
+  }
+  function makeFBO(tex) {
+    const f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return f;
+  }
+  function probeFloatFBO() {
+    const extF = gl.getExtension("EXT_color_buffer_float");
+    const extHF = gl.getExtension("EXT_color_buffer_half_float");
+    if (!extF && !extHF) return false;
+    const t = makeTexture(4, 4, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const f = makeFBO(t);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(f);
+    gl.deleteTexture(t);
+    return ok;
+  }
+
+  function destroyTargets() {
+    const delT = (t) => { if (t) gl.deleteTexture(t); };
+    const delF = (f) => { if (f) gl.deleteFramebuffer(f); };
+    Object.keys(texs).forEach((k) => {
+      if (Array.isArray(texs[k])) texs[k].forEach(delT);
+      else delT(texs[k]);
+    });
+    Object.keys(fbos).forEach((k) => {
+      if (Array.isArray(fbos[k])) fbos[k].forEach(delF);
+      else delF(fbos[k]);
+    });
+    texs = {};
+    fbos = {};
+  }
+
+  function initTargets() {
+    destroyTargets();
+    const w = state.simW, h = state.simH, gw = state.giW, gh = state.giH;
+    const giFmt = useFloatGI ? gl.RGBA16F : gl.RGBA8;
+    const giType = useFloatGI ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    texs.sceneColor = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    texs.sceneMeta = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    texs.jfaA = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    texs.jfaB = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    texs.sdf = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    texs.lightJfa = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    texs.mirrorJfa = makeTexture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+    texs.giA = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.giB = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.histA = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.histB = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.denoise = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.denoiseB = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.bloomA = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.bloomB = makeTexture(gw, gh, giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.bloomC = makeTexture(Math.max(1, gw >> 1), Math.max(1, gh >> 1), giFmt, gl.RGBA, giType, gl.LINEAR);
+    texs.bloomD = makeTexture(Math.max(1, gw >> 1), Math.max(1, gh >> 1), giFmt, gl.RGBA, giType, gl.LINEAR);
+    fbos.jfaA = makeFBO(texs.jfaA);
+    fbos.jfaB = makeFBO(texs.jfaB);
+    fbos.sdf = makeFBO(texs.sdf);
+    fbos.lightJfa = makeFBO(texs.lightJfa);
+    fbos.mirrorJfa = makeFBO(texs.mirrorJfa);
+    fbos.giA = makeFBO(texs.giA);
+    fbos.giB = makeFBO(texs.giB);
+    fbos.histA = makeFBO(texs.histA);
+    fbos.histB = makeFBO(texs.histB);
+    fbos.denoise = makeFBO(texs.denoise);
+    fbos.denoiseB = makeFBO(texs.denoiseB);
+    fbos.bloomA = makeFBO(texs.bloomA);
+    fbos.bloomB = makeFBO(texs.bloomB);
+    fbos.bloomC = makeFBO(texs.bloomC);
+    fbos.bloomD = makeFBO(texs.bloomD);
+    clearLightHistory();
+  }
+
+  function clearLightHistory() {
+    if (!fbos.giA) return;
+    const gw = state.giW, gh = state.giH;
+    gl.clearColor(0, 0, 0, 1);
+    ["giA", "giB", "histA", "histB", "denoise", "denoiseB", "bloomA", "bloomB"].forEach((k) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[k]);
+      gl.viewport(0, 0, gw, gh);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    });
+    const hw = Math.max(1, gw >> 1), hh = Math.max(1, gh >> 1);
+    ["bloomC", "bloomD"].forEach((k) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[k]);
+      gl.viewport(0, 0, hw, hh);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    state.historyGI = false;
+    pingGI = 0;
+    pingHist = 0;
+  }
+
+  function hexToRgb(hex) {
+    const h = hex.replace("#", "");
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  function rgbCss(rgb, a) {
+    return `rgba(${rgb[0]|0},${rgb[1]|0},${rgb[2]|0},${a == null ? 1 : a})`;
+  }
+
+  function applyTier(tier) {
+    state.tier = tier;
+    const software = /swiftshader|llvmpipe|softpipe/i.test(state.renderer || "");
+    if (tier === "low" || software && tier !== "high") {
+      quality = { rays: software ? 6 : 10, steps: software ? 24 : 32, simMax: software ? 240 : 304 };
+    } else if (tier === "high") {
+      quality = { rays: software ? 8 : 14, steps: software ? 28 : 42, simMax: software ? 272 : 420 };
+    } else {
+      quality = { rays: software ? 7 : 12, steps: software ? 26 : 36, simMax: software ? 256 : 352 };
+    }
+    const label = { low: "低", med: "中", high: "高" }[tier] || "中";
+    document.getElementById("quality-readout").textContent = "质量 " + label;
+    document.querySelectorAll(".tier-btn").forEach((b) => b.classList.toggle("active", b.dataset.tier === tier));
+    resizeSim();
+  }
+
+  function resizeSim() {
+    const aspect = Math.max(0.5, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+    let w, h;
+    if (aspect >= 1) {
+      w = quality.simMax;
+      h = Math.max(96, Math.round(w / aspect));
+    } else {
+      h = quality.simMax;
+      w = Math.max(96, Math.round(h * aspect));
+    }
+    w = Math.max(64, w - (w % 2));
+    h = Math.max(64, h - (h % 2));
+    state.simW = w;
+    state.simH = h;
+    const software = /swiftshader|llvmpipe|softpipe/i.test(state.renderer || "");
+    const giScale = software ? 0.5 : 0.7;
+    state.giW = Math.max(64, Math.round(w * giScale));
+    state.giH = Math.max(40, Math.round(h * giScale));
+    colorCanvas.width = w;
+    colorCanvas.height = h;
+    metaCanvas.width = w;
+    metaCanvas.height = h;
+    initTargets();
+    state.dirty = true;
+    state.historyGI = false;
+  }
+
+  function resizeDisplay() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    overlay.width = canvas.clientWidth;
+    overlay.height = canvas.clientHeight;
+  }
+
+  function strokeStyleFor(stroke, ctx, meta) {
+    const rgb = stroke.color;
+    if (stroke.tool === "eraser") {
+      ctx.strokeStyle = "#07090f";
+      ctx.fillStyle = "#07090f";
+      if (meta) {
+        ctx.strokeStyle = "rgb(0,0,0)";
+        ctx.fillStyle = "rgb(0,0,0)";
+      }
+    } else if (meta) {
+      const mat = stroke.tool === "neon" ? MAT.NEON : stroke.tool === "wall" ? MAT.WALL : stroke.tool === "glass" ? MAT.GLASS : MAT.MIRROR;
+      const emit = stroke.tool === "neon" ? Math.round(Math.min(1, stroke.emission) * 255) : 0;
+      const fl = Math.round((stroke.flicker || 0) * 255);
+      ctx.strokeStyle = `rgb(${mat},${emit},${fl})`;
+      ctx.fillStyle = ctx.strokeStyle;
+    } else {
+      ctx.strokeStyle = rgbCss(rgb, stroke.tool === "glass" ? 0.92 : 1);
+      ctx.fillStyle = ctx.strokeStyle;
+    }
+    ctx.lineWidth = Math.max(1, stroke.width);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+  }
+
+  function drawStroke(stroke) {
+    const drawOn = (ctx, meta) => {
+      strokeStyleFor(stroke, ctx, meta);
+      if (stroke.mode === "rect") {
+        const a = stroke.points[0], b = stroke.points[1];
+        ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+        return;
+      }
+      if (stroke.mode === "circle") {
+        const c = stroke.points[0];
+        const r = stroke.radius || stroke.width;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+        if (stroke.tool === "neon" || stroke.filled) ctx.fill();
+        else ctx.stroke();
+        return;
+      }
+      const pts = stroke.points;
+      if (!pts.length) return;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      if (pts.length === 1) {
+        ctx.arc(pts[0].x, pts[0].y, stroke.width * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else ctx.stroke();
+    };
+    drawOn(colorCtx, false);
+    drawOn(metaCtx, true);
+  }
+
+  function rasterize() {
+    colorCtx.setTransform(1, 0, 0, 1, 0, 0);
+    metaCtx.setTransform(1, 0, 0, 1, 0, 0);
+    colorCtx.fillStyle = "#07090f";
+    colorCtx.fillRect(0, 0, state.simW, state.simH);
+    metaCtx.fillStyle = "rgb(0,0,0)";
+    metaCtx.fillRect(0, 0, state.simW, state.simH);
+    for (const s of state.strokes) drawStroke(s);
+    if (state.draft) drawStroke(state.draft);
+    const metaImg = metaCtx.getImageData(0, 0, state.simW, state.simH);
+    const md = metaImg.data;
+    for (let i = 0; i < md.length; i += 4) {
+      const r = md[i];
+      md[i] = r < 32 ? 0 : r < 96 ? 64 : r < 160 ? 128 : r < 224 ? 192 : 255;
+      if (md[i] === 0) { md[i + 1] = 0; md[i + 2] = 0; }
+    }
+    metaCtx.putImageData(metaImg, 0, 0);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.bindTexture(gl.TEXTURE_2D, texs.sceneColor);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, colorCanvas);
+    gl.bindTexture(gl.TEXTURE_2D, texs.sceneMeta);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, metaCanvas);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    state.dirty = false;
+  }
+
+  function bindTex(unit, tex) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+  }
+  function drawFS(prog, fbo, w, h) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(prog.p);
+    gl.bindVertexArray(vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function runJfaCascade(seedMode) {
+    const w = state.simW, h = state.simH;
+    const init = programs.jfaInit;
+    gl.useProgram(init.p);
+    bindTex(0, texs.sceneMeta);
+    gl.uniform1i(init.uniforms.uSceneMeta, 0);
+    gl.uniform2i(init.uniforms.uSimSize, w, h);
+    gl.uniform1i(init.uniforms.uSeedMode, seedMode);
+    drawFS(init, fbos.jfaA, w, h);
+
+    let src = texs.jfaA, dstF = fbos.jfaB;
+    let step = 1 << Math.ceil(Math.log2(Math.max(w, h)));
+    const stepProg = programs.jfaStep;
+    while (step >= 1) {
+      gl.useProgram(stepProg.p);
+      bindTex(0, src);
+      gl.uniform1i(stepProg.uniforms.uJfaIn, 0);
+      gl.uniform2i(stepProg.uniforms.uSimSize, w, h);
+      gl.uniform1i(stepProg.uniforms.uStep, step);
+      drawFS(stepProg, dstF, w, h);
+      if (src === texs.jfaA) { src = texs.jfaB; dstF = fbos.jfaA; }
+      else { src = texs.jfaA; dstF = fbos.jfaB; }
+      step >>= 1;
+    }
+    gl.useProgram(stepProg.p);
+    bindTex(0, src);
+    gl.uniform1i(stepProg.uniforms.uJfaIn, 0);
+    gl.uniform2i(stepProg.uniforms.uSimSize, w, h);
+    gl.uniform1i(stepProg.uniforms.uStep, 1);
+    drawFS(stepProg, dstF, w, h);
+    if (src === texs.jfaA) src = texs.jfaB;
+    else src = texs.jfaA;
+    return src;
+  }
+
+  function blitJfa(src, dstF) {
+    const w = state.simW, h = state.simH;
+    const stepProg = programs.jfaStep;
+    gl.useProgram(stepProg.p);
+    bindTex(0, src);
+    gl.uniform1i(stepProg.uniforms.uJfaIn, 0);
+    gl.uniform2i(stepProg.uniforms.uSimSize, w, h);
+    gl.uniform1i(stepProg.uniforms.uStep, 0);
+    drawFS(stepProg, dstF, w, h);
+  }
+
+  function runJFA() {
+    const w = state.simW, h = state.simH;
+    const solid = runJfaCascade(0);
+    const sdf = programs.sdf;
+    gl.useProgram(sdf.p);
+    bindTex(0, solid);
+    gl.uniform1i(sdf.uniforms.uJfaOut, 0);
+    gl.uniform2i(sdf.uniforms.uSimSize, w, h);
+    drawFS(sdf, fbos.sdf, w, h);
+    blitJfa(runJfaCascade(1), fbos.lightJfa);
+    blitJfa(runJfaCascade(4), fbos.mirrorJfa);
+  }
+
+  let pingGI = 0;
+  let pingHist = 0;
+  function runGI() {
+    const gw = state.giW, gh = state.giH;
+    const gi = programs.gi;
+    const currF = pingGI ? fbos.giB : fbos.giA;
+    const prevHist = pingHist ? texs.histB : texs.histA;
+    gl.useProgram(gi.p);
+    bindTex(0, texs.sceneColor);
+    bindTex(1, texs.sceneMeta);
+    bindTex(2, texs.sdf);
+    bindTex(3, prevHist);
+    bindTex(4, texs.mirrorJfa);
+    bindTex(5, texs.lightJfa);
+    gl.uniform1i(gi.uniforms.uSceneColor, 0);
+    gl.uniform1i(gi.uniforms.uSceneMeta, 1);
+    gl.uniform1i(gi.uniforms.uSdfTex, 2);
+    gl.uniform1i(gi.uniforms.uPrevGI, 3);
+    gl.uniform1i(gi.uniforms.uMirrorJfa, 4);
+    gl.uniform1i(gi.uniforms.uLightJfa, 5);
+    gl.uniform2i(gi.uniforms.uSimSize, state.simW, state.simH);
+    gl.uniform2i(gi.uniforms.uGiSize, gw, gh);
+    gl.uniform2f(gi.uniforms.uInvSimSize, 1 / state.simW, 1 / state.simH);
+    gl.uniform1f(gi.uniforms.uTime, state.time);
+    gl.uniform1f(gi.uniforms.uFrame, state.frameIdx);
+    gl.uniform1i(gi.uniforms.uRayCount, quality.rays);
+    gl.uniform1i(gi.uniforms.uMaxSteps, quality.steps);
+    gl.uniform1f(gi.uniforms.uAmbient, state.ambient);
+    gl.uniform1f(gi.uniforms.uFalloff, state.falloff);
+    gl.uniform1i(gi.uniforms.uFlickerOn, state.flicker ? 1 : 0);
+    gl.uniform1i(gi.uniforms.uLite, /swiftshader|llvmpipe|softpipe/i.test(state.renderer || "") ? 1 : 0);
+    drawFS(gi, currF, gw, gh);
+
+    const temporal = programs.temporal;
+    const histF = pingHist ? fbos.histA : fbos.histB;
+    const currT = pingGI ? texs.giB : texs.giA;
+    gl.useProgram(temporal.p);
+    bindTex(0, currT);
+    bindTex(1, prevHist);
+    gl.uniform1i(temporal.uniforms.uCurr, 0);
+    gl.uniform1i(temporal.uniforms.uPrev, 1);
+    const blend = state.framesSinceEdit < 8 ? 0.48 : 0.16;
+    gl.uniform1f(temporal.uniforms.uBlendAlpha, blend);
+    gl.uniform1i(temporal.uniforms.uHasHistory, state.historyGI ? 1 : 0);
+    drawFS(temporal, histF, gw, gh);
+    pingGI ^= 1;
+    pingHist ^= 1;
+    state.historyGI = true;
+  }
+
+  function runDenoise() {
+    const gw = state.giW, gh = state.giH;
+    const hist = pingHist ? texs.histB : texs.histA;
+    const d = programs.denoise;
+    gl.useProgram(d.p);
+    bindTex(0, hist);
+    gl.uniform1i(d.uniforms.uTex, 0);
+    gl.uniform2f(d.uniforms.uTexel, 1 / gw, 1 / gh);
+    gl.uniform1i(d.uniforms.uFloatGI, useFloatGI ? 1 : 0);
+    drawFS(d, fbos.denoise, gw, gh);
+    bindTex(0, texs.denoise);
+    drawFS(d, fbos.denoiseB, gw, gh);
+  }
+
+  function runBloom() {
+    const gw = state.giW, gh = state.giH;
+    const hist = texs.denoiseB;
+    const bright = programs.bright;
+    gl.useProgram(bright.p);
+    bindTex(0, hist);
+    gl.uniform1i(bright.uniforms.uTex, 0);
+    gl.uniform1f(bright.uniforms.uThreshold, 0.95);
+    gl.uniform1i(bright.uniforms.uFloatGI, useFloatGI ? 1 : 0);
+    drawFS(bright, fbos.bloomA, gw, gh);
+
+    const blur = programs.blur;
+    gl.useProgram(blur.p);
+    gl.uniform1i(blur.uniforms.uTex, 0);
+    gl.uniform1i(blur.uniforms.uFloatGI, useFloatGI ? 1 : 0);
+    bindTex(0, texs.bloomA);
+    gl.uniform2f(blur.uniforms.uDir, 1 / gw, 0);
+    drawFS(blur, fbos.bloomB, gw, gh);
+    bindTex(0, texs.bloomB);
+    gl.uniform2f(blur.uniforms.uDir, 0, 1 / gh);
+    drawFS(blur, fbos.bloomA, gw, gh);
+
+    const hw = Math.max(1, gw >> 1), hh = Math.max(1, gh >> 1);
+    bindTex(0, texs.bloomA);
+    gl.uniform2f(blur.uniforms.uDir, 1 / hw, 0);
+    drawFS(blur, fbos.bloomC, hw, hh);
+    bindTex(0, texs.bloomC);
+    gl.uniform2f(blur.uniforms.uDir, 0, 1 / hh);
+    drawFS(blur, fbos.bloomD, hw, hh);
+  }
+
+  function runComposite() {
+    const c = programs.composite;
+    const hist = texs.denoiseB;
+    gl.useProgram(c.p);
+    bindTex(0, texs.sceneColor);
+    bindTex(1, texs.sceneMeta);
+    bindTex(2, texs.sdf);
+    bindTex(3, hist);
+    bindTex(4, texs.bloomA);
+    bindTex(5, texs.bloomD);
+    gl.uniform1i(c.uniforms.uSceneColor, 0);
+    gl.uniform1i(c.uniforms.uSceneMeta, 1);
+    gl.uniform1i(c.uniforms.uSdfTex, 2);
+    gl.uniform1i(c.uniforms.uGI, 3);
+    gl.uniform1i(c.uniforms.uBloom, 4);
+    gl.uniform1i(c.uniforms.uBloomWide, 5);
+    gl.uniform2f(c.uniforms.uInvSimSize, 1 / state.simW, 1 / state.simH);
+    gl.uniform2i(c.uniforms.uSimSize, state.simW, state.simH);
+    gl.uniform1i(c.uniforms.uViewMode, state.viewMode);
+    gl.uniform1i(c.uniforms.uSplitRight, state.splitRight);
+    gl.uniform1f(c.uniforms.uSplitX, state.splitX);
+    gl.uniform1f(c.uniforms.uBloomAmt, 0.36);
+    gl.uniform1f(c.uniforms.uTime, state.time);
+    gl.uniform1i(c.uniforms.uRainOn, state.rain ? 1 : 0);
+    gl.uniform1i(c.uniforms.uSceneId, state.sceneId);
+    gl.uniform1i(c.uniforms.uFloatGI, useFloatGI ? 1 : 0);
+    const exposure = [0.82, 1.32, 1.14, 0.98][state.sceneId] || 1.0;
+    gl.uniform1f(c.uniforms.uExposure, exposure);
+    drawFS(c, null, canvas.width, canvas.height);
+  }
+
+  function nxny(clientX, clientY) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: ((clientX - r.left) / r.width) * state.simW,
+      y: ((clientY - r.top) / r.height) * state.simH,
+      ux: (clientX - r.left) / r.width,
+      uy: (clientY - r.top) / r.height
+    };
+  }
+
+  function currentColorRgb() {
+    if (state.tool === "wall") return hexToRgb(state.wallAlbedo);
+    if (state.tool === "mirror") return [198, 210, 224];
+    return hexToRgb(state.color);
+  }
+
+  function makeStroke(partial) {
+    return Object.assign({
+      tool: state.tool,
+      mode: state.mode,
+      color: currentColorRgb(),
+      width: state.brush * (state.simW / Math.max(1, canvas.clientWidth)),
+      emission: state.emission / 3,
+      flicker: state.tool === "neon" ? 0.28 : 0,
+      points: [],
+      filled: state.tool === "neon"
+    }, partial || {});
+  }
+
+  function commitStroke(stroke) {
+    if (!stroke) return;
+    state.strokes.push(stroke);
+    state.redo = [];
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+    state.historyGI = false;
+  }
+
+  function undo() {
+    if (!state.strokes.length) return false;
+    state.redo.push(state.strokes.pop());
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+    clearLightHistory();
+    return true;
+  }
+  function redo() {
+    if (!state.redo.length) return false;
+    state.strokes.push(state.redo.pop());
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+    clearLightHistory();
+    return true;
+  }
+
+  function P(x, y) { return { x: x * state.simW, y: y * state.simH }; }
+  function rect(tool, color, x, y, w, h, extra) {
+    return Object.assign({
+      tool, mode: "rect", color: hexToRgb(color), width: 2,
+      emission: 0, flicker: 0, points: [P(x, y), P(x + w, y + h)]
+    }, extra || {});
+  }
+  function line(tool, color, width, x0, y0, x1, y1, extra) {
+    const w = width * (state.simW / 320);
+    return Object.assign({
+      tool, mode: "line", color: hexToRgb(color), width: w,
+      emission: tool === "neon" ? 0.72 : 0,
+      flicker: tool === "neon" ? 0.3 : 0,
+      points: [P(x0, y0), P(x1, y1)],
+      filled: false
+    }, extra || {});
+  }
+  function circ(tool, color, x, y, r, extra) {
+    return Object.assign({
+      tool, mode: "circle", color: hexToRgb(color),
+      width: r * 2 * (state.simW / 320),
+      radius: r * state.simW,
+      emission: tool === "neon" ? 0.8 : 0,
+      flicker: tool === "neon" ? 0.35 : 0,
+      points: [P(x, y)],
+      filled: true
+    }, extra || {});
+  }
+
+  function presetAlley() {
+    const s = [];
+    s.push(rect("wall", "#6a3428", 0.00, 0.00, 0.16, 1.00));
+    s.push(rect("wall", "#5e2e24", 0.84, 0.00, 0.16, 1.00));
+    s.push(rect("wall", "#4a261e", 0.00, 0.00, 1.00, 0.07));
+    s.push(rect("wall", "#7a4032", 0.16, 0.22, 0.08, 0.18));
+    s.push(rect("wall", "#7a4032", 0.76, 0.48, 0.08, 0.22));
+    s.push(rect("wall", "#8b9098", 0.00, 0.90, 1.00, 0.10));
+    s.push(rect("glass", "#2f6f8c", 0.165, 0.46, 0.03, 0.14));
+    s.push(rect("glass", "#8a3d5c", 0.805, 0.22, 0.03, 0.13));
+    s.push(line("neon", "#00e8ff", 6, 0.175, 0.14, 0.175, 0.82, { emission: 0.92, flicker: 0.32 }));
+    s.push(line("neon", "#ff2ea6", 6, 0.825, 0.16, 0.825, 0.84, { emission: 0.94, flicker: 0.3 }));
+    s.push(line("neon", "#ffb347", 5, 0.28, 0.11, 0.72, 0.11, { emission: 0.86, flicker: 0.25 }));
+    s.push(line("neon", "#00e8ff", 4, 0.30, 0.11, 0.30, 0.26, { emission: 0.74 }));
+    s.push(line("neon", "#ff2ea6", 4, 0.70, 0.11, 0.70, 0.28, { emission: 0.74 }));
+    s.push(circ("neon", "#00e8ff", 0.38, 0.60, 0.016, { emission: 0.95 }));
+    s.push(circ("neon", "#ffb347", 0.61, 0.52, 0.015, { emission: 0.9 }));
+    s.push(circ("neon", "#ff2ea6", 0.50, 0.32, 0.013, { emission: 0.86 }));
+    s.push(line("mirror", "#c6d2e0", 7, 0.40, 0.78, 0.58, 0.68));
+    s.push(rect("wall", "#3a241c", 0.46, 0.70, 0.08, 0.08));
+    return s;
+  }
+  function presetCathedral() {
+    const s = [];
+    s.push(rect("wall", "#3d3934", 0.00, 0.00, 1.00, 0.06));
+    s.push(rect("wall", "#3d3934", 0.00, 0.00, 0.05, 1.00));
+    s.push(rect("wall", "#3d3934", 0.95, 0.00, 0.05, 1.00));
+    s.push(rect("wall", "#35322e", 0.00, 0.92, 1.00, 0.08));
+    s.push(rect("wall", "#524e46", 0.30, 0.36, 0.042, 0.48));
+    s.push(rect("wall", "#524e46", 0.658, 0.36, 0.042, 0.48));
+    s.push(rect("wall", "#524e46", 0.479, 0.44, 0.042, 0.40));
+    s.push(circ("wall", "#3d3934", 0.321, 0.34, 0.034));
+    s.push(circ("wall", "#3d3934", 0.679, 0.34, 0.034));
+    s.push(circ("wall", "#3d3934", 0.50, 0.42, 0.036));
+    s.push(rect("neon", "#fff6dc", 0.052, 0.12, 0.028, 0.74, { emission: 1.0, flicker: 0.03 }));
+    s.push(rect("neon", "#fff6dc", 0.920, 0.12, 0.028, 0.74, { emission: 1.0, flicker: 0.03 }));
+    s.push(rect("glass", "#ef2a3c", 0.082, 0.13, 0.046, 0.22));
+    s.push(rect("glass", "#2a62f0", 0.082, 0.37, 0.046, 0.22));
+    s.push(rect("glass", "#f0c42e", 0.082, 0.61, 0.046, 0.22));
+    s.push(rect("glass", "#ef2a3c", 0.872, 0.13, 0.046, 0.22));
+    s.push(rect("glass", "#2a62f0", 0.872, 0.37, 0.046, 0.22));
+    s.push(rect("glass", "#f0c42e", 0.872, 0.61, 0.046, 0.22));
+    s.push(circ("glass", "#d4227c", 0.50, 0.155, 0.05));
+    s.push(circ("neon", "#ffe9b8", 0.50, 0.155, 0.024, { emission: 0.7, flicker: 0.04 }));
+    s.push(line("neon", "#ffe9a8", 4, 0.40, 0.095, 0.60, 0.095, { emission: 0.42, flicker: 0.05 }));
+    s.push(rect("wall", "#35322e", 0.18, 0.875, 0.64, 0.03));
+    return s;
+  }
+  function presetMaze() {
+    const s = [];
+    s.push(rect("wall", "#171d28", 0.00, 0.00, 1.00, 0.05));
+    s.push(rect("wall", "#171d28", 0.00, 0.95, 1.00, 0.05));
+    s.push(rect("wall", "#171d28", 0.00, 0.00, 0.045, 1.00));
+    s.push(rect("wall", "#171d28", 0.955, 0.00, 0.045, 1.00));
+    s.push(rect("wall", "#243044", 0.24, 0.05, 0.032, 0.26));
+    s.push(rect("wall", "#243044", 0.24, 0.48, 0.032, 0.47));
+    s.push(rect("wall", "#243044", 0.50, 0.34, 0.032, 0.28));
+    s.push(rect("wall", "#243044", 0.50, 0.74, 0.032, 0.21));
+    s.push(rect("wall", "#243044", 0.72, 0.05, 0.032, 0.30));
+    s.push(rect("wall", "#243044", 0.72, 0.52, 0.032, 0.43));
+    s.push(line("mirror", "#f2f6fc", 16, 0.30, 0.22, 0.46, 0.38));
+    s.push(line("mirror", "#f2f6fc", 16, 0.33, 0.62, 0.47, 0.48));
+    s.push(line("mirror", "#f2f6fc", 16, 0.56, 0.22, 0.68, 0.36));
+    s.push(line("mirror", "#f2f6fc", 16, 0.56, 0.78, 0.68, 0.64));
+    s.push(line("mirror", "#f2f6fc", 16, 0.30, 0.78, 0.44, 0.88));
+    s.push(rect("glass", "#ff3b5c", 0.545, 0.42, 0.026, 0.16));
+    s.push(rect("glass", "#2dffb0", 0.755, 0.40, 0.026, 0.14));
+    s.push(rect("glass", "#4aa2ff", 0.28, 0.58, 0.13, 0.028));
+    s.push(line("neon", "#fff4e0", 11, 0.12, 0.28, 0.12, 0.50, { emission: 0.96, flicker: 0.05 }));
+    s.push(line("neon", "#9ad7ff", 11, 0.88, 0.42, 0.88, 0.66, { emission: 0.96, flicker: 0.05 }));
+    s.push(circ("neon", "#fff4e0", 0.12, 0.76, 0.024, { emission: 0.9 }));
+    s.push(circ("neon", "#9ad7ff", 0.88, 0.24, 0.02, { emission: 0.82 }));
+    return s;
+  }
+  function presetCandle() {
+    const s = [];
+    s.push(rect("wall", "#5c4638", 0.00, 0.00, 1.00, 0.07));
+    s.push(rect("wall", "#5c4638", 0.00, 0.93, 1.00, 0.07));
+    s.push(rect("wall", "#5c4638", 0.00, 0.00, 0.07, 1.00));
+    s.push(rect("wall", "#5c4638", 0.93, 0.00, 0.07, 1.00));
+    s.push(rect("wall", "#6e5344", 0.30, 0.07, 0.045, 0.42));
+    s.push(rect("wall", "#6e5344", 0.30, 0.64, 0.045, 0.29));
+    s.push(rect("wall", "#6e5344", 0.60, 0.30, 0.045, 0.63));
+    s.push(rect("wall", "#6e5344", 0.60, 0.07, 0.28, 0.045));
+    s.push(rect("wall", "#6e5344", 0.74, 0.50, 0.19, 0.045));
+    s.push(circ("neon", "#ffcc66", 0.18, 0.28, 0.02, { emission: 0.78, flicker: 0.92 }));
+    s.push(circ("neon", "#ffb347", 0.18, 0.72, 0.018, { emission: 0.74, flicker: 0.95 }));
+    s.push(circ("neon", "#ffd27a", 0.45, 0.22, 0.018, { emission: 0.8, flicker: 0.9 }));
+    s.push(circ("neon", "#ffcc66", 0.45, 0.78, 0.017, { emission: 0.72, flicker: 0.93 }));
+    s.push(circ("neon", "#ffe0a0", 0.78, 0.28, 0.018, { emission: 0.76, flicker: 0.9 }));
+    s.push(circ("neon", "#ffb347", 0.80, 0.74, 0.02, { emission: 0.8, flicker: 0.96 }));
+    s.push(line("neon", "#ffcc66", 4, 0.40, 0.50, 0.52, 0.50, { emission: 0.55, flicker: 0.85 }));
+    return s;
+  }
+
+  function loadPreset(id, quiet) {
+    const idx = Math.max(0, Math.min(3, id | 0));
+    state.sceneId = idx;
+    const builders = [presetAlley, presetCathedral, presetMaze, presetCandle];
+    state.strokes = builders[idx]();
+    state.redo = [];
+    state.draft = null;
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+    clearLightHistory();
+    const ambience = [
+      { ambient: 0.05, falloff: 0.92 },
+      { ambient: 0.038, falloff: 0.52 },
+      { ambient: 0.022, falloff: 0.62 },
+      { ambient: 0.04, falloff: 1.05 }
+    ][idx];
+    state.ambient = ambience.ambient;
+    state.falloff = ambience.falloff;
+    document.getElementById("ambient-slider").value = String(state.ambient);
+    document.getElementById("ambient-val").textContent = state.ambient.toFixed(2);
+    document.getElementById("falloff-slider").value = String(state.falloff);
+    document.getElementById("falloff-val").textContent = state.falloff.toFixed(2);
+    if (idx === 0) {
+      state.rain = true;
+      document.getElementById("rain-toggle").checked = true;
+    } else {
+      state.rain = false;
+      document.getElementById("rain-toggle").checked = false;
+    }
+    document.getElementById("scene-name").textContent = SCENE_NAMES[idx];
+    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.scene) === idx));
+    if (!quiet) { /* keep interactive */ }
+    return true;
+  }
+
+  function setViewMode(v) {
+    state.viewMode = v | 0;
+    document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.view) === state.viewMode));
+    const splitOn = state.viewMode === 4;
+    document.getElementById("split-divider").classList.toggle("active", splitOn);
+    document.getElementById("split-label-left").classList.toggle("active", splitOn);
+    document.getElementById("split-label-right").classList.toggle("active", splitOn);
+  }
+
+  function clearScene() {
+    state.strokes = [];
+    state.redo = [];
+    state.draft = null;
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+    clearLightHistory();
+  }
+
+  function exportPNG() {
+    return canvas.toDataURL("image/png");
+  }
+
+  function testStroke(tool, x, y, radius) {
+    const map = { neon: "neon", wall: "wall", glass: "glass", mirror: "mirror", eraser: "eraser" };
+    const t = map[tool] || "neon";
+    const stroke = {
+      tool: t,
+      mode: "circle",
+      color: t === "wall" ? hexToRgb(state.wallAlbedo) : t === "glass" ? [80, 180, 220] : t === "mirror" ? [198, 210, 224] : hexToRgb(state.color),
+      width: (radius || 16) * (state.simW / 320),
+      radius: ((radius || 16) / 320) * state.simW,
+      emission: t === "neon" ? 0.8 : 0,
+      flicker: t === "neon" ? 0.3 : 0,
+      points: [{ x: x * state.simW, y: y * state.simH }],
+      filled: true
+    };
+    commitStroke(stroke);
+    return true;
+  }
+
+  function sampleCanvas() {
+    const w = canvas.width, h = canvas.height;
+    const px = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let sum = 0, maxL = 0, nonBlack = 0, n = 0;
+    let mr = 0, mg = 0, mb = 0;
+    const step = Math.max(2, Math.floor(Math.min(w, h) / 90));
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const i = (y * w + x) * 4;
+        const r = px[i], g = px[i + 1], b = px[i + 2];
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sum += l;
+        if (l > maxL) maxL = l;
+        if (l > 8) nonBlack++;
+        mr += r; mg += g; mb += b;
+        n++;
+      }
+    }
+    mr /= n; mg /= n; mb /= n;
+    let varSum = 0;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const i = (y * w + x) * 4;
+        const dr = px[i] - mr, dg = px[i + 1] - mg, db = px[i + 2] - mb;
+        varSum += (dr * dr + dg * dg + db * db) / (255 * 255 * 3);
+      }
+    }
+    return {
+      meanLuma: sum / n,
+      maxLuma: maxL,
+      nonBlackRatio: nonBlack / n,
+      colorVariance: varSum / n
+    };
+  }
+
+  function drawCursor(pt) {
+    overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+    if (!pt) return;
+    const x = pt.ux * overlay.width;
+    const y = pt.uy * overlay.height;
+    overlayCtx.beginPath();
+    overlayCtx.arc(x, y, state.brush * 0.5, 0, Math.PI * 2);
+    overlayCtx.strokeStyle = "rgba(255,255,255,0.7)";
+    overlayCtx.lineWidth = 1;
+    overlayCtx.stroke();
+  }
+
+  function onPointerDown(e) {
+    if (e.target.closest && e.target.closest(".dock, .topbar, .collapse-fab, .split-divider")) return;
+    stage.setPointerCapture(e.pointerId);
+    const pt = nxny(e.clientX, e.clientY);
+    state.drawing = true;
+    if (state.mode === "free") {
+      state.draft = makeStroke({ mode: "free", points: [{ x: pt.x, y: pt.y }] });
+    } else if (state.mode === "line") {
+      state.draft = makeStroke({ mode: "line", points: [{ x: pt.x, y: pt.y }, { x: pt.x, y: pt.y }] });
+    } else {
+      state.draft = makeStroke({ mode: "circle", points: [{ x: pt.x, y: pt.y }], radius: 2, filled: state.tool !== "wall" });
+    }
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+  }
+  function onPointerMove(e) {
+    const pt = nxny(e.clientX, e.clientY);
+    drawCursor(pt);
+    if (!state.drawing || !state.draft) return;
+    if (state.mode === "free") {
+      const last = state.draft.points[state.draft.points.length - 1];
+      const dx = pt.x - last.x, dy = pt.y - last.y;
+      if (dx * dx + dy * dy > 1.2) state.draft.points.push({ x: pt.x, y: pt.y });
+    } else if (state.mode === "line") {
+      state.draft.points[1] = { x: pt.x, y: pt.y };
+    } else {
+      const c = state.draft.points[0];
+      state.draft.radius = Math.max(2, Math.hypot(pt.x - c.x, pt.y - c.y));
+    }
+    state.dirty = true;
+    state.framesSinceEdit = 0;
+  }
+  function onPointerUp() {
+    if (!state.drawing) return;
+    state.drawing = false;
+    if (state.draft) commitStroke(state.draft);
+    state.draft = null;
+  }
+
+  function bindUI() {
+    document.querySelectorAll(".tool-btn").forEach((b) => b.addEventListener("click", () => {
+      state.tool = b.dataset.tool;
+      document.querySelectorAll(".tool-btn").forEach((x) => x.classList.toggle("active", x === b));
+    }));
+    document.querySelectorAll(".mode-btn").forEach((b) => b.addEventListener("click", () => {
+      state.mode = b.dataset.mode;
+      document.querySelectorAll(".mode-btn").forEach((x) => x.classList.toggle("active", x === b));
+    }));
+    document.querySelectorAll(".albedo-btn").forEach((b) => b.addEventListener("click", () => {
+      state.wallAlbedo = b.dataset.albedo;
+      document.querySelectorAll(".albedo-btn").forEach((x) => x.classList.toggle("active", x === b));
+    }));
+    document.querySelectorAll(".preset-btn").forEach((b) => b.addEventListener("click", () => loadPreset(Number(b.dataset.scene), false)));
+    document.querySelectorAll(".view-btn").forEach((b) => b.addEventListener("click", () => setViewMode(Number(b.dataset.view))));
+    document.querySelectorAll(".split-r-btn").forEach((b) => b.addEventListener("click", () => {
+      state.splitRight = Number(b.dataset.right);
+      document.querySelectorAll(".split-r-btn").forEach((x) => x.classList.toggle("active", x === b));
+      const names = { 1: "仅材质底稿", 2: "SDF 距离场", 3: "纯光照能量场" };
+      document.getElementById("split-label-right").textContent = names[state.splitRight];
+    }));
+    document.querySelectorAll(".tier-btn").forEach((b) => b.addEventListener("click", () => applyTier(b.dataset.tier)));
+
+    const sw = document.getElementById("swatches");
+    SWATCHES.forEach((hex) => {
+      const el = document.createElement("button");
+      el.className = "swatch";
+      el.type = "button";
+      el.style.background = hex;
+      el.addEventListener("click", () => {
+        state.color = hex;
+        document.getElementById("color-picker").value = hex;
+      });
+      sw.appendChild(el);
+    });
+
+    document.getElementById("size-slider").addEventListener("input", (e) => {
+      state.brush = Number(e.target.value);
+      document.getElementById("size-val").textContent = String(state.brush);
+    });
+    document.getElementById("emit-slider").addEventListener("input", (e) => {
+      state.emission = Number(e.target.value);
+      document.getElementById("emit-val").textContent = state.emission.toFixed(2);
+    });
+    document.getElementById("color-picker").addEventListener("input", (e) => { state.color = e.target.value; });
+    document.getElementById("ambient-slider").addEventListener("input", (e) => {
+      state.ambient = Number(e.target.value);
+      document.getElementById("ambient-val").textContent = state.ambient.toFixed(2);
+    });
+    document.getElementById("falloff-slider").addEventListener("input", (e) => {
+      state.falloff = Number(e.target.value);
+      document.getElementById("falloff-val").textContent = state.falloff.toFixed(2);
+    });
+    document.getElementById("flicker-toggle").addEventListener("change", (e) => { state.flicker = e.target.checked; });
+    document.getElementById("rain-toggle").addEventListener("change", (e) => { state.rain = e.target.checked; });
+    document.getElementById("undo-btn").addEventListener("click", undo);
+    document.getElementById("redo-btn").addEventListener("click", redo);
+    document.getElementById("clear-btn").addEventListener("click", clearScene);
+    document.getElementById("export-btn").addEventListener("click", () => {
+      const a = document.createElement("a");
+      a.href = exportPNG();
+      a.download = "radiance2d-gi.png";
+      a.click();
+    });
+
+    const dockL = document.getElementById("dock-left");
+    const dockR = document.getElementById("dock-right");
+    document.getElementById("collapse-left").addEventListener("click", () => {
+      dockL.classList.toggle("collapsed");
+      const collapsed = dockL.classList.contains("collapsed");
+      document.getElementById("collapse-left").classList.toggle("shifted", collapsed);
+      document.getElementById("collapse-left").textContent = collapsed ? "›" : "‹";
+      stage.classList.toggle("expand-left", collapsed);
+      resizeDisplay();
+      resizeSim();
+    });
+    document.getElementById("collapse-right").addEventListener("click", () => {
+      dockR.classList.toggle("collapsed");
+      const collapsed = dockR.classList.contains("collapsed");
+      document.getElementById("collapse-right").classList.toggle("shifted", collapsed);
+      document.getElementById("collapse-right").textContent = collapsed ? "‹" : "›";
+      stage.classList.toggle("expand-right", collapsed);
+      resizeDisplay();
+      resizeSim();
+    });
+
+    const divider = document.getElementById("split-divider");
+    let dragSplit = false;
+    divider.addEventListener("pointerdown", (e) => { dragSplit = true; divider.setPointerCapture(e.pointerId); });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragSplit) return;
+      const r = canvas.getBoundingClientRect();
+      state.splitX = Math.min(0.9, Math.max(0.1, (e.clientX - r.left) / r.width));
+      divider.style.left = (state.splitX * 100) + "%";
+    });
+    window.addEventListener("pointerup", () => { dragSplit = false; });
+
+    stage.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) { e.preventDefault(); redo(); }
+    });
+  }
+
+  let lastT = performance.now();
+  let fpsLast = lastT, fpsFrames = 0;
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    state.time += dt;
+    state.frameIdx++;
+    state.framesSinceEdit++;
+    state.lastFrameMs = dt * 1000;
+    fpsFrames++;
+    if (now - fpsLast >= 400) {
+      state.fps = fpsFrames * 1000 / (now - fpsLast);
+      document.getElementById("fps-readout").textContent = "FPS " + state.fps.toFixed(0);
+      fpsLast = now;
+      fpsFrames = 0;
+    }
+    resizeDisplay();
+    if (state.dirty) {
+      rasterize();
+      runJFA();
+    }
+    runGI();
+    runDenoise();
+    runBloom();
+    runComposite();
+    requestAnimationFrame(frame);
+  }
+
+  function start() {
+    try {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      state.renderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "") : "";
+      useFloatGI = probeFloatFBO();
+      vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      programs.jfaInit = createProgram(FS_JFA_INIT);
+      programs.jfaStep = createProgram(FS_JFA_STEP);
+      programs.sdf = createProgram(FS_SDF);
+      programs.gi = createProgram(giShader(useFloatGI));
+      programs.temporal = createProgram(FS_TEMPORAL);
+      programs.denoise = createProgram(FS_DENOISE);
+      programs.bright = createProgram(FS_BRIGHT);
+      programs.blur = createProgram(FS_BLUR);
+      programs.composite = createProgram(FS_COMPOSITE);
+      bindUI();
+      resizeDisplay();
+      applyTier(/swiftshader|llvmpipe|softpipe/i.test(state.renderer) ? "low" : "med");
+      loadPreset(0, true);
+      state.ready = true;
+      requestAnimationFrame(frame);
+    } catch (err) {
+      showError("渲染管线初始化失败：" + (err && err.message ? err.message : String(err)));
+      console.error(err);
+    }
+  }
+
+  window.__RADIANCE2D__ = {
+    get ready() { return !!state.ready; },
+    get info() {
+      return {
+        ready: !!state.ready,
+        backend: state.backend,
+        useFloatGI,
+        hasJFA: true,
+        hasGI: true,
+        hasBloom: true,
+        hasACES: true,
+        sceneId: state.sceneId,
+        viewMode: state.viewMode,
+        strokeCount: state.strokes.length,
+        tier: state.tier
+      };
+    },
+    getState: () => ({
+      ready: !!state.ready,
+      sceneId: state.sceneId,
+      viewMode: state.viewMode,
+      splitRight: state.splitRight,
+      strokeCount: state.strokes.length,
+      tool: state.tool,
+      mode: state.mode,
+      tier: state.tier,
+      simW: state.simW,
+      simH: state.simH,
+      useFloatGI
+    }),
+    sampleCanvas,
+    loadPreset,
+    setViewMode,
+    undo,
+    redo,
+    testStroke,
+    clearScene,
+    exportPNG
+  };
+
+  window.addEventListener("resize", () => { resizeDisplay(); resizeSim(); });
+  requestAnimationFrame(() => start());
+})();
+</script>
+</body>
+</html>

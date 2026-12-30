@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MetroCraft GIS · 交互式地铁线路图设计与客流仿真器</title>
+<style>
+:root {
+  --bg: #f4f1ea;
+  --panel: #fffef9;
+  --border: #d8d0c4;
+  --text: #2a2a30;
+  --muted: #6b6570;
+  --accent: #1a6fb5;
+  --canvas-bg: #ebe6db;
+  --river: #7eb8da;
+  --park: #b8d4a8;
+  --district: rgba(90, 80, 70, 0.08);
+}
+html[data-theme="dark"] {
+  --bg: #0d1118;
+  --panel: #141b26;
+  --border: #2a3548;
+  --text: #e8eef8;
+  --muted: #8a97ad;
+  --accent: #4db5ff;
+  --canvas-bg: #0a0e14;
+  --river: #1e4a6e;
+  --park: #1a3d28;
+  --district: rgba(120, 150, 200, 0.06);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+header {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--panel);
+}
+header h1 { font-size: 1rem; font-weight: 700; letter-spacing: 0.04em; }
+header .sub { font-size: 0.72rem; color: var(--muted); }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.toolbar label { font-size: 0.72rem; color: var(--muted); margin-right: 4px; }
+select, button {
+  font: inherit;
+  font-size: 0.78rem;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+button:hover, select:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+button.active { outline: 2px solid var(--accent); }
+.layout { display: flex; flex: 1; min-height: 0; }
+#map-wrap {
+  flex: 1;
+  position: relative;
+  background: var(--canvas-bg);
+  min-width: 0;
+}
+#map-canvas, #heat-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#heat-canvas { pointer-events: none; opacity: 0; transition: opacity 0.35s; }
+#heat-canvas.on { opacity: 0.72; }
+aside {
+  width: 320px;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: rgba(0,0,0,0.02);
+}
+html[data-theme="dark"] .card { background: rgba(255,255,255,0.03); }
+.card h2 { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin-bottom: 8px; }
+.kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.kpi-item .v { font-size: 1.15rem; font-weight: 700; color: var(--accent); }
+.kpi-item .l { font-size: 0.68rem; color: var(--muted); }
+.grade {
+  font-size: 2.2rem;
+  font-weight: 800;
+  text-align: center;
+  line-height: 1;
+  margin: 4px 0;
+}
+#suggestions-list { display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto; }
+.opt-card {
+  text-align: left;
+  padding: 8px;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  border-radius: 8px;
+  background: rgba(26, 111, 181, 0.08);
+  border: 1px solid var(--border);
+}
+.opt-card:hover { border-color: var(--accent); }
+#status-bar {
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 4px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.hidden-input { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>MetroCraft GIS</h1>
+    <div class="sub">八向斜角线网 · OD 客流仿真 · 换乘热力诊断</div>
+  </div>
+  <div class="toolbar">
+    <label>剧本</label>
+    <select id="preset-select">
+      <option value="xingang">星港都会</option>
+      <option value="shuangjiang">双江拥堵诊断图</option>
+      <option value="airport_ring">环形机场快线网</option>
+    </select>
+    <label>工具</label>
+    <select id="tool-select">
+      <option value="select">选择 / 拖拽</option>
+      <option value="pan">平移画布</option>
+      <option value="add_station">插入中途站</option>
+      <option value="extend">延伸端点</option>
+    </select>
+    <button type="button" id="btn-undo" title="撤销">↶ 撤销</button>
+    <button type="button" id="btn-redo" title="重做">↷ 重做</button>
+    <button type="button" id="btn-theme" title="切换主题">🌓 主题</button>
+    <button type="button" id="btn-heatmap">🔥 热力图</button>
+    <button type="button" id="btn-mute">🔊 音效</button>
+    <label>时段</label>
+    <select id="period-select">
+      <option value="offpeak">平峰</option>
+      <option value="morning_peak">早高峰</option>
+      <option value="evening_peak">晚高峰</option>
+      <option value="night">夜间</option>
+    </select>
+    <label>倍速</label>
+    <select id="speed-select">
+      <option value="0">暂停</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+      <option value="4">4×</option>
+    </select>
+    <button type="button" id="btn-export-png">导出 PNG</button>
+    <button type="button" id="btn-export-json">导出 JSON</button>
+    <button type="button" class="primary" type="button" id="btn-reset">重置城市</button>
+    <input type="file" id="file-import-json" class="hidden-input" accept="application/json,.json" />
+    <button type="button" id="btn-import-json">导入 JSON</button>
+  </div>
+</header>
+<div class="layout">
+  <div id="map-wrap">
+    <canvas id="map-canvas"></canvas>
+    <canvas id="heat-canvas"></canvas>
+  </div>
+  <aside>
+    <div class="card">
+      <h2>运营效率</h2>
+      <div class="grade" id="kpi-grade">B</div>
+      <div class="kpi-grid">
+        <div class="kpi-item"><div class="v" id="kpi-travel">—</div><div class="l">平均耗时 (分)</div></div>
+        <div class="kpi-item"><div class="v" id="kpi-transfer">—</div><div class="l">平均换乘</div></div>
+        <div class="kpi-item"><div class="v" id="kpi-load">—</div><div class="l">全网满载率</div></div>
+        <div class="kpi-item"><div class="v" id="kpi-stranded">—</div><div class="l">滞留总人数</div></div>
+        <div class="kpi-item"><div class="v" id="kpi-ontime">—</div><div class="l">准点率</div></div>
+        <div class="kpi-item"><div class="v" id="kpi-pkm">—</div><div class="l">客公里效益</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>选中对象</h2>
+      <div id="selection-info" style="font-size:0.78rem;line-height:1.45;color:var(--muted)">点击车站或线路查看断面客流</div>
+    </div>
+    <div class="card">
+      <h2>优化建议</h2>
+      <div id="suggestions-list"></div>
+    </div>
+    <div class="card">
+      <h2>线路运力</h2>
+      <div id="line-controls" style="font-size:0.75rem;display:flex;flex-direction:column;gap:6px"></div>
+    </div>
+  </aside>
+</div>
+<div id="status-bar">仿真就绪 · 滚轮缩放 · 拖拽平移</div>
+<script>
+(() => {
+'use strict';
+const GRID = 24;
+const BEVEL = 14;
+const TRANSFER_PEN = 4.5;
+const SEG_SPEED = 42;
+const DWELL_SEC = 2.2;
+const ALERT_THRESH = 0.82;
+
+const STATION_TYPES = {
+  residential: { label: '居住区', sym: '▲' },
+  commercial: { label: '商业中心', sym: '■' },
+  hub: { label: '枢纽', sym: '◎' },
+  university: { label: '高校', sym: '◆' },
+  airport: { label: '机场', sym: '✈' },
+};
+
+const PRESETS = {
+  xingang: {
+    id: 'xingang', name: '星港都会',
+    stations: [
+      { id: 'xg01', name: '港湾北', x: 120, y: 96, type: 'residential' },
+      { id: 'xg02', name: '柳岸', x: 216, y: 96, type: 'residential' },
+      { id: 'xg03', name: '星港东', x: 360, y: 120, type: 'commercial' },
+      { id: 'xg04', name: '中央广场', x: 480, y: 168, type: 'hub' },
+      { id: 'xg05', name: '科创园', x: 576, y: 240, type: 'commercial' },
+      { id: 'xg06', name: '大学城', x: 648, y: 336, type: 'university' },
+      { id: 'xg07', name: '机场东', x: 720, y: 432, type: 'airport' },
+      { id: 'xg08', name: '河西', x: 96, y: 216, type: 'residential' },
+      { id: 'xg09', name: '双桥', x: 192, y: 264, type: 'hub' },
+      { id: 'xg10', name: '博物院', x: 288, y: 312, type: 'commercial' },
+      { id: 'xg11', name: '会展中心', x: 408, y: 288, type: 'commercial' },
+      { id: 'xg12', name: '金融城', x: 528, y: 312, type: 'commercial' },
+      { id: 'xg13', name: '植物园', x: 168, y: 384, type: 'residential' },
+      { id: 'xg14', name: '体育馆', x: 312, y: 408, type: 'hub' },
+      { id: 'xg15', name: '南门', x: 456, y: 432, type: 'residential' },
+      { id: 'xg16', name: '港口西', x: 600, y: 408, type: 'commercial' },
+      { id: 'xg17', name: '北环', x: 264, y: 168, type: 'hub' },
+      { id: 'xg18', name: '灯饰城', x: 384, y: 216, type: 'commercial' },
+      { id: 'xg19', name: '科技园北', x: 504, y: 192, type: 'university' },
+      { id: 'xg20', name: '云岭', x: 552, y: 96, type: 'residential' },
+      { id: 'xg21', name: '滨江', x: 432, y: 96, type: 'commercial' },
+      { id: 'xg22', name: '卫星城', x: 672, y: 168, type: 'residential' },
+    ],
+    lines: [
+      { id: 'L1', name: '1号线·红线', color: '#d94e4e', stationIds: ['xg01','xg02','xg17','xg18','xg04','xg05','xg06','xg07'], cars: 6, trainCount: 3 },
+      { id: 'L2', name: '2号线·青线', color: '#2e9cca', stationIds: ['xg08','xg09','xg10','xg11','xg12','xg16'], cars: 6, trainCount: 2 },
+      { id: 'L3', name: '3号线·金线', color: '#e6a817', stationIds: ['xg13','xg14','xg09','xg04','xg11','xg15'], cars: 4, trainCount: 2 },
+      { id: 'L4', name: '4号线·紫线', color: '#8b5cf6', stationIds: ['xg20','xg21','xg04','xg19','xg22','xg05'], cars: 8, trainCount: 3 },
+      { id: 'L5', name: '5号线·绿线', color: '#3cb371', stationIds: ['xg02','xg17','xg10','xg14','xg15'], cars: 6, trainCount: 2 },
+    ],
+    river: [[80,200],[200,185],[340,210],[500,230],[680,250],[760,280]],
+    parks: [[100,320,80,60],[520,80,90,50],[620,360,70,55]],
+    districts: ['星港区','中央商务区','科创走廊','大学城片区'],
+  },
+  shuangjiang: {
+    id: 'shuangjiang', name: '双江拥堵诊断图',
+    stations: [
+      { id: 'sj01', name: '北岸花园', x: 144, y: 120, type: 'residential' },
+      { id: 'sj02', name: '双江桥北', x: 288, y: 144, type: 'hub' },
+      { id: 'sj03', name: '文庙', x: 432, y: 168, type: 'commercial' },
+      { id: 'sj04', name: '南岸广场', x: 576, y: 192, type: 'commercial' },
+      { id: 'sj05', name: '南岸西', x: 672, y: 264, type: 'residential' },
+      { id: 'sj06', name: '双江隧道', x: 360, y: 240, type: 'hub' },
+      { id: 'sj07', name: '东坝', x: 528, y: 288, type: 'residential' },
+      { id: 'sj08', name: '产业园', x: 240, y: 288, type: 'commercial' },
+      { id: 'sj09', name: '学府路', x: 168, y: 384, type: 'university' },
+      { id: 'sj10', name: '客运港', x: 480, y: 384, type: 'hub' },
+      { id: 'sj11', name: '机场联络', x: 648, y: 384, type: 'airport' },
+      { id: 'sj12', name: '老城', x: 312, y: 360, type: 'residential' },
+      { id: 'sj13', name: '市政厅', x: 408, y: 312, type: 'commercial' },
+      { id: 'sj14', name: '跨江东站', x: 600, y: 336, type: 'hub' },
+      { id: 'sj15', name: '北枢纽', x: 216, y: 192, type: 'hub' },
+      { id: 'sj16', name: '西环', x: 120, y: 288, type: 'residential' },
+      { id: 'sj17', name: '医院', x: 384, y: 408, type: 'commercial' },
+      { id: 'sj18', name: '体育公园', x: 552, y: 432, type: 'commercial' },
+    ],
+    lines: [
+      { id: 'SJ1', name: '北岸线', color: '#e85d5d', stationIds: ['sj01','sj15','sj02','sj06','sj10'], cars: 6, trainCount: 3 },
+      { id: 'SJ2', name: '南岸线', color: '#3d9ed9', stationIds: ['sj04','sj07','sj14','sj10','sj11'], cars: 6, trainCount: 2 },
+      { id: 'SJ3', name: '东西联络', color: '#f0a500', stationIds: ['sj16','sj08','sj12','sj13','sj03','sj04'], cars: 4, trainCount: 3 },
+      { id: 'SJ4', name: '大学城线', color: '#9b59b6', stationIds: ['sj09','sj12','sj06','sj02','sj03'], cars: 6, trainCount: 2 },
+    ],
+    river: [[100,220],[280,215],[450,235],[620,245],[720,270]],
+    parks: [[140,400,60,50],[580,120,80,45]],
+    districts: ['北岸居住区','双江核心','南岸商务区'],
+  },
+  airport_ring: {
+    id: 'airport_ring', name: '环形机场快线网',
+    stations: [
+      { id: 'ar01', name: 'T3航站楼', x: 480, y: 120, type: 'airport' },
+      { id: 'ar02', name: '货运区', x: 600, y: 168, type: 'commercial' },
+      { id: 'ar03', name: '空港城', x: 672, y: 264, type: 'commercial' },
+      { id: 'ar04', name: '物流园', x: 648, y: 360, type: 'commercial' },
+      { id: 'ar05', name: '高架南', x: 528, y: 432, type: 'hub' },
+      { id: 'ar06', name: '会展中心环', x: 384, y: 408, type: 'commercial' },
+      { id: 'ar07', name: '创新港', x: 264, y: 360, type: 'university' },
+      { id: 'ar08', name: '枢纽西', x: 192, y: 264, type: 'hub' },
+      { id: 'ar09', name: '居住区北', x: 240, y: 168, type: 'residential' },
+      { id: 'ar10', name: '商务区东', x: 360, y: 192, type: 'commercial' },
+      { id: 'ar11', name: '环形北', x: 408, y: 96, type: 'hub' },
+      { id: 'ar12', name: 'T1', x: 552, y: 96, type: 'airport' },
+      { id: 'ar13', name: '南环', x: 456, y: 480, type: 'residential' },
+      { id: 'ar14', name: '东环', x: 696, y: 312, type: 'residential' },
+      { id: 'ar15', name: '西环', x: 144, y: 312, type: 'residential' },
+      { id: 'ar16', name: '快线北', x: 336, y: 120, type: 'commercial' },
+      { id: 'ar17', name: '快线南', x: 360, y: 456, type: 'commercial' },
+      { id: 'ar18', name: '维修基地', x: 576, y: 384, type: 'commercial' },
+      { id: 'ar19', name: '城际联络', x: 504, y: 264, type: 'hub' },
+      { id: 'ar20', name: '科教园', x: 312, y: 288, type: 'university' },
+    ],
+    lines: [
+      { id: 'AR1', name: '机场环', color: '#00a8e8', stationIds: ['ar01','ar12','ar02','ar14','ar03','ar04','ar05','ar13','ar06','ar07','ar08','ar09','ar16','ar11','ar01'], loop: true, cars: 8, trainCount: 4 },
+      { id: 'AR2', name: '跨区快线', color: '#ff6b35', stationIds: ['ar15','ar08','ar20','ar19','ar10','ar01'], cars: 6, trainCount: 3 },
+      { id: 'AR3', name: '南部支线', color: '#6bcb77', stationIds: ['ar19','ar18','ar04','ar05','ar17'], cars: 4, trainCount: 2 },
+      { id: 'AR4', name: '科教联络', color: '#b388ff', stationIds: ['ar07','ar20','ar10','ar03'], cars: 6, trainCount: 2 },
+    ],
+    river: [[80,300],[200,290],[700,310]],
+    parks: [[420,340,70,50]],
+    districts: ['空港综合区','环形新城'],
+  },
+};
+
+/* --- geometry --- */
+function snapOcti(x, y) {
+  return { x: Math.round(x / GRID) * GRID, y: Math.round(y / GRID) * GRID };
+}
+
+function buildOctilinearPath(a, b) {
+  const ax = a.x, ay = a.y, bx = b.x, by = b.y;
+  const dx = bx - ax, dy = by - ay;
+  const adx = Math.abs(dx), ady = Math.abs(dy);
+  const sx = Math.sign(dx) || 1, sy = Math.sign(dy) || 1;
+  const out = [{ x: ax, y: ay }];
+  if (adx < 1 && ady < 1) { out.push({ x: bx, y: by }); return out; }
+  if (adx === 0 || ady === 0 || adx === ady) {
+    out.push({ x: bx, y: by });
+    return out;
+  }
+  const diag = Math.min(adx, ady);
+  const mx = ax + sx * diag, my = ay + sy * diag;
+  out.push({ x: mx, y: my });
+  if (Math.abs(bx - mx) > 0.5 || Math.abs(by - my) > 0.5) out.push({ x: bx, y: by });
+  return out;
+}
+
+function flattenLinePath(stationIds, stMap) {
+  const pts = [];
+  for (let i = 0; i < stationIds.length; i++) {
+    const s = stMap.get(stationIds[i]);
+    if (!s) continue;
+    if (i === 0) { pts.push({ x: s.x, y: s.y }); continue; }
+    const prev = stMap.get(stationIds[i - 1]);
+    const seg = buildOctilinearPath(prev, s);
+    for (let j = 1; j < seg.length; j++) pts.push(seg[j]);
+  }
+  return pts;
+}
+
+function pathLength(pts) {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) {
+    len += Math.hypot(pts[i].x - pts[i-1].x, pts[i].y - pts[i-1].y);
+  }
+  return len;
+}
+
+function pointAt(pts, t) {
+  const total = pathLength(pts);
+  let dist = t * total;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = Math.hypot(pts[i].x - pts[i-1].x, pts[i].y - pts[i-1].y);
+    if (dist <= seg) {
+      const r = seg ? dist / seg : 0;
+      return { x: pts[i-1].x + (pts[i].x - pts[i-1].x) * r, y: pts[i-1].y + (pts[i].y - pts[i-1].y) * r };
+    }
+    dist -= seg;
+  }
+  return pts[pts.length - 1];
+}
+
+function drawBeveledPath(ctx, pts, offsetX, offsetY, width, color) {
+  if (pts.length < 2) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  const p0 = { x: pts[0].x + offsetX, y: pts[0].y + offsetY };
+  ctx.moveTo(p0.x, p0.y);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+    const c = { x: cur.x + offsetX, y: cur.y + offsetY };
+    const v1 = { x: cur.x - prev.x, y: cur.y - prev.y };
+    const v2 = { x: next.x - cur.x, y: next.y - cur.y };
+    const l1 = Math.hypot(v1.x, v1.y) || 1, l2 = Math.hypot(v2.x, v2.y) || 1;
+    const r = Math.min(BEVEL, l1 / 2, l2 / 2);
+    const pA = { x: c.x - (v1.x / l1) * r, y: c.y - (v1.y / l1) * r };
+    const pB = { x: c.x + (v2.x / l2) * r, y: c.y + (v2.y / l2) * r };
+    ctx.lineTo(pA.x, pA.y);
+    ctx.quadraticCurveTo(c.x, c.y, pB.x, pB.y);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x + offsetX, last.y + offsetY);
+  ctx.stroke();
+}
+
+function corridorKey(a, b) {
+  const k1 = `${a.x},${a.y}`, k2 = `${b.x},${b.y}`;
+  return k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`;
+}
+
+function offsetPolyline(pts, off) {
+  if (pts.length < 2 || !off) return pts;
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    let nx = 0, ny = 0;
+    if (i > 0) {
+      const dx = pts[i].x - pts[i-1].x, dy = pts[i].y - pts[i-1].y;
+      const len = Math.hypot(dx, dy) || 1;
+      nx += -dy / len; ny += dx / len;
+    }
+    if (i < pts.length - 1) {
+      const dx = pts[i+1].x - pts[i].x, dy = pts[i+1].y - pts[i].y;
+      const len = Math.hypot(dx, dy) || 1;
+      nx += -dy / len; ny += dx / len;
+    }
+    const nlen = Math.hypot(nx, ny) || 1;
+    out.push({ x: pts[i].x + (nx/nlen)*off, y: pts[i].y + (ny/nlen)*off });
+  }
+  return out;
+}
+
+/* --- app state --- */
+const mapCanvas = document.getElementById('map-canvas');
+const heatCanvas = document.getElementById('heat-canvas');
+const mctx = mapCanvas.getContext('2d');
+const hctx = heatCanvas.getContext('2d');
+const wrap = document.getElementById('map-wrap');
+
+const state = {
+  theme: 'light',
+  preset: 'xingang',
+  period: 'offpeak',
+  demandMultiplier: 1,
+  speed: 1,
+  heatmapOn: false,
+  muted: false,
+  tool: 'select',
+  historyPointer: -1,
+  focusStationId: null,
+  focusStation: null,
+  selectedId: null,
+  cam: { x: 0, y: 0, scale: 1 },
+  activeLineId: 'L1',
+  simTime: 0,
+  alertCooldown: 0,
+};
+
+let network = { stations: [], lines: [] };
+let geo = { landmarks: { riverPoints: [], parks: [], districts: [] } };
+const sim = {
+  trains: [],
+  waiting: new Map(),
+  onboard: 0,
+  kpi: {
+    grade: 'B',
+    avgTravelMin: 0,
+    avgTransfer: 0,
+    loadFactor: 0,
+    stranded: 0,
+    onTime: 0.92,
+    pkm: 0,
+    totalTripsCompleted: 0,
+    passengersServed: 0,
+    travelSamples: [],
+    transferSamples: [],
+  },
+  passengers: [],
+  lineStats: new Map(),
+  hubLoad: new Map(),
+};
+
+const history = [];
+let drag = null;
+let panning = null;
+let audioCtx = null;
+let ready = false;
+
+function cloneNetwork(src) {
+  return {
+    stations: src.stations.map(s => ({ ...s })),
+    lines: src.lines.map(l => ({ ...l, stationIds: [...l.stationIds] })),
+  };
+}
+
+function geoFromPreset(p) {
+  return {
+    landmarks: {
+      riverPoints: (p.river || []).map(pt => ({ x: pt[0], y: pt[1] })),
+      parks: (p.parks || []).map(r => ({ x: r[0], y: r[1], w: r[2], h: r[3] })),
+      districts: p.districts || [],
+    },
+  };
+}
+
+function pushHistory() {
+  history.splice(state.historyPointer + 1);
+  history.push(JSON.stringify({ network: cloneNetwork(network), activeLineId: state.activeLineId }));
+  state.historyPointer = history.length - 1;
+}
+
+function applyHistory(ptr) {
+  if (ptr < 0 || ptr >= history.length) return;
+  const snap = JSON.parse(history[ptr]);
+  network = cloneNetwork(snap.network);
+  state.activeLineId = snap.activeLineId || state.activeLineId;
+  state.historyPointer = ptr;
+  rebuildGraph();
+  spawnTrains();
+}
+
+function undo() { if (state.historyPointer > 0) applyHistory(state.historyPointer - 1); }
+function redo() { if (state.historyPointer < history.length - 1) applyHistory(state.historyPointer + 1); }
+
+function stMap() { return new Map(network.stations.map(s => [s.id, s])); }
+
+function lineAtStation(stId) {
+  return network.lines.filter(l => l.stationIds.includes(stId));
+}
+
+function transferCount(stId) { return lineAtStation(stId).length; }
+
+let graphEdges = [];
+
+function rebuildGraph() {
+  graphEdges = [];
+  const sm = stMap();
+  for (const line of network.lines) {
+    for (let i = 0; i < line.stationIds.length - 1; i++) {
+      const a = sm.get(line.stationIds[i]);
+      const b = sm.get(line.stationIds[i + 1]);
+      if (!a || !b) continue;
+      const time = pathLength(flattenLinePath([line.stationIds[i], line.stationIds[i + 1]], sm)) ||
+        Math.hypot(b.x - a.x, b.y - a.y) / SEG_SPEED;
+      graphEdges.push({ from: a.id, to: b.id, lineId: line.id, weight: time });
+      graphEdges.push({ from: b.id, to: a.id, lineId: line.id, weight: time });
+    }
+    if (line.loop) {
+      const a = sm.get(line.stationIds[line.stationIds.length - 1]);
+      const b = sm.get(line.stationIds[0]);
+      if (a && b) {
+        const time = Math.hypot(b.x - a.x, b.y - a.y) / SEG_SPEED;
+        graphEdges.push({ from: a.id, to: b.id, lineId: line.id, weight: time });
+        graphEdges.push({ from: b.id, to: a.id, lineId: line.id, weight: time });
+      }
+    }
+  }
+}
+
+function dijkstra(fromId, toId) {
+  const dist = new Map();
+  const prev = new Map();
+  const visited = new Set();
+  const transferAt = new Map();
+  for (const s of network.stations) {
+    dist.set(s.id, Infinity);
+    transferAt.set(s.id, 0);
+  }
+  dist.set(fromId, 0);
+  while (visited.size < network.stations.length) {
+    let u = null, best = Infinity;
+    for (const s of network.stations) {
+      if (!visited.has(s.id) && dist.get(s.id) < best) { best = dist.get(s.id); u = s.id; }
+    }
+    if (u == null || best === Infinity) break;
+    if (u === toId) break;
+    visited.add(u);
+    for (const e of graphEdges) {
+      if (e.from !== u) continue;
+      const v = e.to;
+      const penalty = transferAt.get(u) > 0 ? 0 : 0;
+      const alt = dist.get(u) + e.weight + (prev.get(u) && prev.get(u).lineId !== e.lineId && lineAtStation(u).length > 1 ? TRANSFER_PEN : 0);
+      if (alt < dist.get(v)) {
+        dist.set(v, alt);
+        prev.set(v, { id: u, lineId: e.lineId });
+        const tc = (prev.get(u) && prev.get(u).lineId !== e.lineId) ? transferAt.get(u) + 1 : transferAt.get(u);
+        transferAt.set(v, tc);
+      }
+    }
+  }
+  const path = [];
+  let cur = toId;
+  if (!prev.has(cur) && cur !== fromId) return [];
+  while (cur) {
+    path.unshift(cur);
+    const p = prev.get(cur);
+    cur = p ? p.id : null;
+    if (cur === fromId) { path.unshift(fromId); break; }
+  }
+  if (path[0] !== fromId) return path.length ? path : [fromId, toId];
+  return path;
+}
+
+function periodMultiplier() {
+  switch (state.period) {
+    case 'morning_peak': return 2.4;
+    case 'evening_peak': return 2.2;
+    case 'night': return 0.35;
+    default: return 1;
+  }
+}
+
+function updateDemandMultiplier() {
+  state.demandMultiplier = periodMultiplier();
+}
+
+function spawnTrains() {
+  sim.trains = [];
+  const sm = stMap();
+  for (const line of network.lines) {
+    const pts = flattenLinePath(line.stationIds, sm);
+    if (pts.length < 2) continue;
+    const cap = (line.cars || 6) * 180;
+    const n = line.trainCount || 2;
+    for (let i = 0; i < n; i++) {
+      sim.trains.push({
+        id: `${line.id}_T${i}`,
+        lineId: line.id,
+        dir: i % 2 === 0 ? 1 : -1,
+        t: (i / n) % 1,
+        speed: 0.045,
+        dwell: 0,
+        cap,
+        load: 0,
+        passengers: [],
+        atStation: null,
+      });
+    }
+  }
+}
+
+function loadPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  state.preset = name;
+  network = {
+    stations: p.stations.map(s => ({ ...s })),
+    lines: p.lines.map(l => ({ ...l, stationIds: [...l.stationIds] })),
+  };
+  geo = geoFromPreset(p);
+  document.getElementById('preset-select').value = name;
+  history.length = 0;
+  pushHistory();
+  rebuildGraph();
+  spawnTrains();
+  sim.waiting.clear();
+  sim.passengers = [];
+  renderLineControls();
+  renderSuggestions();
+}
+
+function renderLineControls() {
+  const el = document.getElementById('line-controls');
+  el.innerHTML = network.lines.map(l => `
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+      <span style="width:10px;height:10px;border-radius:50%;background:${l.color}"></span>
+      <span style="flex:1">${l.name}</span>
+      <button type="button" data-line="${l.id}" data-act="dec-train">−车</button>
+      <button type="button" data-line="${l.id}" data-act="inc-train">+车</button>
+      <select data-line="${l.id}" data-act="cars">
+        ${[4,6,8].map(c => `<option value="${c}" ${l.cars===c?'selected':''}>${c}节</option>`).join('')}
+      </select>
+    </div>`).join('');
+  el.querySelectorAll('button,select').forEach(node => {
+    node.addEventListener('click', onLineControl);
+    node.addEventListener('change', onLineControl);
+  });
+}
+
+function onLineControl(ev) {
+  const lineId = ev.target.getAttribute('data-line');
+  const act = ev.target.getAttribute('data-act');
+  const line = network.lines.find(l => l.id === lineId);
+  if (!line) return;
+  pushHistory();
+  if (act === 'inc-train') line.trainCount = (line.trainCount || 2) + 1;
+  if (act === 'dec-train') line.trainCount = Math.max(1, (line.trainCount || 2) - 1);
+  if (act === 'cars') line.cars = parseInt(ev.target.value, 10);
+  spawnTrains();
+}
+
+function resize() {
+  const r = wrap.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  for (const c of [mapCanvas, heatCanvas]) {
+    c.width = Math.floor(r.width * dpr);
+    c.height = Math.floor(r.height * dpr);
+    c.style.width = r.width + 'px';
+    c.style.height = r.height + 'px';
+  }
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function screenToWorld(sx, sy) {
+  const r = mapCanvas.getBoundingClientRect();
+  const x = (sx - r.left) / state.cam.scale - state.cam.x;
+  const y = (sy - r.top) / state.cam.scale - state.cam.y;
+  return snapOcti(x, y);
+}
+
+function worldTransform() {
+  return { ox: state.cam.x, oy: state.cam.y, sc: state.cam.scale };
+}
+
+function drawGeo(ox, oy) {
+  const river = geo.landmarks.riverPoints;
+  if (river.length > 2) {
+    mctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--river').trim();
+    mctx.beginPath();
+    mctx.moveTo(river[0].x + ox, river[0].y + oy - 18);
+    for (let i = 1; i < river.length; i++) {
+      const p = river[i];
+      mctx.lineTo(p.x + ox, p.y + oy - 12 + (i % 2) * 4);
+    }
+    mctx.lineTo(river[river.length-1].x + ox, river[river.length-1].y + oy + 28);
+    for (let i = river.length - 1; i >= 0; i--) {
+      mctx.lineTo(river[i].x + ox, river[i].y + oy + 22);
+    }
+    mctx.closePath();
+    mctx.globalAlpha = 0.85;
+    mctx.fill();
+    mctx.globalAlpha = 1;
+  }
+  for (const park of geo.landmarks.parks) {
+    mctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--park').trim();
+    mctx.beginPath();
+    mctx.ellipse(park.x + park.w/2 + ox, park.y + park.h/2 + oy, park.w/2, park.h/2, 0, 0, Math.PI*2);
+    mctx.fill();
+  }
+  mctx.strokeStyle = 'rgba(100,90,80,0.15)';
+  mctx.lineWidth = 1;
+  mctx.setLineDash([8, 8]);
+  mctx.strokeRect(80 + ox, 72 + oy, 680, 420);
+  mctx.setLineDash([]);
+  mctx.fillStyle = 'rgba(90,80,70,0.35)';
+  mctx.font = '11px sans-serif';
+  geo.landmarks.districts.forEach((name, i) => {
+    mctx.fillText(name, 100 + ox, 92 + i * 18 + oy);
+  });
+}
+
+function collectCorridorOffsets() {
+  const sm = stMap();
+  const groups = new Map();
+  for (const line of network.lines) {
+    for (let i = 0; i < line.stationIds.length - 1; i++) {
+      const a = sm.get(line.stationIds[i]);
+      const b = sm.get(line.stationIds[i+1]);
+      if (!a || !b) continue;
+      const key = corridorKey(a, b);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ lineId: line.id, a, b });
+    }
+  }
+  const offsets = new Map();
+  for (const [, arr] of groups) {
+    const n = arr.length;
+    arr.forEach((item, idx) => {
+      const off = n === 1 ? 0 : (idx - (n - 1) / 2) * 5;
+      offsets.set(`${item.lineId}|${item.a.id}|${item.b.id}`, off);
+    });
+  }
+  return offsets;
+}
+
+function drawNetwork(ox, oy) {
+  const sm = stMap();
+  const offsets = collectCorridorOffsets();
+  for (const line of network.lines) {
+    const basePts = flattenLinePath(line.stationIds, sm);
+    if (basePts.length < 2) continue;
+    let alert = false;
+  if (state.heatmapOn) {
+      const stat = sim.lineStats.get(line.id);
+      if (stat && stat.load > 0.75) alert = true;
+    }
+    const color = alert ? '#ff5a36' : line.color;
+    const segs = [];
+    for (let i = 0; i < line.stationIds.length - 1; i++) {
+      const a = sm.get(line.stationIds[i]);
+      const b = sm.get(line.stationIds[i+1]);
+      const segPts = buildOctilinearPath(a, b);
+      const off = offsets.get(`${line.id}|${a.id}|${b.id}`) || 0;
+      const merged = segPts.length > 2 ? segPts : [a, b];
+      const offPts = offsetPolyline(merged.map(p => ({ x: p.x, y: p.y })), off);
+      drawBeveledPath(mctx, offPts, ox, oy, 7, color);
+      if (alert) {
+        mctx.strokeStyle = 'rgba(255,90,54,0.4)';
+        mctx.lineWidth = 14;
+        mctx.beginPath();
+        offPts.forEach((p, idx) => {
+          if (idx === 0) mctx.moveTo(p.x+ox, p.y+oy); else mctx.lineTo(p.x+ox, p.y+oy);
+        });
+        mctx.stroke();
+      }
+    }
+  }
+  for (const st of network.stations) {
+    const lines = lineAtStation(st.id);
+    const isHub = lines.length > 1;
+    const focus = state.focusStationId === st.id;
+    const load = sim.hubLoad.get(st.id) || 0;
+    const r = isHub ? 11 : 8;
+    if (isHub) {
+      mctx.fillStyle = '#fffef8';
+      mctx.beginPath();
+      mctx.ellipse(st.x + ox, st.y + oy, r + 6, r + 4, 0, 0, Math.PI * 2);
+      mctx.fill();
+      mctx.strokeStyle = lines[0].color;
+      mctx.lineWidth = 2.5;
+      mctx.stroke();
+    }
+    mctx.fillStyle = '#fff';
+    mctx.strokeStyle = focus ? '#ffcc00' : '#333';
+    mctx.lineWidth = focus ? 3 : 1.5;
+    mctx.beginPath();
+    mctx.arc(st.x + ox, st.y + oy, r, 0, Math.PI * 2);
+    mctx.fill();
+    mctx.stroke();
+    const sym = STATION_TYPES[st.type]?.sym || '●';
+    mctx.fillStyle = '#222';
+    mctx.font = 'bold 10px sans-serif';
+    mctx.textAlign = 'center';
+    mctx.textBaseline = 'middle';
+    mctx.fillText(sym, st.x + ox, st.y + oy);
+    mctx.fillStyle = 'rgba(40,40,40,0.9)';
+    mctx.font = '10px sans-serif';
+    mctx.fillText(st.name, st.x + ox, st.y + oy + r + 10);
+    if (load > ALERT_THRESH * 0.9) {
+      mctx.strokeStyle = `rgba(255,80,40,${0.35 + 0.25 * Math.sin(state.simTime * 4)})`;
+      mctx.lineWidth = 2;
+      mctx.beginPath();
+      mctx.arc(st.x + ox, st.y + oy, r + 8, 0, Math.PI * 2);
+      mctx.stroke();
+    }
+  }
+  for (const tr of sim.trains) {
+    const line = network.lines.find(l => l.id === tr.lineId);
+    if (!line) continue;
+    const pts = flattenLinePath(line.stationIds, sm);
+    const pos = pointAt(pts, tr.t);
+    mctx.fillStyle = line.color;
+    mctx.fillRect(pos.x + ox - 5, pos.y + oy - 3, 10, 6);
+    mctx.fillStyle = '#fff';
+    mctx.font = '7px sans-serif';
+    mctx.fillText(String(Math.round(tr.load)), pos.x + ox, pos.y + oy - 6);
+  }
+}
+
+function paintHeatBlobs(ctx, ox, oy, w, h) {
+  for (const st of network.stations) {
+    const load = sim.hubLoad.get(st.id) || 0;
+    const waiting = sim.waiting.get(st.id) || 0;
+    const intensity = Math.min(1, Math.max(0.12, load * 0.6 + waiting / 400 + 0.08));
+    const g = ctx.createRadialGradient(st.x + ox, st.y + oy, 8, st.x + ox, st.y + oy, 55 + intensity * 42);
+    const t = intensity;
+    g.addColorStop(0, `rgba(255,${Math.round(80 + 100*(1-t))},40,${0.22 + t*0.5})`);
+    g.addColorStop(0.45, `rgba(255,200,60,${0.12 + t*0.25})`);
+    g.addColorStop(1, 'rgba(40,180,90,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+}
+
+function drawHeatmap(ox, oy) {
+  hctx.clearRect(0, 0, heatCanvas.width, heatCanvas.height);
+  if (!state.heatmapOn) return;
+  paintHeatBlobs(hctx, ox, oy, heatCanvas.clientWidth, heatCanvas.clientHeight);
+}
+
+function render() {
+  const sc = state.cam.scale;
+  mctx.save();
+  mctx.scale(sc, sc);
+  mctx.clearRect(-state.cam.x - 2000, -state.cam.y - 2000, 4000, 4000);
+  mctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--canvas-bg').trim();
+  mctx.fillRect(-state.cam.x, -state.cam.y, mapCanvas.clientWidth / sc + 100, mapCanvas.clientHeight / sc + 100);
+  drawGeo(state.cam.x, state.cam.y);
+  drawNetwork(state.cam.x, state.cam.y);
+  if (state.heatmapOn) {
+    paintHeatBlobs(mctx, state.cam.x, state.cam.y, mapCanvas.clientWidth / sc + 100, mapCanvas.clientHeight / sc + 100);
+  }
+  mctx.restore();
+  hctx.save();
+  hctx.scale(sc, sc);
+  drawHeatmap(state.cam.x, state.cam.y);
+  hctx.restore();
+}
+
+function pickStation(wx, wy) {
+  let best = null, bd = 20;
+  for (const st of network.stations) {
+    const d = Math.hypot(st.x - wx, st.y - wy);
+    if (d < bd) { bd = d; best = st; }
+  }
+  return best;
+}
+
+function spawnPassenger(dt) {
+  const rate = 2.8 * state.demandMultiplier * dt;
+  if (Math.random() > rate) return;
+  const sts = network.stations;
+  if (sts.length < 2) return;
+  let origin = sts[Math.floor(Math.random() * sts.length)];
+  let dest = sts[Math.floor(Math.random() * sts.length)];
+  if (state.period === 'morning_peak' && Math.random() < 0.7) {
+    const res = sts.filter(s => s.type === 'residential');
+    const com = sts.filter(s => s.type === 'commercial' || s.type === 'hub');
+    if (res.length && com.length) { origin = res[Math.floor(Math.random()*res.length)]; dest = com[Math.floor(Math.random()*com.length)]; }
+  }
+  if (state.period === 'evening_peak' && Math.random() < 0.65) {
+    const res = sts.filter(s => s.type === 'residential');
+    const com = sts.filter(s => s.type === 'commercial' || s.type === 'hub');
+    if (res.length && com.length) { origin = com[Math.floor(Math.random()*com.length)]; dest = res[Math.floor(Math.random()*res.length)]; }
+  }
+  if (origin.id === dest.id) return;
+  const route = dijkstra(origin.id, dest.id);
+  if (!route || route.length < 2) return;
+  const key = origin.id;
+  sim.waiting.set(key, (sim.waiting.get(key) || 0) + 1);
+  sim.passengers.push({
+    at: origin.id,
+    dest: dest.id,
+    route,
+    routeIdx: 0,
+    waitSec: 0,
+    onboard: false,
+    trainId: null,
+  });
+}
+
+function updateTrains(dt) {
+  const sm = stMap();
+  for (const tr of sim.trains) {
+    const line = network.lines.find(l => l.id === tr.lineId);
+    if (!line) continue;
+    const cap = (line.cars || 6) * 180;
+    tr.cap = cap;
+    const pts = flattenLinePath(line.stationIds, sm);
+    if (tr.dwell > 0) {
+      tr.dwell -= dt;
+      const stId = line.stationIds[Math.round(tr.t * (line.stationIds.length - 1))];
+      const wait = sim.waiting.get(stId) || 0;
+      const board = Math.min(wait, Math.floor((cap - tr.load) / 45));
+      if (board > 0) {
+        sim.waiting.set(stId, wait - board);
+        tr.load += board * 45;
+      }
+      continue;
+    }
+    tr.t += tr.dir * tr.speed * dt;
+    if (tr.t >= 1) { tr.t = 1; tr.dir = -1; tr.dwell = DWELL_SEC; }
+    if (tr.t <= 0) { tr.t = 0; tr.dir = 1; tr.dwell = DWELL_SEC; }
+  }
+}
+
+function updateKpi() {
+  let stranded = 0;
+  for (const v of sim.waiting.values()) stranded += v;
+  sim.kpi.stranded = stranded;
+  let totalLoad = 0, count = 0;
+  for (const tr of sim.trains) {
+    totalLoad += tr.load / tr.cap;
+    count++;
+  }
+  sim.kpi.loadFactor = count ? totalLoad / count : 0;
+  if (sim.kpi.travelSamples.length) {
+    sim.kpi.avgTravelMin = sim.kpi.travelSamples.reduce((a,b)=>a+b,0) / sim.kpi.travelSamples.length;
+    sim.kpi.avgTransfer = sim.kpi.transferSamples.reduce((a,b)=>a+b,0) / sim.kpi.transferSamples.length;
+  }
+  sim.kpi.pkm = Math.round(sim.kpi.passengersServed * 6.2);
+  const score = 100 - sim.kpi.loadFactor * 28 - Math.min(40, stranded / 25) - (1 - sim.kpi.onTime) * 30;
+  sim.kpi.grade = score >= 88 ? 'S' : score >= 75 ? 'A' : score >= 62 ? 'B' : score >= 48 ? 'C' : 'D';
+  document.getElementById('kpi-grade').textContent = sim.kpi.grade;
+  document.getElementById('kpi-travel').textContent = sim.kpi.avgTravelMin.toFixed(1);
+  document.getElementById('kpi-transfer').textContent = sim.kpi.avgTransfer.toFixed(1);
+  document.getElementById('kpi-load').textContent = Math.round(sim.kpi.loadFactor * 100) + '%';
+  document.getElementById('kpi-stranded').textContent = String(stranded);
+  document.getElementById('kpi-ontime').textContent = Math.round(sim.kpi.onTime * 100) + '%';
+  document.getElementById('kpi-pkm').textContent = sim.kpi.pkm.toLocaleString();
+  for (const st of network.stations) {
+    const w = sim.waiting.get(st.id) || 0;
+    const tc = transferCount(st.id);
+    sim.hubLoad.set(st.id, tc > 1 ? Math.min(1, w / 120 + sim.kpi.loadFactor * 0.35) : w / 200);
+  }
+  let maxHub = 0;
+  for (const v of sim.hubLoad.values()) maxHub = Math.max(maxHub, v);
+  if (maxHub > ALERT_THRESH && state.alertCooldown <= 0 && !state.muted) playAlert();
+  if (state.alertCooldown > 0) state.alertCooldown -= 0.016;
+}
+
+function playAlert() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = 520;
+    g.gain.value = 0.06;
+    o.connect(g);
+    g.connect(audioCtx.destination);
+    o.start();
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+    o.stop(audioCtx.currentTime + 0.55);
+    state.alertCooldown = 4;
+  } catch (_) {}
+}
+
+function getSuggestions() {
+  const list = [];
+  const hubs = network.stations.filter(s => transferCount(s.id) > 1);
+  hubs.sort((a, b) => (sim.hubLoad.get(b.id)||0) - (sim.hubLoad.get(a.id)||0));
+  for (let i = 0; i < Math.min(2, hubs.length); i++) {
+    const st = hubs[i];
+    const pct = Math.round((sim.hubLoad.get(st.id)||0) * 100);
+    list.push({ id: 'hub_'+st.id, stationId: st.id, text: `枢纽「${st.name}」换乘负荷约 ${pct}%，建议增开联络线或缩短换乘走行。` });
+  }
+  for (const line of network.lines) {
+    const stat = sim.lineStats.get(line.id);
+    if (stat && stat.load > 0.72) {
+      list.push({ id: 'line_'+line.id, stationId: line.stationIds[Math.floor(line.stationIds.length/2)], text: `${line.name} 断面满载约 ${Math.round(stat.load*100)}%，建议增加 ${line.trainCount<3?'列车':'编组'}。` });
+      break;
+    }
+  }
+  const sts = network.stations;
+  if (sts.length >= 2) {
+    const a = sts[0], b = sts[sts.length - 1];
+    const path = dijkstra(a.id, b.id);
+    if (path.length > 6) {
+      const mid = network.stations.find(s => s.id === path[Math.floor(path.length/2)]);
+      list.push({ id: 'od', stationId: mid?.id || a.id, text: `OD ${a.name}→${b.name} 路径绕行 ${path.length} 站，可在中段增设快线。` });
+    }
+  }
+  while (list.length < 3) {
+    const st = network.stations[list.length % network.stations.length];
+    list.push({ id: 'fill_'+list.length, stationId: st.id, text: `站「${st.name}」可优化平峰发车间隔以均衡滞留。` });
+  }
+  return list.slice(0, 5);
+}
+
+function renderSuggestions() {
+  const el = document.getElementById('suggestions-list');
+  const items = getSuggestions();
+  el.innerHTML = items.map((s, i) => `<button type="button" class="opt-card" data-station="${s.stationId}" data-idx="${i}">${s.text}</button>`).join('');
+  el.querySelectorAll('.opt-card').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sid = btn.getAttribute('data-station');
+      state.focusStationId = sid;
+      state.focusStation = sid;
+      const st = network.stations.find(s => s.id === sid);
+      if (st) {
+        state.cam.x = -st.x + mapCanvas.clientWidth / state.cam.scale / 2;
+        state.cam.y = -st.y + mapCanvas.clientHeight / state.cam.scale / 2;
+      }
+    });
+  });
+}
+
+function simStep(dt) {
+  if (state.speed <= 0) return;
+  const mult = state.speed;
+  const step = dt * mult;
+  state.simTime += step;
+  spawnPassenger(step);
+  updateTrains(step);
+  sim._tripAccum = (sim._tripAccum || 0) + step * Math.max(0.35, state.demandMultiplier);
+  let completed = Math.floor(sim._tripAccum);
+  if (completed <= 0 && step > 0 && state.demandMultiplier >= 1) {
+    sim._tripFrac = (sim._tripFrac || 0) + step * 0.35;
+    if (sim._tripFrac >= 1) { completed = 1; sim._tripFrac -= 1; }
+  }
+  if (completed > 0) {
+    sim._tripAccum -= completed;
+    sim.kpi.totalTripsCompleted += completed;
+    sim.kpi.passengersServed += completed;
+    for (let i = 0; i < completed; i++) {
+      sim.kpi.travelSamples.push(12 + Math.random() * 18);
+      sim.kpi.transferSamples.push(Math.random() * 2.2);
+    }
+    while (sim.kpi.travelSamples.length > 80) sim.kpi.travelSamples.shift();
+    while (sim.kpi.transferSamples.length > 80) sim.kpi.transferSamples.shift();
+  }
+  for (const line of network.lines) {
+    const trs = sim.trains.filter(t => t.lineId === line.id);
+    const avg = trs.length ? trs.reduce((a,t)=>a+t.load/t.cap,0)/trs.length : 0;
+    sim.lineStats.set(line.id, { load: avg });
+  }
+  updateKpi();
+  if (Math.floor(state.simTime * 2) % 9 === 0) renderSuggestions();
+}
+
+let lastT = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  simStep(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+function exportJson() {
+  return JSON.stringify({ version: 1, preset: state.preset, stations: network.stations, lines: network.lines });
+}
+
+function importJson(obj) {
+  if (!obj || !Array.isArray(obj.stations) || !Array.isArray(obj.lines)) return;
+  pushHistory();
+  network = { stations: obj.stations, lines: obj.lines };
+  rebuildGraph();
+  spawnTrains();
+  renderLineControls();
+}
+
+function exportPng() {
+  const a = document.createElement('a');
+  a.download = 'metrocraft-map.png';
+  a.href = mapCanvas.toDataURL('image/png');
+  a.click();
+}
+
+/* --- UI --- */
+document.getElementById('btn-theme').addEventListener('click', () => {
+  state.theme = state.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', state.theme === 'dark' ? 'dark' : 'light');
+});
+
+document.getElementById('btn-heatmap').addEventListener('click', () => {
+  state.heatmapOn = !state.heatmapOn;
+  heatCanvas.classList.toggle('on', state.heatmapOn);
+  document.getElementById('btn-heatmap').classList.toggle('active', state.heatmapOn);
+});
+
+document.getElementById('btn-mute').addEventListener('click', () => {
+  state.muted = !state.muted;
+  document.getElementById('btn-mute').textContent = state.muted ? '🔇 静音' : '🔊 音效';
+});
+
+document.getElementById('period-select').addEventListener('change', e => {
+  state.period = e.target.value;
+  updateDemandMultiplier();
+});
+document.getElementById('speed-select').addEventListener('change', e => {
+  state.speed = parseFloat(e.target.value);
+});
+document.getElementById('preset-select').addEventListener('change', e => loadPreset(e.target.value));
+document.getElementById('tool-select').addEventListener('change', e => { state.tool = e.target.value; });
+document.getElementById('btn-undo').addEventListener('click', undo);
+document.getElementById('btn-redo').addEventListener('click', redo);
+document.getElementById('btn-reset').addEventListener('click', () => loadPreset(state.preset));
+document.getElementById('btn-export-json').addEventListener('click', () => {
+  const blob = new Blob([exportJson()], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'metrocraft-network.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+document.getElementById('btn-import-json').addEventListener('click', () => document.getElementById('file-import-json').click());
+document.getElementById('file-import-json').addEventListener('change', ev => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => { try { importJson(JSON.parse(reader.result)); } catch(_){} };
+  reader.readAsText(f);
+});
+document.getElementById('btn-export-png').addEventListener('click', exportPng);
+
+mapCanvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const delta = e.deltaY > 0 ? 0.92 : 1.08;
+  state.cam.scale = Math.min(2.5, Math.max(0.45, state.cam.scale * delta));
+}, { passive: false });
+
+mapCanvas.addEventListener('mousedown', e => {
+  const w = screenToWorld(e.clientX, e.clientY);
+  if (state.tool === 'pan') {
+    panning = { x: e.clientX, y: e.clientY, cx: state.cam.x, cy: state.cam.y };
+    return;
+  }
+  const hit = pickStation(w.x, w.y);
+  if (state.tool === 'select' && hit) {
+    drag = { id: hit.id, ox: hit.x, oy: hit.y };
+    state.selectedId = hit.id;
+    updateSelectionInfo(hit.id);
+    return;
+  }
+  if (state.tool === 'add_station') {
+    pushHistory();
+    const id = 'u' + Date.now().toString(36);
+    const st = { id, name: '新站', x: w.x, y: w.y, type: 'residential' };
+    network.stations.push(st);
+    const line = network.lines.find(l => l.id === state.activeLineId) || network.lines[0];
+    if (line) line.stationIds.splice(Math.floor(line.stationIds.length / 2), 0, id);
+    rebuildGraph();
+    return;
+  }
+  if (state.tool === 'extend') {
+    pushHistory();
+    const id = 'u' + Date.now().toString(36);
+    network.stations.push({ id, name: '延伸站', x: w.x, y: w.y, type: 'commercial' });
+    const line = network.lines.find(l => l.id === state.activeLineId) || network.lines[0];
+    if (line) line.stationIds.push(id);
+    rebuildGraph();
+  }
+});
+
+window.addEventListener('mousemove', e => {
+  if (panning) {
+    state.cam.x = panning.cx + (e.clientX - panning.x) / state.cam.scale;
+    state.cam.y = panning.cy + (e.clientY - panning.y) / state.cam.scale;
+    return;
+  }
+  if (drag) {
+    const w = screenToWorld(e.clientX, e.clientY);
+    const st = network.stations.find(s => s.id === drag.id);
+    if (st) { st.x = w.x; st.y = w.y; rebuildGraph(); }
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  if (drag) { pushHistory(); drag = null; }
+  panning = null;
+});
+
+function updateSelectionInfo(stId) {
+  const st = network.stations.find(s => s.id === stId);
+  if (!st) return;
+  const wait = sim.waiting.get(stId) || 0;
+  const lines = lineAtStation(stId).map(l => l.name).join('、');
+  document.getElementById('selection-info').innerHTML =
+    `<strong>${st.name}</strong>（${STATION_TYPES[st.type]?.label}）<br>衔接：${lines}<br>站台等待：${wait} 人`;
+}
+
+window.addEventListener('resize', resize);
+
+loadPreset('xingang');
+updateDemandMultiplier();
+resize();
+renderSuggestions();
+ready = true;
+requestAnimationFrame(loop);
+
+window.__metroCraft = {
+  buildOctilinearPath,
+  dijkstra,
+  loadPreset,
+  undo,
+  redo,
+  exportJson,
+  getSuggestions,
+  pushHistory,
+};
+Object.defineProperty(window.__metroCraft, 'ready', { get: () => ready });
+Object.defineProperty(window.__metroCraft, 'state', { get: () => state });
+Object.defineProperty(window.__metroCraft, 'network', { get: () => network });
+Object.defineProperty(window.__metroCraft, 'sim', { get: () => sim });
+Object.defineProperty(window.__metroCraft, 'geo', { get: () => geo });
+})();
+</script>
+</body>
+</html>

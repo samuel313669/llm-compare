@@ -1,0 +1,1710 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>可撕裂 2D 物理布料模拟器 · Verlet Cloth Simulation</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-deep: #070b14;
+      --bg-mid: #0d1424;
+      --panel-bg: rgba(14, 21, 38, 0.78);
+      --panel-border: rgba(148, 182, 235, 0.18);
+      --panel-highlight: rgba(255, 255, 255, 0.06);
+      --text-primary: #eaf1ff;
+      --text-secondary: #94a7c8;
+      --brand-cyan: #5ce1e6;
+      --brand-blue: #6aa8ff;
+      --brand-coral: #ff5e6c;
+      --brand-amber: #ffb454;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 18%, #16223b 0%, var(--bg-mid) 42%, var(--bg-deep) 100%);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--text-primary);
+    }
+
+    #cloth-canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    #cloth-canvas.dragging {
+      cursor: grabbing;
+    }
+
+    #cloth-canvas.blade-mode {
+      cursor: crosshair;
+    }
+
+    /* Floating Top HUD Bar */
+    .hud-header {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px 12px;
+      width: max-content;
+      max-width: calc(100vw - 24px);
+      padding: 9px 15px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      box-shadow:
+        0 16px 40px rgba(0, 0, 0, 0.52),
+        inset 0 1px 0 var(--panel-highlight);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+
+    .brand-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-right: 12px;
+      border-right: 1px solid rgba(148, 182, 235, 0.14);
+    }
+
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--brand-cyan), var(--brand-blue));
+      box-shadow: 0 0 10px rgba(92, 225, 230, 0.75);
+    }
+
+    .brand-title {
+      font-size: 13.5px;
+      font-weight: 650;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .control-divider {
+      width: 1px;
+      height: 24px;
+      background: rgba(148, 182, 235, 0.14);
+    }
+
+    /* Segmented Mode Switch */
+    .mode-group {
+      display: inline-flex;
+      background: rgba(6, 10, 20, 0.65);
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 182, 235, 0.12);
+      gap: 2px;
+    }
+
+    .mode-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      padding: 6px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+      white-space: nowrap;
+    }
+
+    .mode-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .mode-btn.active[data-tool="drag"] {
+      background: rgba(106, 168, 255, 0.2);
+      color: #cfe2ff;
+      box-shadow: inset 0 0 0 1px rgba(106, 168, 255, 0.42);
+    }
+
+    .mode-btn.active[data-tool="blade"] {
+      background: rgba(92, 225, 230, 0.2);
+      color: #aefaff;
+      box-shadow: inset 0 0 0 1px rgba(92, 225, 230, 0.48), 0 0 12px rgba(92, 225, 230, 0.18);
+    }
+
+    .mode-btn:focus-visible,
+    .action-btn:focus-visible {
+      outline: 2px solid var(--brand-cyan);
+      outline-offset: 2px;
+    }
+
+    /* Sliders following Modern Web Guidance */
+    .sliders-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .slider-field {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .slider-field label {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .slider-val {
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+      min-width: 34px;
+      text-align: right;
+      font-weight: 600;
+    }
+
+    input[type="range"] {
+      --slider-track-size: 5px;
+      --slider-thumb-size: 14px;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: rgba(148, 182, 235, 0.24);
+      --slider-fill-color: #6aa8ff;
+      --slider-thumb-color: #eaf2ff;
+      --slider-direction: to right;
+      --attr-min: 0;
+      --attr-max: 100;
+      --control-value: 50;
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) /
+        (var(--attr-max) - var(--attr-min)) * 100%
+      );
+
+      appearance: none;
+      -webkit-appearance: none;
+      inline-size: 82px;
+      block-size: 24px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    #tear-slider {
+      --slider-fill-color: #ff7582;
+    }
+
+    #wind-slider {
+      --slider-fill-color: #5ce1e6;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      transition: transform 0.14s ease;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.14);
+    }
+
+    input[type="range"]::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+    }
+
+    input[type="range"]:focus-visible {
+      outline: 2px solid var(--slider-fill-color);
+      outline-offset: 3px;
+      border-radius: 4px;
+    }
+
+    /* Action Buttons */
+    .actions-wrap {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .action-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 182, 235, 0.22);
+      background: rgba(25, 37, 64, 0.62);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 550;
+      padding: 6px 11px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .action-btn:hover {
+      background: rgba(42, 62, 104, 0.82);
+      border-color: rgba(148, 182, 235, 0.42);
+      transform: translateY(-1px);
+    }
+
+    .action-btn:active {
+      transform: translateY(0);
+    }
+
+    .action-btn.toggle-active {
+      background: rgba(106, 168, 255, 0.2);
+      border-color: rgba(106, 168, 255, 0.5);
+      color: #d7e7ff;
+    }
+
+    .action-btn.warn-btn {
+      border-color: rgba(255, 180, 84, 0.32);
+      color: #ffd7a3;
+    }
+
+    .action-btn.warn-btn:hover {
+      background: rgba(255, 180, 84, 0.16);
+      border-color: rgba(255, 180, 84, 0.55);
+    }
+
+    .action-btn.warn-btn.released {
+      background: rgba(255, 94, 108, 0.18);
+      border-color: rgba(255, 94, 108, 0.45);
+      color: #ffb8bf;
+    }
+
+    .action-btn.primary-btn {
+      background: linear-gradient(135deg, rgba(92, 225, 230, 0.22), rgba(106, 168, 255, 0.22));
+      border-color: rgba(92, 225, 230, 0.42);
+    }
+
+    .action-btn.primary-btn:hover {
+      background: linear-gradient(135deg, rgba(92, 225, 230, 0.34), rgba(106, 168, 255, 0.34));
+    }
+
+    /* Subtle Bottom Telemetry & Legend Pill */
+    .hud-footer {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 7px 16px;
+      border-radius: 999px;
+      background: rgba(11, 17, 30, 0.72);
+      border: 1px solid rgba(148, 182, 235, 0.14);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      pointer-events: none;
+      white-space: nowrap;
+      max-width: calc(100vw - 24px);
+      overflow: hidden;
+    }
+
+    .legend-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tension-gradient {
+      width: 54px;
+      height: 6px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #9ec5ff 0%, #ffd175 58%, #ff4d5e 100%);
+    }
+
+    .telemetry {
+      font-variant-numeric: tabular-nums;
+      color: #bfd0ec;
+    }
+
+    .svg-icon {
+      width: 13px;
+      height: 13px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 900px) {
+      .brand-badge, .control-divider {
+        display: none;
+      }
+      .hud-header {
+        top: 8px;
+        padding: 8px 12px;
+        gap: 8px 10px;
+      }
+      .hud-footer .hint-shortcuts {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="hud-header" role="toolbar" aria-label="布料物理模拟控制栏">
+    <div class="brand-badge">
+      <span class="brand-dot"></span>
+      <span class="brand-title">Verlet 物理织物</span>
+    </div>
+
+    <div class="mode-group" role="group" aria-label="交互工具切换">
+      <button type="button" class="mode-btn active" id="btn-tool-drag" data-tool="drag" title="左键抓取拉扯布料，超限绷断">
+        <svg class="svg-icon" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>
+        拖拽模式
+      </button>
+      <button type="button" class="mode-btn" id="btn-tool-blade" data-tool="blade" title="划过切断纤维（任意模式下按住右键亦可直接切割）">
+        <svg class="svg-icon" viewBox="0 0 24 24"><path d="M14.5 4l5.5 5.5L7 22.5H1.5V17L14.5 4z"/><path d="M12 6.5l5.5 5.5"/></svg>
+        冷光刀片
+      </button>
+    </div>
+
+    <div class="control-divider"></div>
+
+    <div class="sliders-wrap">
+      <div class="slider-field">
+        <label for="wind-slider">微风</label>
+        <input type="range" id="wind-slider" min="0" max="100" step="1" value="32" aria-valuetext="32%" />
+        <span class="slider-val" id="wind-val">32%</span>
+      </div>
+
+      <div class="slider-field">
+        <label for="gravity-slider">重力</label>
+        <input type="range" id="gravity-slider" min="0" max="200" step="1" value="100" aria-valuetext="1.00G" />
+        <span class="slider-val" id="gravity-val">1.0G</span>
+      </div>
+
+      <div class="slider-field">
+        <label for="tear-slider">撕裂灵敏度</label>
+        <input type="range" id="tear-slider" min="5" max="95" step="1" value="52" aria-valuetext="52%" />
+        <span class="slider-val" id="tear-val">52%</span>
+      </div>
+    </div>
+
+    <div class="control-divider"></div>
+
+    <div class="actions-wrap">
+      <button type="button" class="action-btn toggle-active" id="btn-render-mode" title="切换着色布面填充模式 / 网格线框模式 (快捷键 Space)">
+        <svg class="svg-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+        <span id="render-mode-label">着色布面</span>
+      </button>
+
+      <button type="button" class="action-btn warn-btn" id="btn-release-pins" title="解开所有顶部固定挂钩，让整块布自由掉落">
+        <svg class="svg-icon" viewBox="0 0 24 24"><path d="M12 2v8"/><path d="m8 6 4 4 4-4"/><rect x="4" y="14" width="16" height="6" rx="2"/></svg>
+        <span id="release-label">放开挂钩</span>
+      </button>
+
+      <button type="button" class="action-btn primary-btn" id="btn-reset" title="重新生成完好布料 (快捷键 R)">
+        <svg class="svg-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+        重置布料
+      </button>
+    </div>
+  </header>
+
+  <canvas id="cloth-canvas"></canvas>
+
+  <footer class="hud-footer" aria-live="polite">
+    <span class="hint-shortcuts">左键拖拽拉扯 · 右键冷光切割 · Space 切换网格/填充 · R 重置</span>
+    <span class="legend-bar">
+      <span>张力</span>
+      <span class="tension-gradient"></span>
+      <span>临界断裂</span>
+    </span>
+    <span class="telemetry" id="telemetry-text">45×28 节点 · 纤维 2447 · 60 FPS</span>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================================
+      // 1. Pure 2D Perlin Noise Generator (Smooth Organic Wind Field)
+      // ============================================================================
+      class Perlin2D {
+        constructor(seed = 1337) {
+          this.p = new Uint8Array(512);
+          const perm = new Uint8Array(256);
+          for (let i = 0; i < 256; i++) perm[i] = i;
+          let s = seed >>> 0;
+          for (let i = 255; i > 0; i--) {
+            s = (s * 1664525 + 1013904223) >>> 0;
+            const j = s % (i + 1);
+            const tmp = perm[i];
+            perm[i] = perm[j];
+            perm[j] = tmp;
+          }
+          for (let i = 0; i < 512; i++) this.p[i] = perm[i & 255];
+        }
+
+        fade(t) {
+          return t * t * t * (t * (t * 6 - 15) + 10);
+        }
+
+        lerp(a, b, t) {
+          return a + t * (b - a);
+        }
+
+        grad(hash, x, y) {
+          const h = hash & 7;
+          const u = h < 4 ? x : y;
+          const v = h < 4 ? y : x;
+          return ((h & 1) ? -u : u) + ((h & 2) ? -2.0 * v : 2.0 * v);
+        }
+
+        noise(x, y) {
+          const X = Math.floor(x) & 255;
+          const Y = Math.floor(y) & 255;
+          const xf = x - Math.floor(x);
+          const yf = y - Math.floor(y);
+          const u = this.fade(xf);
+          const v = this.fade(yf);
+
+          const p = this.p;
+          const aa = p[p[X] + Y];
+          const ab = p[p[X] + Y + 1];
+          const ba = p[p[X + 1] + Y];
+          const bb = p[p[X + 1] + Y + 1];
+
+          const x1 = this.lerp(this.grad(aa, xf, yf), this.grad(ba, xf - 1, yf), u);
+          const x2 = this.lerp(this.grad(ab, xf, yf - 1), this.grad(bb, xf - 1, yf - 1), u);
+          return this.lerp(x1, x2, v) * 0.45; // normalized roughly to [-1, 1]
+        }
+      }
+
+      const perlin = new Perlin2D(20261225);
+
+      // ============================================================================
+      // 2. Subtle Procedural Web Audio Feedback (Zero External Assets)
+      // ============================================================================
+      class ClothAudio {
+        constructor() {
+          this.ctx = null;
+          this.lastSnapTime = 0;
+          this.lastSlashTime = 0;
+        }
+
+        ensure() {
+          if (!this.ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) {
+              try {
+                this.ctx = new AC();
+              } catch (_) {
+                this.ctx = null;
+              }
+            }
+          }
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        }
+
+        playFiberSnap(intensity = 0.5) {
+          if (!this.ctx || this.ctx.state !== 'running') return;
+          const now = this.ctx.currentTime;
+          if (now - this.lastSnapTime < 0.022) return;
+          this.lastSnapTime = now;
+
+          const dur = 0.045;
+          const bufferSize = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
+          const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+          const data = buffer.getChannelData(0);
+          for (let i = 0; i < bufferSize; i++) {
+            const env = Math.pow(1 - i / bufferSize, 2.4);
+            data[i] = (Math.random() * 2 - 1) * env;
+          }
+
+          const noise = this.ctx.createBufferSource();
+          noise.buffer = buffer;
+
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.setValueAtTime(1600 + Math.random() * 1400, now);
+          filter.Q.setValueAtTime(1.8, now);
+
+          const gain = this.ctx.createGain();
+          const vol = Math.min(0.14, 0.04 + intensity * 0.08);
+          gain.gain.setValueAtTime(vol, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+          noise.connect(filter);
+          filter.connect(gain);
+          gain.connect(this.ctx.destination);
+          noise.start(now);
+        }
+      }
+
+      const audio = new ClothAudio();
+
+      // ============================================================================
+      // 3. Exact 2D Line-Segment Intersection
+      // ============================================================================
+      function segmentIntersection(ax, ay, bx, by, cx, cy, dx, dy) {
+        // Fast AABB rejection
+        if (
+          (ax < bx ? bx : ax) < (cx < dx ? cx : dx) ||
+          (ax < bx ? ax : bx) > (cx < dx ? dx : cx) ||
+          (ay < by ? by : ay) < (cy < dy ? cy : dy) ||
+          (ay < by ? ay : by) > (cy < dy ? dy : cy)
+        ) {
+          return null;
+        }
+
+        const rx = bx - ax;
+        const ry = by - ay;
+        const sx = dx - cx;
+        const sy = dy - cy;
+        const denom = rx * sy - ry * sx;
+
+        if (Math.abs(denom) < 1e-8) return null;
+
+        const qpx = cx - ax;
+        const qpy = cy - ay;
+        const t = (qpx * sy - qpy * sx) / denom;
+        if (t < 0 || t > 1) return null;
+
+        const u = (qpx * ry - qpy * rx) / denom;
+        if (u < 0 || u > 1) return null;
+
+        return {
+          x: ax + t * rx,
+          y: ay + t * ry,
+          rx,
+          ry
+        };
+      }
+
+      // ============================================================================
+      // 4. Simulation State & Configuration
+      // ============================================================================
+      const canvas = document.getElementById('cloth-canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      const COLS = 45;
+      const ROWS = 28;
+      const PIN_STEP = 4; // 0, 4, 8, ..., 44 -> 12 symmetric hooks including both corners
+      const SOLVER_ITERATIONS = 7; // Within 5-8 iterations per frame
+      const DAMPING = 0.988;
+
+      const config = {
+        tool: 'drag',          // 'drag' | 'blade'
+        renderMode: 'shaded',  // 'shaded' | 'wireframe'
+        windPercent: 32,       // 0 .. 100
+        gravityPercent: 100,   // 0 .. 200
+        tearSensitivity: 52,   // 5 .. 95
+        pinsReleased: false
+      };
+
+      // Map tear sensitivity [5..95] -> tear ratio multiplier [4.5 .. 1.62]
+      function getTearMultiplier() {
+        const norm = (config.tearSensitivity - 5) / 90; // 0 .. 1
+        // Smooth curve: low sensitivity = tough (4.4x), default ~52% = 2.65x, high 95% = 1.62x
+        return 4.4 - norm * 2.78 * (0.75 + 0.25 * norm);
+      }
+
+      let viewW = window.innerWidth;
+      let viewH = window.innerHeight;
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      let restLength = 15;
+      let railY = 112;
+      let railLeft = 180;
+      let railRight = 800;
+
+      // Cloth arrays (Typed or flat objects for 60fps zero-GC performance)
+      let points = [];
+      let links = [];
+      // Direct lookup grids so shaded quads & frayed edge detection run in O(1)
+      let horizLinks = []; // (COLS - 1) * ROWS
+      let vertLinks = [];  // COLS * (ROWS - 1)
+      let intactLinkCount = 0;
+      let initialLinkCount = 0;
+
+      // Visual FX particles: sparks from blade cuts / snapped fibers + ambient wind motes
+      const sparks = [];
+      const bladeTrail = []; // { x, y, life, maxLife }
+      const pendingBladeSegments = []; // { x1, y1, x2, y2 }
+      const windMotes = [];
+
+      // Pointer / Mouse interaction state
+      const pointer = {
+        x: -9999,
+        y: -9999,
+        prevX: -9999,
+        prevY: -9999,
+        vx: 0,
+        vy: 0,
+        isDown: false,
+        button: 0,
+        activeMode: null, // 'drag' | 'blade'
+        grabRadius: 42,
+        grabbed: [] // { point, offX, offY, weight }
+      };
+
+      // ============================================================================
+      // 5. Initialize / Reset Cloth Mesh
+      // ============================================================================
+      function resizeCanvas(rebuild = false) {
+        viewW = window.innerWidth;
+        viewH = window.innerHeight;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(viewW * dpr);
+        canvas.height = Math.floor(viewH * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        initWindMotes();
+        if (rebuild) {
+          initCloth();
+        }
+      }
+
+      function initWindMotes() {
+        windMotes.length = 0;
+        const count = Math.min(55, Math.floor((viewW * viewH) / 26000));
+        for (let i = 0; i < count; i++) {
+          windMotes.push({
+            x: Math.random() * viewW,
+            y: Math.random() * viewH,
+            size: 0.8 + Math.random() * 1.6,
+            speed: 0.5 + Math.random() * 0.9,
+            alpha: 0.08 + Math.random() * 0.2,
+            phase: Math.random() * Math.PI * 2
+          });
+        }
+      }
+
+      function initCloth() {
+        points = [];
+        links = [];
+        horizLinks = new Array((COLS - 1) * ROWS).fill(null);
+        vertLinks = new Array(COLS * (ROWS - 1)).fill(null);
+        sparks.length = 0;
+        bladeTrail.length = 0;
+        pendingBladeSegments.length = 0;
+        pointer.grabbed.length = 0;
+        config.pinsReleased = false;
+        updateReleaseButtonUI();
+
+        const hudEl = document.querySelector('.hud-header');
+        const hudBottom = hudEl ? hudEl.getBoundingClientRect().bottom : 66;
+        const topMargin = Math.max(96, Math.ceil(hudBottom) + 32);
+        const availW = viewW * 0.72;
+        const availH = (viewH - topMargin - 76) * 0.76;
+        restLength = Math.max(9.5, Math.min(18.5, Math.min(availW / (COLS - 1), availH / (ROWS - 1))));
+        pointer.grabRadius = Math.max(32, restLength * 2.75);
+
+        const clothW = (COLS - 1) * restLength;
+        const startX = (viewW - clothW) * 0.5;
+        const startY = Math.max(topMargin, topMargin + (viewH - topMargin - 76 - ROWS * restLength) * 0.18);
+
+        railY = startY;
+        railLeft = startX - 24;
+        railRight = startX + clothW + 24;
+
+        // Create nodes (COLS x ROWS)
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            const x = startX + c * restLength;
+            // Slight initial perspective sway so pre-warm settles organically
+            const y = startY + r * restLength * 0.985;
+            const pinned = r === 0 && (c % PIN_STEP === 0 || c === COLS - 1);
+            points.push({
+              x,
+              y,
+              oldX: x,
+              oldY: y,
+              pinX: x,
+              pinY: y,
+              pinned,
+              hadPin: pinned,
+              col: c,
+              row: r,
+              maxStrain: 0
+            });
+          }
+        }
+
+        // Structural Horizontal & Vertical Constraints
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            const idx = r * COLS + c;
+            if (c < COLS - 1) {
+              const link = {
+                p1: points[idx],
+                p2: points[idx + 1],
+                rest: restLength,
+                active: true,
+                strain: 0
+              };
+              links.push(link);
+              horizLinks[r * (COLS - 1) + c] = link;
+            }
+            if (r < ROWS - 1) {
+              const link = {
+                p1: points[idx],
+                p2: points[idx + COLS],
+                rest: restLength,
+                active: true,
+                strain: 0
+              };
+              links.push(link);
+              vertLinks[r * COLS + c] = link;
+            }
+          }
+        }
+
+        initialLinkCount = links.length;
+        intactLinkCount = initialLinkCount;
+
+        // Pre-warm 24 physics ticks so initial catenary drape between hooks is immediately visible
+        for (let step = 0; step < 24; step++) {
+          stepPhysics(step * 0.016, true);
+        }
+      }
+
+      // ============================================================================
+      // 6. Visual Spark FX on Fiber Tear or Blade Cut
+      // ============================================================================
+      function spawnFiberSparks(x, y, dirX, dirY, isBlade) {
+        if (sparks.length > 260) return;
+        const count = isBlade ? 4 : 3;
+        for (let i = 0; i < count; i++) {
+          const angle = Math.atan2(dirY, dirX) + (Math.random() - 0.5) * 1.9;
+          const speed = (isBlade ? 1.8 : 1.2) + Math.random() * 3.4;
+          sparks.push({
+            x,
+            y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - 0.5,
+            life: 1.0,
+            decay: 0.032 + Math.random() * 0.03,
+            size: (isBlade ? 1.7 : 1.4) + Math.random() * 1.4,
+            hue: isBlade ? (184 + Math.random() * 20) : (8 + Math.random() * 28)
+          });
+        }
+      }
+
+      // ============================================================================
+      // 7. Blade Cutting & Drag Grabbing Mechanics
+      // ============================================================================
+      function captureGrabbedNodes(mx, my) {
+        pointer.grabbed.length = 0;
+        const R = pointer.grabRadius;
+        const R2 = R * R;
+
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          if (p.pinned) continue;
+          const dx = p.x - mx;
+          const dy = p.y - my;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= R2) {
+            const dist = Math.sqrt(d2);
+            const weight = Math.pow(1 - dist / R, 1.25);
+            pointer.grabbed.push({
+              point: p,
+              offX: dx * 0.55,
+              offY: dy * 0.55,
+              weight: Math.max(0.18, weight)
+            });
+          }
+        }
+      }
+
+      function processPendingBladeCuts() {
+        if (pendingBladeSegments.length === 0) return;
+        let cutAny = false;
+
+        for (let s = 0; s < pendingBladeSegments.length; s++) {
+          const seg = pendingBladeSegments[s];
+          const dxSeg = seg.x2 - seg.x1;
+          const dySeg = seg.y2 - seg.y1;
+          const segLen = Math.hypot(dxSeg, dySeg);
+          if (segLen < 0.5) continue;
+
+          const impulseScale = Math.min(2.6, segLen * 0.06);
+          const nx = (dxSeg / segLen) * impulseScale;
+          const ny = (dySeg / segLen) * impulseScale;
+
+          for (let i = 0; i < links.length; i++) {
+            const link = links[i];
+            if (!link.active) continue;
+            const p1 = link.p1;
+            const p2 = link.p2;
+
+            const hit = segmentIntersection(
+              seg.x1, seg.y1, seg.x2, seg.y2,
+              p1.x, p1.y, p2.x, p2.y
+            );
+
+            if (hit) {
+              link.active = false;
+              link.strain = 0;
+              intactLinkCount--;
+              cutAny = true;
+
+              // Subtle physical parting impulse on severed fiber ends
+              if (!p1.pinned) {
+                p1.oldX -= nx * 0.45;
+                p1.oldY -= ny * 0.45;
+              }
+              if (!p2.pinned) {
+                p2.oldX -= nx * 0.45;
+                p2.oldY -= ny * 0.45;
+              }
+
+              spawnFiberSparks(hit.x, hit.y, dxSeg, dySeg, true);
+            }
+          }
+        }
+
+        if (cutAny) {
+          audio.playFiberSnap(0.65);
+        }
+        pendingBladeSegments.length = 0;
+      }
+
+      // ============================================================================
+      // 8. Core Verlet Physics Engine & Constraint Relaxation
+      // ============================================================================
+      function stepPhysics(timeSec, isPrewarm = false) {
+        // Fixed physics dt (1/60s) for deterministic, rock-solid Verlet stability
+        const gravityAccel = 0.28 * (config.gravityPercent / 100);
+        const windAmp = (config.windPercent / 100) * 0.26;
+        const tearLimit = restLength * getTearMultiplier();
+        const floorY = viewH - 24;
+        const wallMargin = 14;
+
+        // 1. Process exact blade segment cuts first
+        if (!isPrewarm) {
+          processPendingBladeCuts();
+        }
+
+        // 2. Verlet Position Integration + Gravity + Perlin/Sine Natural Breeze
+        const gustMacro = 0.72 + 0.28 * Math.sin(timeSec * 1.35) + 0.16 * Math.sin(timeSec * 2.9 + 1.1);
+
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          p.maxStrain = 0;
+
+          if (p.pinned) {
+            p.x = p.pinX;
+            p.y = p.pinY;
+            p.oldX = p.pinX;
+            p.oldY = p.pinY;
+            continue;
+          }
+
+          let vx = (p.x - p.oldX) * DAMPING;
+          let vy = (p.y - p.oldY) * DAMPING;
+
+          // Clamp extreme velocities for numerical safety
+          const maxV = 38;
+          if (vx > maxV) vx = maxV; else if (vx < -maxV) vx = -maxV;
+          if (vy > maxV) vy = maxV; else if (vy < -maxV) vy = -maxV;
+
+          p.oldX = p.x;
+          p.oldY = p.y;
+
+          // Spatially varying 2D Perlin noise + traveling sine wave breeze
+          let wx = 0;
+          let wy = 0;
+          if (windAmp > 0.0005) {
+            const nx = p.x * 0.0055 - timeSec * 1.45;
+            const ny = p.y * 0.0055 + timeSec * 0.42;
+            const nVal = perlin.noise(nx, ny);
+            const flutter = Math.sin(p.col * 0.24 + p.row * 0.15 - timeSec * 4.2) * 0.35;
+            const rowFactor = 0.35 + 0.65 * (p.row / ROWS);
+            wx = windAmp * gustMacro * (0.48 + nVal * 1.35 + flutter) * rowFactor;
+            wy = windAmp * (nVal * 0.42 + Math.cos(p.col * 0.3 - timeSec * 3.1) * 0.14) * rowFactor;
+          }
+
+          p.x += vx + wx;
+          p.y += vy + gravityAccel + wy;
+        }
+
+        // If user is holding left-drag and swept into cloth after clicking empty space, pick up nodes
+        if (!isPrewarm && pointer.isDown && pointer.activeMode === 'drag' && pointer.grabbed.length === 0) {
+          captureGrabbedNodes(pointer.x, pointer.y);
+        }
+
+        // 3. Iterative Distance Constraint Solving (7 Passes, Alternating Direction)
+        let toreThisStep = false;
+
+        for (let iter = 0; iter < SOLVER_ITERATIONS; iter++) {
+          // Apply smooth drag pull inside solver iterations so slack billows naturally
+          // while pulling beyond taut limit builds genuine fiber tension and tears cleanly
+          if (!isPrewarm && pointer.isDown && pointer.activeMode === 'drag' && pointer.grabbed.length > 0) {
+            for (let g = 0; g < pointer.grabbed.length; g++) {
+              const item = pointer.grabbed[g];
+              const gp = item.point;
+              if (gp.pinned) continue;
+              const tx = pointer.x + item.offX;
+              const ty = pointer.y + item.offY;
+              const pullK = 0.44 * item.weight;
+              gp.x += (tx - gp.x) * pullK;
+              gp.y += (ty - gp.y) * pullK;
+            }
+          }
+
+          const forward = (iter & 1) === 0;
+          const start = forward ? 0 : links.length - 1;
+          const end = forward ? links.length : -1;
+          const step = forward ? 1 : -1;
+
+          for (let i = start; i !== end; i += step) {
+            const link = links[i];
+            if (!link.active) continue;
+
+            const p1 = link.p1;
+            const p2 = link.p2;
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 1e-6) continue;
+
+            // Check fiber tear threshold
+            if (!isPrewarm && dist > tearLimit) {
+              link.active = false;
+              link.strain = 0;
+              intactLinkCount--;
+              toreThisStep = true;
+              spawnFiberSparks((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5, dx, dy, false);
+              continue;
+            }
+
+            const diff = (link.rest - dist) / dist;
+
+            if (p1.pinned && p2.pinned) {
+              continue;
+            } else if (p1.pinned) {
+              p2.x += dx * diff;
+              p2.y += dy * diff;
+            } else if (p2.pinned) {
+              p1.x -= dx * diff;
+              p1.y -= dy * diff;
+            } else {
+              const halfDiff = diff * 0.5;
+              const ox = dx * halfDiff;
+              const oy = dy * halfDiff;
+              p1.x -= ox;
+              p1.y -= oy;
+              p2.x += ox;
+              p2.y += oy;
+            }
+
+            // Record normalized tension ratio on the final iteration for color shading
+            if (iter === SOLVER_ITERATIONS - 1) {
+              const stretch = Math.max(0, dist - link.rest);
+              const maxAllowance = Math.max(1, tearLimit - link.rest);
+              const strain = Math.min(1, stretch / maxAllowance);
+              link.strain = strain;
+              if (strain > p1.maxStrain) p1.maxStrain = strain;
+              if (strain > p2.maxStrain) p2.maxStrain = strain;
+            }
+          }
+
+          // Studio floor & viewport side bounds collision (with soft cloth friction)
+          for (let i = 0; i < points.length; i++) {
+            const p = points[i];
+            if (p.pinned) {
+              p.x = p.pinX;
+              p.y = p.pinY;
+              continue;
+            }
+            if (p.y > floorY) {
+              const vx = (p.x - p.oldX) * 0.78;
+              p.y = floorY;
+              p.oldY = floorY;
+              p.oldX = p.x - vx;
+            } else if (p.y < 12) {
+              p.y = 12;
+            }
+            if (p.x < wallMargin) {
+              p.x = wallMargin;
+            } else if (p.x > viewW - wallMargin) {
+              p.x = viewW - wallMargin;
+            }
+          }
+        }
+
+        if (toreThisStep) {
+          audio.playFiberSnap(0.8);
+        }
+      }
+
+      // ============================================================================
+      // 9. Color Mapping & Rendering Pipeline (Wireframe & Shaded Fabric Modes)
+      // ============================================================================
+      // Map normalized strain [0..1] to tension color:
+      // 0.0 -> Soft Ice Blue-White, 0.55 -> Warm Amber Gold, 0.85..1.0 -> Glowing Coral Red
+      function getTensionRGB(strain, lightFactor = 1.0) {
+        // Amplify subtle mid-range strain visibility so tension waves show clearly
+        const s = Math.min(1, Math.pow(Math.max(0, strain), 0.78));
+        let r, g, b;
+        if (s < 0.55) {
+          const t = s / 0.55;
+          r = 168 + t * (255 - 168);
+          g = 202 + t * (198 - 202);
+          b = 246 + t * (116 - 246);
+        } else {
+          const t = (s - 0.55) / 0.45;
+          r = 255;
+          g = 198 + t * (74 - 198);
+          b = 116 + t * (90 - 116);
+        }
+        // Blend warm self-illumination at critical tension so near-break fibers glow bright red
+        const glowBoost = s > 0.65 ? (s - 0.65) * 0.45 : 0;
+        const lf = lightFactor + glowBoost;
+        return `rgb(${Math.min(255, (r * lf) | 0)},${Math.min(255, (g * lf) | 0)},${Math.min(255, (b * lf) | 0)})`;
+      }
+
+      function drawBackground(timeSec) {
+        // Deep studio gradient background
+        const bgGrad = ctx.createRadialGradient(
+          viewW * 0.5, viewH * 0.16, 30,
+          viewW * 0.5, viewH * 0.52, Math.max(viewW, viewH) * 0.85
+        );
+        bgGrad.addColorStop(0, '#142038');
+        bgGrad.addColorStop(0.48, '#0b1221');
+        bgGrad.addColorStop(1, '#060912');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, viewW, viewH);
+
+        // Subtle architectural studio grid
+        ctx.strokeStyle = 'rgba(130, 168, 230, 0.035)';
+        ctx.lineWidth = 1;
+        const gridStep = 48;
+        ctx.beginPath();
+        for (let x = (viewW * 0.5) % gridStep; x < viewW; x += gridStep) {
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, viewH);
+        }
+        for (let y = (viewH * 0.5) % gridStep; y < viewH; y += gridStep) {
+          ctx.moveTo(0, y);
+          ctx.lineTo(viewW, y);
+        }
+        ctx.stroke();
+
+        // Subtle studio floor horizon line
+        const floorY = viewH - 24;
+        const floorGrad = ctx.createLinearGradient(0, floorY - 1, 0, viewH);
+        floorGrad.addColorStop(0, 'rgba(120, 164, 235, 0.18)');
+        floorGrad.addColorStop(1, 'rgba(6, 10, 20, 0.85)');
+        ctx.fillStyle = floorGrad;
+        ctx.fillRect(0, floorY, viewW, 24);
+
+        // Ambient wind motes drifting with current wind speed
+        const windSpeed = (config.windPercent / 100) * 3.4;
+        if (windSpeed > 0.04) {
+          ctx.fillStyle = 'rgba(170, 218, 255, 0.24)';
+          for (let i = 0; i < windMotes.length; i++) {
+            const m = windMotes[i];
+            m.x += windSpeed * m.speed;
+            m.y += Math.sin(timeSec * 1.8 + m.phase) * 0.28;
+            if (m.x > viewW + 20) m.x = -20;
+            if (m.y < 0) m.y = viewH;
+            if (m.y > viewH) m.y = 0;
+
+            ctx.globalAlpha = m.alpha * Math.min(1, config.windPercent / 35);
+            ctx.beginPath();
+            ctx.moveTo(m.x, m.y);
+            ctx.lineTo(m.x - windSpeed * 3.6 * m.speed, m.y);
+            ctx.strokeStyle = 'rgba(155, 225, 255, 0.45)';
+            ctx.lineWidth = m.size;
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      function drawSuspensionRail() {
+        // Metallic suspension bar across the top hooks
+        ctx.save();
+        const railGrad = ctx.createLinearGradient(0, railY - 5, 0, railY + 4);
+        railGrad.addColorStop(0, '#4f648a');
+        railGrad.addColorStop(0.45, '#92acd6');
+        railGrad.addColorStop(1, '#222f47');
+
+        ctx.strokeStyle = railGrad;
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(railLeft, railY - 2);
+        ctx.lineTo(railRight, railY - 2);
+        ctx.stroke();
+
+        // Draw hook clamps along row 0
+        for (let c = 0; c < COLS; c++) {
+          const p = points[c];
+          if (!p || !p.hadPin) continue;
+
+          // Mount ring on the rail
+          ctx.beginPath();
+          ctx.arc(p.pinX, p.pinY - 2, 4.2, 0, Math.PI * 2);
+          ctx.fillStyle = p.pinned ? '#d8e8ff' : 'rgba(135, 155, 190, 0.35)';
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = p.pinned ? '#5ce1e6' : 'rgba(135, 155, 190, 0.3)';
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      function drawShadedCloth() {
+        const baseArea = restLength * restLength;
+
+        // Track which links belong to at least one intact 4-edge quad
+        // Any active link NOT covered by an intact quad is drawn as a frayed thread!
+        for (let i = 0; i < links.length; i++) {
+          links[i]._inQuad = false;
+        }
+
+        // Pass 1: Shaded Fabric Patches (only where all 4 boundary links of cell are intact)
+        ctx.lineJoin = 'round';
+        for (let r = 0; r < ROWS - 1; r++) {
+          const hRow = r * (COLS - 1);
+          const hNextRow = (r + 1) * (COLS - 1);
+          const vRow = r * COLS;
+
+          for (let c = 0; c < COLS - 1; c++) {
+            const topL = horizLinks[hRow + c];
+            const botL = horizLinks[hNextRow + c];
+            const leftL = vertLinks[vRow + c];
+            const rightL = vertLinks[vRow + c + 1];
+
+            if (!topL.active || !botL.active || !leftL.active || !rightL.active) {
+              continue;
+            }
+
+            topL._inQuad = true;
+            botL._inQuad = true;
+            leftL._inQuad = true;
+            rightL._inQuad = true;
+
+            const pTL = topL.p1;
+            const pTR = topL.p2;
+            const pBL = botL.p1;
+            const pBR = botL.p2;
+
+            // Compute pseudo-3D wrinkle lighting from 2D surface Jacobian & diagonal tilt
+            const ux = pTR.x - pTL.x;
+            const uy = pTR.y - pTL.y;
+            const vx = pBL.x - pTL.x;
+            const vy = pBL.y - pTL.y;
+
+            // Signed 2D area compression simulates folds & back-facing wrinkles
+            const crossArea = (ux * vy - uy * vx) / baseArea;
+            // Directional highlight from top-left studio light
+            const tiltShade = ((ux / restLength) * 0.22 + (vy / restLength) * 0.18 - (uy / restLength) * 0.26);
+            const foldShade = Math.max(-0.32, Math.min(0.28, (crossArea - 0.85) * 0.34));
+            const lightFactor = Math.max(0.46, Math.min(1.16, 0.80 + tiltShade + foldShade));
+
+            // Peak local fiber tension
+            const cellStrain = Math.max(
+              topL.strain,
+              botL.strain,
+              leftL.strain,
+              rightL.strain
+            );
+
+            const fillStyle = getTensionRGB(cellStrain, lightFactor);
+            const seamStyle = cellStrain > 0.55
+              ? getTensionRGB(cellStrain, Math.min(1.22, lightFactor + 0.14))
+              : 'rgba(225, 238, 255, 0.12)';
+
+            // Render as two triangles (TL-TR-BL & TR-BR-BL) so folded fabric overlaps cleanly without 2D quad bow-ties
+            ctx.fillStyle = fillStyle;
+            ctx.beginPath();
+            ctx.moveTo(pTL.x, pTL.y);
+            ctx.lineTo(pTR.x, pTR.y);
+            ctx.lineTo(pBL.x, pBL.y);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.moveTo(pTR.x, pTR.y);
+            ctx.lineTo(pBR.x, pBR.y);
+            ctx.lineTo(pBL.x, pBL.y);
+            ctx.closePath();
+            ctx.fill();
+
+            // Outer cell weave border prevents subpixel anti-aliasing seams & displays woven grid
+            ctx.beginPath();
+            ctx.moveTo(pTL.x, pTL.y);
+            ctx.lineTo(pTR.x, pTR.y);
+            ctx.lineTo(pBR.x, pBR.y);
+            ctx.lineTo(pBL.x, pBL.y);
+            ctx.closePath();
+            ctx.strokeStyle = seamStyle;
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
+          }
+        }
+
+        // Pass 2: Frayed Edge Fibers & Loose Strands (active links whose adjacent quads were torn!)
+        ctx.lineCap = 'round';
+        for (let i = 0; i < links.length; i++) {
+          const link = links[i];
+          if (!link.active || link._inQuad) continue;
+
+          ctx.beginPath();
+          ctx.moveTo(link.p1.x, link.p1.y);
+          ctx.lineTo(link.p2.x, link.p2.y);
+          ctx.strokeStyle = getTensionRGB(link.strain, 0.96);
+          ctx.lineWidth = 1.35 + link.strain * 0.9;
+          ctx.stroke();
+        }
+      }
+
+      function drawWireframeCloth() {
+        ctx.lineCap = 'round';
+
+        // Batch normal low-tension fibers vs glowing high-tension fibers for crisp contrast & speed
+        for (let i = 0; i < links.length; i++) {
+          const link = links[i];
+          if (!link.active) continue;
+
+          const s = link.strain;
+          ctx.beginPath();
+          ctx.moveTo(link.p1.x, link.p1.y);
+          ctx.lineTo(link.p2.x, link.p2.y);
+          ctx.strokeStyle = getTensionRGB(s, 0.96);
+          ctx.lineWidth = 1.15 + s * 1.35;
+          ctx.stroke();
+        }
+
+        // Subtle luminous knots on pinned & high-strain vertices
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          if (p.pinned || p.maxStrain > 0.45) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.pinned ? 2.6 : 1.7, 0, Math.PI * 2);
+            ctx.fillStyle = p.pinned ? '#aefaff' : getTensionRGB(p.maxStrain, 1.12);
+            ctx.fill();
+          }
+        }
+      }
+
+      function drawInteractionOverlays() {
+        // 1. Drag influence halo when in drag mode
+        if ((pointer.x > 4 || pointer.y > 4) && pointer.activeMode !== 'blade' && config.tool === 'drag') {
+          ctx.save();
+          const active = pointer.isDown && pointer.activeMode === 'drag';
+          ctx.beginPath();
+          ctx.arc(pointer.x, pointer.y, pointer.grabRadius, 0, Math.PI * 2);
+          ctx.strokeStyle = active
+            ? 'rgba(130, 190, 255, 0.55)'
+            : 'rgba(130, 190, 255, 0.22)';
+          ctx.lineWidth = active ? 1.6 : 1.1;
+          ctx.setLineDash(active ? [] : [5, 5]);
+          ctx.stroke();
+
+          if (active) {
+            const halo = ctx.createRadialGradient(
+              pointer.x, pointer.y, 2,
+              pointer.x, pointer.y, pointer.grabRadius
+            );
+            halo.addColorStop(0, 'rgba(120, 185, 255, 0.18)');
+            halo.addColorStop(1, 'rgba(120, 185, 255, 0)');
+            ctx.fillStyle = halo;
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // 2. Cold-Light Blade Slash Trail (Multi-layered tapered cyan/ice-white glow)
+        if (bladeTrail.length > 1) {
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+
+          for (let i = 1; i < bladeTrail.length; i++) {
+            const a = bladeTrail[i - 1];
+            const b = bladeTrail[i];
+            if (b.breakStroke) continue;
+
+            const alpha = Math.max(0, b.life);
+            const width = Math.max(0.8, alpha * 7.5);
+
+            // Outer cold cyan glow
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = `rgba(56, 226, 255, ${alpha * 0.34})`;
+            ctx.lineWidth = width * 2.3;
+            ctx.stroke();
+
+            // Mid electric ice-blue blade
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = `rgba(135, 245, 255, ${alpha * 0.72})`;
+            ctx.lineWidth = width * 1.1;
+            ctx.stroke();
+
+            // Razor-sharp pure white core
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = `rgba(245, 254, 255, ${Math.min(1, alpha * 1.15)})`;
+            ctx.lineWidth = Math.max(0.8, width * 0.42);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Decay blade trail points
+        for (let i = bladeTrail.length - 1; i >= 0; i--) {
+          bladeTrail[i].life -= 0.075;
+          if (bladeTrail[i].life <= 0) {
+            bladeTrail.splice(i, 1);
+          }
+        }
+
+        // 3. Fiber tear & blade cut sparks
+        if (sparks.length > 0) {
+          ctx.save();
+          for (let i = sparks.length - 1; i >= 0; i--) {
+            const sp = sparks[i];
+            sp.x += sp.vx;
+            sp.y += sp.vy;
+            sp.vy += 0.09;
+            sp.vx *= 0.96;
+            sp.life -= sp.decay;
+
+            if (sp.life <= 0) {
+              sparks.splice(i, 1);
+              continue;
+            }
+
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, sp.size * sp.life, 0, Math.PI * 2);
+            ctx.fillStyle = `hsla(${sp.hue}, 95%, 74%, ${sp.life})`;
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
+      // ============================================================================
+      // 10. Pointer & Keyboard Event Wiring
+      // ============================================================================
+      function updateCanvasCursor() {
+        canvas.classList.toggle('blade-mode', config.tool === 'blade' || pointer.activeMode === 'blade');
+        canvas.classList.toggle('dragging', pointer.isDown && pointer.activeMode === 'drag');
+      }
+
+      canvas.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+      });
+
+      canvas.addEventListener('pointerdown', (e) => {
+        audio.ensure();
+        if (e.target !== canvas) return;
+        canvas.setPointerCapture(e.pointerId);
+
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        pointer.isDown = true;
+        pointer.button = e.button;
+        pointer.x = x;
+        pointer.y = y;
+        pointer.prevX = x;
+        pointer.prevY = y;
+
+        // Right-click (button === 2) ALWAYS activates Cold-Light Blade Cutting Mode;
+        // Left-click uses the currently selected toolbar mode ('drag' or 'blade').
+        if (e.button === 2 || config.tool === 'blade') {
+          pointer.activeMode = 'blade';
+          bladeTrail.push({ x, y, life: 1.0, breakStroke: true });
+        } else {
+          pointer.activeMode = 'drag';
+          captureGrabbedNodes(x, y);
+        }
+
+        updateCanvasCursor();
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        const prevX = pointer.x;
+        const prevY = pointer.y;
+        pointer.prevX = prevX;
+        pointer.prevY = prevY;
+        pointer.x = x;
+        pointer.y = y;
+
+        if (pointer.isDown && pointer.activeMode === 'blade') {
+          if (prevX > -1000 && Math.hypot(x - prevX, y - prevY) > 0.5) {
+            pendingBladeSegments.push({ x1: prevX, y1: prevY, x2: x, y2: y });
+            bladeTrail.push({ x, y, life: 1.0, breakStroke: false });
+            if (bladeTrail.length > 42) bladeTrail.shift();
+          }
+        }
+      });
+
+      function endPointerInteraction(e) {
+        if (e && canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
+          try {
+            canvas.releasePointerCapture(e.pointerId);
+          } catch (_) {}
+        }
+        pointer.isDown = false;
+        pointer.activeMode = null;
+        pointer.grabbed.length = 0;
+        updateCanvasCursor();
+      }
+
+      canvas.addEventListener('pointerup', endPointerInteraction);
+      canvas.addEventListener('pointercancel', endPointerInteraction);
+      canvas.addEventListener('pointerleave', () => {
+        if (!pointer.isDown) {
+          pointer.x = -9999;
+          pointer.y = -9999;
+        }
+      });
+
+      // ============================================================================
+      // 11. Floating Control Bar UI Sync
+      // ============================================================================
+      const btnToolDrag = document.getElementById('btn-tool-drag');
+      const btnToolBlade = document.getElementById('btn-tool-blade');
+      const windSlider = document.getElementById('wind-slider');
+      const windVal = document.getElementById('wind-val');
+      const gravitySlider = document.getElementById('gravity-slider');
+      const gravityVal = document.getElementById('gravity-val');
+      const tearSlider = document.getElementById('tear-slider');
+      const tearVal = document.getElementById('tear-val');
+      const btnRenderMode = document.getElementById('btn-render-mode');
+      const renderModeLabel = document.getElementById('render-mode-label');
+      const btnReleasePins = document.getElementById('btn-release-pins');
+      const releaseLabel = document.getElementById('release-label');
+      const btnReset = document.getElementById('btn-reset');
+      const telemetryText = document.getElementById('telemetry-text');
+
+      function syncSliderCSS(slider) {
+        slider.style.setProperty('--attr-min', slider.min || '0');
+        slider.style.setProperty('--attr-max', slider.max || '100');
+        slider.style.setProperty('--control-value', slider.value);
+      }
+
+      function setTool(tool) {
+        config.tool = tool;
+        btnToolDrag.classList.toggle('active', tool === 'drag');
+        btnToolBlade.classList.toggle('active', tool === 'blade');
+        updateCanvasCursor();
+      }
+
+      btnToolDrag.addEventListener('click', () => setTool('drag'));
+      btnToolBlade.addEventListener('click', () => setTool('blade'));
+
+      windSlider.addEventListener('input', () => {
+        config.windPercent = Number(windSlider.value);
+        windVal.textContent = `${config.windPercent}%`;
+        windSlider.setAttribute('aria-valuetext', `${config.windPercent}%`);
+        syncSliderCSS(windSlider);
+      });
+
+      gravitySlider.addEventListener('input', () => {
+        config.gravityPercent = Number(gravitySlider.value);
+        const gText = `${(config.gravityPercent / 100).toFixed(1)}G`;
+        gravityVal.textContent = gText;
+        gravitySlider.setAttribute('aria-valuetext', gText);
+        syncSliderCSS(gravitySlider);
+      });
+
+      tearSlider.addEventListener('input', () => {
+        config.tearSensitivity = Number(tearSlider.value);
+        tearVal.textContent = `${config.tearSensitivity}%`;
+        tearSlider.setAttribute('aria-valuetext', `${config.tearSensitivity}%`);
+        syncSliderCSS(tearSlider);
+      });
+
+      [windSlider, gravitySlider, tearSlider].forEach(syncSliderCSS);
+
+      function toggleRenderMode() {
+        config.renderMode = config.renderMode === 'shaded' ? 'wireframe' : 'shaded';
+        const isShaded = config.renderMode === 'shaded';
+        renderModeLabel.textContent = isShaded ? '着色布面' : '网格线框';
+        btnRenderMode.classList.toggle('toggle-active', isShaded);
+      }
+
+      btnRenderMode.addEventListener('click', toggleRenderMode);
+
+      function updateReleaseButtonUI() {
+        btnReleasePins.classList.toggle('released', config.pinsReleased);
+        releaseLabel.textContent = config.pinsReleased ? '挂钩已放开' : '放开挂钩';
+      }
+
+      function releaseAllPins() {
+        audio.ensure();
+        if (!config.pinsReleased) {
+          config.pinsReleased = true;
+          for (let i = 0; i < points.length; i++) {
+            if (points[i].pinned) {
+              points[i].pinned = false;
+              spawnFiberSparks(points[i].x, points[i].y, 0, 1, true);
+            }
+          }
+          audio.playFiberSnap(0.5);
+        } else {
+          // Clicking again re-hangs a fresh cloth or re-pins top hooks smoothly
+          initCloth();
+          return;
+        }
+        updateReleaseButtonUI();
+      }
+
+      btnReleasePins.addEventListener('click', releaseAllPins);
+      btnReset.addEventListener('click', () => {
+        audio.ensure();
+        initCloth();
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        if (e.code === 'Space') {
+          e.preventDefault();
+          toggleRenderMode();
+        } else if (e.key === 'r' || e.key === 'R') {
+          initCloth();
+        } else if (e.key === '1') {
+          setTool('drag');
+        } else if (e.key === '2') {
+          setTool('blade');
+        } else if (e.key === 'd' || e.key === 'D') {
+          if (!config.pinsReleased) releaseAllPins();
+        }
+      });
+
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => resizeCanvas(true), 120);
+      });
+
+      // ============================================================================
+      // 12. Main 60 FPS Animation Loop
+      // ============================================================================
+      let lastFrameTime = performance.now();
+      let fpsAccum = 0;
+      let fpsFrames = 0;
+      let displayFps = 60;
+
+      function animate(now) {
+        const dtMs = now - lastFrameTime;
+        lastFrameTime = now;
+
+        fpsAccum += dtMs;
+        fpsFrames++;
+        if (fpsAccum >= 450) {
+          displayFps = Math.min(144, Math.round((fpsFrames * 1000) / fpsAccum));
+          fpsAccum = 0;
+          fpsFrames = 0;
+          const tornCount = initialLinkCount - intactLinkCount;
+          telemetryText.textContent =
+            `${COLS}×${ROWS} 节点 · 纤维 ${intactLinkCount}${tornCount > 0 ? ` (已断 ${tornCount})` : ''} · ${displayFps} FPS`;
+        }
+
+        const timeSec = now * 0.001;
+        stepPhysics(timeSec, false);
+
+        drawBackground(timeSec);
+        drawSuspensionRail();
+
+        if (config.renderMode === 'shaded') {
+          drawShadedCloth();
+        } else {
+          drawWireframeCloth();
+        }
+
+        drawInteractionOverlays();
+
+        requestAnimationFrame(animate);
+      }
+
+      // Boot simulation
+      resizeCanvas(true);
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>

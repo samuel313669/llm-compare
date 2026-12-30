@@ -1,0 +1,1070 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>康威生命游戏 · 交互实验室</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #05070c;
+      --fg: #d7e6ff;
+      --muted: #8ea0bf;
+      --line: rgba(148, 180, 230, 0.16);
+      --panel: rgba(10, 14, 24, 0.78);
+      --accent: #7af7ff;
+      --accent-2: #c9a6ff;
+      --gold: #e8c468;
+      --danger: #ff8b8b;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    #view {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+    #view.panning { cursor: grabbing; }
+    #view.pan-ready { cursor: grab; }
+    .brand {
+      position: fixed;
+      top: 18px;
+      left: 20px;
+      z-index: 3;
+      pointer-events: none;
+      text-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: 0.08em;
+    }
+    .brand p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+    }
+    .hud {
+      position: fixed;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      z-index: 4;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: center;
+      justify-content: center;
+      width: min(1180px, calc(100vw - 24px));
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.38);
+      backdrop-filter: blur(16px);
+    }
+    .stats {
+      display: flex;
+      gap: 14px;
+      min-width: 168px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stats b {
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .group {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button, .chip {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--fg);
+      border-radius: 11px;
+      padding: 7px 11px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover, .chip:hover { border-color: rgba(122, 247, 255, 0.45); }
+    button.primary {
+      background: linear-gradient(180deg, rgba(122, 247, 255, 0.2), rgba(122, 247, 255, 0.08));
+      border-color: rgba(122, 247, 255, 0.4);
+    }
+    button.active, .chip.active {
+      color: #081018;
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    label.slider {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    input[type="range"] { width: 120px; accent-color: var(--accent); }
+    .hint {
+      position: fixed;
+      right: 18px;
+      top: 18px;
+      z-index: 3;
+      max-width: 280px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.55;
+      text-align: right;
+      pointer-events: none;
+    }
+    #pattern-bar { flex-wrap: wrap; }
+    #view.stamping { cursor: copy; }
+    @media (max-width: 720px) {
+      .hint { display: none; }
+      .brand h1 { font-size: 15px; }
+      .hud { bottom: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="view" width="1280" height="720"></canvas>
+  <div class="brand">
+    <h1>康威生命游戏 · 交互实验室</h1>
+    <p>B3/S23 · 双缓冲演化 · 年龄辉光</p>
+  </div>
+  <div class="hint">滚轮缩放 · 空格/中键平移<br />左键绘制 · 右键擦除 · 印章放置图样</div>
+  <div class="hud" id="hud">
+    <div class="stats">
+      <span>代数 <b id="stat-gen">0</b></span>
+      <span>存活 <b id="stat-pop">0</b></span>
+    </div>
+    <div class="group">
+      <button type="button" class="primary" id="btn-play">播放</button>
+      <button type="button" id="btn-step">单步</button>
+      <button type="button" id="btn-random">随机播种</button>
+      <button type="button" id="btn-clear">清空</button>
+    </div>
+    <label class="slider">速度
+      <input id="speed" type="range" min="1" max="60" value="12" />
+      <span id="speed-label">12 代/秒</span>
+    </label>
+    <div class="group">
+      <button type="button" class="active" id="btn-wrap">环面边界</button>
+      <button type="button" class="active" id="btn-heat">年龄染色</button>
+    </div>
+    <div class="group" id="pattern-bar"></div>
+  </div>
+  <script id="life-core">
+  (function (root) {
+    "use strict";
+
+    const TRAIL_DECAY = 0.78;
+
+    function wrapIndex(value, size) {
+      return ((value % size) + size) % size;
+    }
+
+    class LifeEngine {
+      constructor(width, height, options) {
+        const opts = options || {};
+        this.width = width | 0;
+        this.height = height | 0;
+        if (this.width < 1 || this.height < 1) {
+          throw new Error("Grid size must be at least 1x1");
+        }
+        this.wrap = opts.wrap !== false;
+        this.generation = 0;
+        this.population = 0;
+        this._allocBuffers();
+      }
+
+      _allocBuffers() {
+        const n = this.width * this.height;
+        this.cells = new Uint8Array(n);
+        this.nextCells = new Uint8Array(n);
+        this.age = new Uint16Array(n);
+        this.nextAge = new Uint16Array(n);
+        this.trail = new Float32Array(n);
+      }
+
+      index(x, y) {
+        return y * this.width + x;
+      }
+
+      inBounds(x, y) {
+        return x >= 0 && y >= 0 && x < this.width && y < this.height;
+      }
+
+      normalize(x, y) {
+        if (this.wrap) {
+          return [wrapIndex(x, this.width), wrapIndex(y, this.height)];
+        }
+        return [x, y];
+      }
+
+      get(x, y) {
+        if (this.wrap) {
+          x = wrapIndex(x, this.width);
+          y = wrapIndex(y, this.height);
+        } else if (!this.inBounds(x, y)) {
+          return 0;
+        }
+        return this.cells[this.index(x, y)];
+      }
+
+      getAge(x, y) {
+        if (!this.inBounds(x, y) && !this.wrap) return 0;
+        const [nx, ny] = this.wrap ? this.normalize(x, y) : [x, y];
+        if (!this.inBounds(nx, ny)) return 0;
+        return this.age[this.index(nx, ny)];
+      }
+
+      getTrail(x, y) {
+        if (!this.inBounds(x, y) && !this.wrap) return 0;
+        const [nx, ny] = this.wrap ? this.normalize(x, y) : [x, y];
+        if (!this.inBounds(nx, ny)) return 0;
+        return this.trail[this.index(nx, ny)];
+      }
+
+      set(x, y, alive) {
+        if (this.wrap) {
+          x = wrapIndex(x, this.width);
+          y = wrapIndex(y, this.height);
+        } else if (!this.inBounds(x, y)) {
+          return false;
+        }
+        const i = this.index(x, y);
+        const next = alive ? 1 : 0;
+        if (this.cells[i] === next) return false;
+        this.cells[i] = next;
+        if (next) {
+          this.age[i] = 1;
+          this.trail[i] = 0;
+          this.population += 1;
+        } else {
+          this.age[i] = 0;
+          this.trail[i] = 1;
+          this.population -= 1;
+        }
+        return true;
+      }
+
+      setWrap(wrap) {
+        this.wrap = !!wrap;
+      }
+
+      clear() {
+        this.cells.fill(0);
+        this.nextCells.fill(0);
+        this.age.fill(0);
+        this.nextAge.fill(0);
+        this.trail.fill(0);
+        this.population = 0;
+        this.generation = 0;
+      }
+
+      randomize(density, rng) {
+        const p = density == null ? 0.28 : density;
+        const rand = typeof rng === "function" ? rng : Math.random;
+        this.clear();
+        let pop = 0;
+        for (let i = 0; i < this.cells.length; i++) {
+          if (rand() < p) {
+            this.cells[i] = 1;
+            this.age[i] = 1;
+            pop += 1;
+          }
+        }
+        this.population = pop;
+      }
+
+      countNeighbors(x, y) {
+        let count = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            let nx = x + dx;
+            let ny = y + dy;
+            if (this.wrap) {
+              nx = wrapIndex(nx, this.width);
+              ny = wrapIndex(ny, this.height);
+            } else if (!this.inBounds(nx, ny)) {
+              continue;
+            }
+            count += this.cells[this.index(nx, ny)];
+          }
+        }
+        return count;
+      }
+
+      step() {
+        const w = this.width;
+        const h = this.height;
+        const cells = this.cells;
+        const nextCells = this.nextCells;
+        const age = this.age;
+        const nextAge = this.nextAge;
+        const trail = this.trail;
+        const wrap = this.wrap;
+        let pop = 0;
+
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x;
+            let n = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                let nx = x + dx;
+                let ny = y + dy;
+                if (wrap) {
+                  nx = wrapIndex(nx, w);
+                  ny = wrapIndex(ny, h);
+                } else if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
+                  continue;
+                }
+                n += cells[ny * w + nx];
+              }
+            }
+
+            const alive = cells[i] === 1;
+            const nextAlive = alive ? n === 2 || n === 3 : n === 3;
+            if (nextAlive) {
+              nextCells[i] = 1;
+              nextAge[i] = alive ? Math.min(65535, age[i] + 1) : 1;
+              trail[i] = 0;
+              pop += 1;
+            } else {
+              nextCells[i] = 0;
+              nextAge[i] = 0;
+              trail[i] = alive ? 1 : trail[i] * TRAIL_DECAY;
+            }
+          }
+        }
+
+        this.cells = nextCells;
+        this.nextCells = cells;
+        this.age = nextAge;
+        this.nextAge = age;
+        this.population = pop;
+        this.generation += 1;
+      }
+
+      liveCells() {
+        const out = [];
+        for (let y = 0; y < this.height; y++) {
+          for (let x = 0; x < this.width; x++) {
+            if (this.cells[this.index(x, y)]) out.push([x, y]);
+          }
+        }
+        return out;
+      }
+
+      loadCells(coords, originX, originY, clearFirst) {
+        if (clearFirst) this.clear();
+        const ox = originX || 0;
+        const oy = originY || 0;
+        for (let i = 0; i < coords.length; i++) {
+          this.set(coords[i][0] + ox, coords[i][1] + oy, true);
+        }
+      }
+
+      matches(coords, originX, originY) {
+        const ox = originX || 0;
+        const oy = originY || 0;
+        if (this.population !== coords.length) return false;
+        for (let i = 0; i < coords.length; i++) {
+          if (!this.get(coords[i][0] + ox, coords[i][1] + oy)) return false;
+        }
+        return true;
+      }
+    }
+
+    function cellsFromAscii(rows) {
+      const cells = [];
+      for (let y = 0; y < rows.length; y++) {
+        const row = rows[y];
+        for (let x = 0; x < row.length; x++) {
+          if (row[x] === "O") cells.push([x, y]);
+        }
+      }
+      return cells;
+    }
+
+    function definePattern(id, name, rows) {
+      const cells = cellsFromAscii(rows);
+      let width = 0;
+      for (let i = 0; i < rows.length; i++) width = Math.max(width, rows[i].length);
+      return {
+        id,
+        name,
+        width,
+        height: rows.length,
+        cells,
+        rows: rows.slice(),
+      };
+    }
+
+    const PATTERNS = {
+      glider: definePattern("glider", "滑翔机", [
+        ".O.",
+        "..O",
+        "OOO",
+      ]),
+      gosperGun: definePattern("gosperGun", "高斯帕滑翔机枪", [
+        "........................O...........",
+        "......................O.O...........",
+        "............OO......OO............OO",
+        "...........O...O....OO............OO",
+        "OO........O.....O...OO..............",
+        "OO........O...O.OO....O.O...........",
+        "..........O.....O.......O...........",
+        "...........O...O....................",
+        "............OO......................",
+      ]),
+      pulsar: definePattern("pulsar", "脉冲星", [
+        "..OOO...OOO..",
+        ".............",
+        "O....O.O....O",
+        "O....O.O....O",
+        "O....O.O....O",
+        "..OOO...OOO..",
+        ".............",
+        "..OOO...OOO..",
+        "O....O.O....O",
+        "O....O.O....O",
+        "O....O.O....O",
+        ".............",
+        "..OOO...OOO..",
+      ]),
+      lwss: definePattern("lwss", "轻型飞船", [
+        "O..O.",
+        "....O",
+        "O...O",
+        ".OOOO",
+      ]),
+      rPentomino: definePattern("rPentomino", "R-五格骨牌", [
+        ".OO",
+        "OO.",
+        ".O.",
+      ]),
+    };
+
+    function listPatterns() {
+      return Object.keys(PATTERNS).map((id) => PATTERNS[id]);
+    }
+
+    function stampPattern(engine, patternOrId, originX, originY) {
+      const pattern = typeof patternOrId === "string" ? PATTERNS[patternOrId] : patternOrId;
+      if (!pattern) throw new Error("Unknown pattern: " + patternOrId);
+      engine.loadCells(pattern.cells, originX | 0, originY | 0, false);
+      return pattern;
+    }
+
+    const LifeLabCore = {
+      TRAIL_DECAY,
+      wrapIndex,
+      LifeEngine,
+      PATTERNS,
+      cellsFromAscii,
+      listPatterns,
+      stampPattern,
+    };
+
+    root.LifeLabCore = LifeLabCore;
+    if (typeof module !== "undefined" && module.exports) {
+      module.exports = LifeLabCore;
+    }
+  })(typeof globalThis !== "undefined" ? globalThis : this);
+  </script>
+  <script id="life-view">
+  (function (root) {
+    "use strict";
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function mixRgb(a, b, t) {
+      return [
+        Math.round(lerp(a[0], b[0], t)),
+        Math.round(lerp(a[1], b[1], t)),
+        Math.round(lerp(a[2], b[2], t)),
+      ];
+    }
+
+    const CYAN = [122, 247, 255];
+    const BLUE = [58, 122, 255];
+    const PURPLE = [138, 92, 255];
+    const GOLD = [232, 196, 104];
+    const FLAT = [126, 240, 255];
+
+    function colorForAge(age, heatEnabled) {
+      if (!heatEnabled) return FLAT.slice();
+      const a = Math.max(1, age | 0);
+      if (a <= 1) return CYAN.slice();
+      if (a < 8) return mixRgb(CYAN, BLUE, (a - 1) / 7);
+      if (a < 20) return mixRgb(BLUE, PURPLE, (a - 8) / 12);
+      return mixRgb(PURPLE, GOLD, clamp((a - 20) / 28, 0, 1));
+    }
+
+    function colorForTrail(trail) {
+      const t = clamp(trail, 0, 1);
+      return {
+        rgb: mixRgb([18, 28, 48], [78, 124, 176], t),
+        alpha: 0.08 + t * 0.4,
+      };
+    }
+
+    function rgbCss(rgb, alpha) {
+      if (alpha == null) return "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
+      return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + alpha + ")";
+    }
+
+    class Camera {
+      constructor(options) {
+        const opts = options || {};
+        this.x = 0;
+        this.y = 0;
+        this.zoom = 1;
+        this.baseCell = opts.baseCell || 14;
+        this.minZoom = opts.minZoom || 0.28;
+        this.maxZoom = opts.maxZoom || 7.5;
+      }
+
+      scale() {
+        return this.baseCell * this.zoom;
+      }
+
+      worldToScreen(wx, wy) {
+        const s = this.scale();
+        return [wx * s + this.x, wy * s + this.y];
+      }
+
+      screenToWorld(sx, sy) {
+        const s = this.scale();
+        return [(sx - this.x) / s, (sy - this.y) / s];
+      }
+
+      screenToCell(sx, sy) {
+        const world = this.screenToWorld(sx, sy);
+        return [Math.floor(world[0]), Math.floor(world[1])];
+      }
+
+      panBy(dx, dy) {
+        this.x += dx;
+        this.y += dy;
+      }
+
+      zoomAt(sx, sy, factor) {
+        const before = this.screenToWorld(sx, sy);
+        this.zoom = clamp(this.zoom * factor, this.minZoom, this.maxZoom);
+        const s = this.scale();
+        this.x = sx - before[0] * s;
+        this.y = sy - before[1] * s;
+      }
+
+      fitGrid(gridW, gridH, viewW, viewH, padding) {
+        const pad = padding == null ? 42 : padding;
+        const padX = typeof pad === "number" ? pad : pad.x == null ? 42 : pad.x;
+        const padTop = typeof pad === "number" ? pad : pad.top == null ? 42 : pad.top;
+        const padBottom = typeof pad === "number" ? pad : pad.bottom == null ? 42 : pad.bottom;
+        const availW = Math.max(1, viewW - padX * 2);
+        const availH = Math.max(1, viewH - padTop - padBottom);
+        const cell = Math.min(availW / gridW, availH / gridH);
+        this.zoom = clamp(cell / this.baseCell, this.minZoom, this.maxZoom);
+        const s = this.scale();
+        this.x = padX + (availW - gridW * s) / 2;
+        this.y = padTop + (availH - gridH * s) / 2;
+      }
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    }
+
+    function renderLife(ctx, engine, camera, viewW, viewH, options) {
+      const opts = options || {};
+      const heat = opts.ageHeat !== false;
+      const dpr = opts.dpr || 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, viewW, viewH);
+
+      const bg = ctx.createRadialGradient(
+        viewW * 0.5,
+        viewH * 0.42,
+        40,
+        viewW * 0.5,
+        viewH * 0.5,
+        Math.max(viewW, viewH) * 0.72
+      );
+      bg.addColorStop(0, "#10182a");
+      bg.addColorStop(0.55, "#090d16");
+      bg.addColorStop(1, "#05070c");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      const s = camera.scale();
+      const origin = camera.worldToScreen(0, 0);
+      const gridPixelW = engine.width * s;
+      const gridPixelH = engine.height * s;
+
+      ctx.fillStyle = "rgba(8, 12, 22, 0.94)";
+      ctx.fillRect(origin[0], origin[1], gridPixelW, gridPixelH);
+
+      ctx.strokeStyle = engine.wrap ? "rgba(110, 210, 255, 0.3)" : "rgba(255, 176, 112, 0.32)";
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(origin[0] + 0.5, origin[1] + 0.5, gridPixelW - 1, gridPixelH - 1);
+
+      const topLeft = camera.screenToWorld(0, 0);
+      const bottomRight = camera.screenToWorld(viewW, viewH);
+      const startX = Math.max(0, Math.floor(topLeft[0]) - 1);
+      const startY = Math.max(0, Math.floor(topLeft[1]) - 1);
+      const endX = Math.min(engine.width - 1, Math.ceil(bottomRight[0]) + 1);
+      const endY = Math.min(engine.height - 1, Math.ceil(bottomRight[1]) + 1);
+
+      if (s >= 7) {
+        ctx.strokeStyle = "rgba(140, 170, 210, 0.08)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = startX; x <= endX + 1; x++) {
+          const sx = camera.worldToScreen(x, 0)[0];
+          ctx.moveTo(sx, origin[1]);
+          ctx.lineTo(sx, origin[1] + gridPixelH);
+        }
+        for (let y = startY; y <= endY + 1; y++) {
+          const sy = camera.worldToScreen(0, y)[1];
+          ctx.moveTo(origin[0], sy);
+          ctx.lineTo(origin[0] + gridPixelW, sy);
+        }
+        ctx.stroke();
+      }
+
+      const inset = Math.max(0.6, s * 0.12);
+      const radius = Math.max(0.8, s * 0.22);
+
+      for (let y = startY; y <= endY; y++) {
+        for (let x = startX; x <= endX; x++) {
+          const i = engine.index(x, y);
+          if (engine.cells[i] || engine.trail[i] <= 0.04) continue;
+          const trail = colorForTrail(engine.trail[i]);
+          const p = camera.worldToScreen(x, y);
+          ctx.fillStyle = rgbCss(trail.rgb, trail.alpha);
+          roundRect(ctx, p[0] + inset, p[1] + inset, s - inset * 2, s - inset * 2, radius);
+          ctx.fill();
+        }
+      }
+
+      for (let y = startY; y <= endY; y++) {
+        for (let x = startX; x <= endX; x++) {
+          const i = engine.index(x, y);
+          if (!engine.cells[i]) continue;
+          const rgb = colorForAge(engine.age[i], heat);
+          const p = camera.worldToScreen(x, y);
+          if (s >= 5) {
+            ctx.shadowColor = rgbCss(rgb, 0.9);
+            ctx.shadowBlur = Math.min(18, s * 0.72);
+          }
+          ctx.fillStyle = rgbCss(rgb, 0.96);
+          roundRect(ctx, p[0] + inset, p[1] + inset, s - inset * 2, s - inset * 2, radius);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+
+      if (opts.ghost && opts.ghost.cells) {
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        for (let i = 0; i < opts.ghost.cells.length; i++) {
+          const gx = opts.ghost.x + opts.ghost.cells[i][0];
+          const gy = opts.ghost.y + opts.ghost.cells[i][1];
+          if (!engine.wrap && !engine.inBounds(gx, gy)) continue;
+          const p = camera.worldToScreen(gx, gy);
+          ctx.fillStyle = "rgba(232, 196, 104, 0.9)";
+          roundRect(ctx, p[0] + inset, p[1] + inset, s - inset * 2, s - inset * 2, radius);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    const LifeLabView = {
+      clamp,
+      Camera,
+      colorForAge,
+      colorForTrail,
+      renderLife,
+      rgbCss,
+    };
+
+    root.LifeLabView = LifeLabView;
+    if (typeof module !== "undefined" && module.exports) {
+      module.exports = LifeLabView;
+    }
+  })(typeof globalThis !== "undefined" ? globalThis : this);
+  </script>
+  <script id="life-app">
+  (function () {
+    "use strict";
+
+    const Core = window.LifeLabCore;
+    const View = window.LifeLabView;
+    const canvas = document.getElementById("view");
+    const ctx = canvas.getContext("2d");
+    const engine = new Core.LifeEngine(160, 96, { wrap: true });
+    const camera = new View.Camera({ baseCell: 14 });
+
+    const ui = {
+      play: document.getElementById("btn-play"),
+      step: document.getElementById("btn-step"),
+      random: document.getElementById("btn-random"),
+      clear: document.getElementById("btn-clear"),
+      wrap: document.getElementById("btn-wrap"),
+      heat: document.getElementById("btn-heat"),
+      speed: document.getElementById("speed"),
+      speedLabel: document.getElementById("speed-label"),
+      gen: document.getElementById("stat-gen"),
+      pop: document.getElementById("stat-pop"),
+      patterns: document.getElementById("pattern-bar"),
+    };
+
+    const state = {
+      playing: false,
+      speed: 12,
+      ageHeat: true,
+      spaceDown: false,
+      panning: false,
+      painting: null,
+      lastPanX: 0,
+      lastPanY: 0,
+      lastCell: null,
+      hoverCell: null,
+      stampId: null,
+      acc: 0,
+      lastTs: 0,
+      dpr: 1,
+      viewW: 0,
+      viewH: 0,
+    };
+
+    function resize() {
+      state.dpr = Math.max(1, window.devicePixelRatio || 1);
+      state.viewW = window.innerWidth;
+      state.viewH = window.innerHeight;
+      canvas.width = Math.round(state.viewW * state.dpr);
+      canvas.height = Math.round(state.viewH * state.dpr);
+      canvas.style.width = state.viewW + "px";
+      canvas.style.height = state.viewH + "px";
+    }
+
+    function syncStats() {
+      ui.gen.textContent = String(engine.generation);
+      ui.pop.textContent = String(engine.population);
+    }
+
+    function currentGhost() {
+      if (!state.stampId || !state.hoverCell) return null;
+      const pattern = Core.PATTERNS[state.stampId];
+      return { x: state.hoverCell[0], y: state.hoverCell[1], cells: pattern.cells };
+    }
+
+    function draw() {
+      View.renderLife(ctx, engine, camera, state.viewW, state.viewH, {
+        ageHeat: state.ageHeat,
+        dpr: state.dpr,
+        ghost: currentGhost(),
+      });
+      syncStats();
+    }
+
+    function pointerPos(event) {
+      const rect = canvas.getBoundingClientRect();
+      return [event.clientX - rect.left, event.clientY - rect.top];
+    }
+
+    function eventCell(event) {
+      const pos = pointerPos(event);
+      return camera.screenToCell(pos[0], pos[1]);
+    }
+
+    function cellWritable(x, y) {
+      return engine.wrap || engine.inBounds(x, y);
+    }
+
+    function paintCell(x, y, alive) {
+      if (!cellWritable(x, y)) return;
+      engine.set(x, y, alive);
+    }
+
+    function forEachCellOnLine(x0, y0, x1, y1, fn) {
+      let dx = Math.abs(x1 - x0);
+      let dy = Math.abs(y1 - y0);
+      const sx = x0 < x1 ? 1 : -1;
+      const sy = y0 < y1 ? 1 : -1;
+      let err = dx - dy;
+      while (true) {
+        fn(x0, y0);
+        if (x0 === x1 && y0 === y1) break;
+        const e2 = 2 * err;
+        if (e2 > -dy) {
+          err -= dy;
+          x0 += sx;
+        }
+        if (e2 < dx) {
+          err += dx;
+          y0 += sy;
+        }
+      }
+    }
+
+    function paintStroke(from, to, alive) {
+      if (!from) {
+        paintCell(to[0], to[1], alive);
+        return;
+      }
+      forEachCellOnLine(from[0], from[1], to[0], to[1], function (x, y) {
+        paintCell(x, y, alive);
+      });
+    }
+
+    function setPlaying(playing) {
+      state.playing = !!playing;
+      ui.play.textContent = state.playing ? "暂停" : "播放";
+      ui.play.classList.toggle("primary", !state.playing);
+    }
+
+    function setStamp(patternId) {
+      state.stampId = state.stampId === patternId ? null : patternId;
+      canvas.classList.toggle("stamping", !!state.stampId);
+      const chips = ui.patterns.querySelectorAll("[data-pattern]");
+      for (let i = 0; i < chips.length; i++) {
+        chips[i].classList.toggle("active", chips[i].getAttribute("data-pattern") === state.stampId);
+      }
+    }
+
+    function syncWrapButton() {
+      ui.wrap.textContent = engine.wrap ? "环面边界" : "硬边界";
+      ui.wrap.classList.toggle("active", engine.wrap);
+    }
+
+    function buildPatternBar() {
+      const patterns = Core.listPatterns();
+      ui.patterns.innerHTML = "";
+      for (let i = 0; i < patterns.length; i++) {
+        const pattern = patterns[i];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip";
+        btn.setAttribute("data-pattern", pattern.id);
+        btn.textContent = pattern.name;
+        btn.addEventListener("click", function () {
+          setStamp(pattern.id);
+        });
+        ui.patterns.appendChild(btn);
+      }
+    }
+
+    ui.play.addEventListener("click", function () {
+      setPlaying(!state.playing);
+    });
+    ui.step.addEventListener("click", function () {
+      engine.step();
+      draw();
+    });
+    ui.random.addEventListener("click", function () {
+      engine.randomize(0.28);
+      draw();
+    });
+    ui.clear.addEventListener("click", function () {
+      engine.clear();
+      draw();
+    });
+    ui.wrap.addEventListener("click", function () {
+      engine.setWrap(!engine.wrap);
+      syncWrapButton();
+      draw();
+    });
+    ui.heat.addEventListener("click", function () {
+      state.ageHeat = !state.ageHeat;
+      ui.heat.classList.toggle("active", state.ageHeat);
+      draw();
+    });
+    ui.speed.addEventListener("input", function () {
+      state.speed = Number(ui.speed.value);
+      ui.speedLabel.textContent = state.speed + " 代/秒";
+    });
+
+    canvas.addEventListener("wheel", function (event) {
+      event.preventDefault();
+      const pos = pointerPos(event);
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+      camera.zoomAt(pos[0], pos[1], factor);
+      draw();
+    }, { passive: false });
+
+    canvas.addEventListener("pointerdown", function (event) {
+      canvas.setPointerCapture(event.pointerId);
+      const cell = eventCell(event);
+      state.hoverCell = cell;
+
+      if (event.button === 1 || state.spaceDown) {
+        event.preventDefault();
+        state.panning = true;
+        state.painting = null;
+        state.lastPanX = event.clientX;
+        state.lastPanY = event.clientY;
+        canvas.classList.add("panning");
+        return;
+      }
+
+      if (state.stampId && event.button === 0) {
+        Core.stampPattern(engine, state.stampId, cell[0], cell[1]);
+        draw();
+        return;
+      }
+
+      if (event.button === 0) {
+        state.painting = "draw";
+        state.lastCell = cell;
+        paintStroke(null, cell, true);
+        draw();
+      } else if (event.button === 2) {
+        event.preventDefault();
+        state.painting = "erase";
+        state.lastCell = cell;
+        paintStroke(null, cell, false);
+        draw();
+      }
+    });
+
+    canvas.addEventListener("pointermove", function (event) {
+      const cell = eventCell(event);
+      state.hoverCell = cell;
+      if (state.panning) {
+        camera.panBy(event.clientX - state.lastPanX, event.clientY - state.lastPanY);
+        state.lastPanX = event.clientX;
+        state.lastPanY = event.clientY;
+        draw();
+        return;
+      }
+      if (state.painting) {
+        paintStroke(state.lastCell, cell, state.painting === "draw");
+        state.lastCell = cell;
+        draw();
+        return;
+      }
+      if (state.stampId) draw();
+    });
+
+    function endPointer() {
+      state.panning = false;
+      state.painting = null;
+      state.lastCell = null;
+      canvas.classList.remove("panning");
+    }
+
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+
+    window.addEventListener("keydown", function (event) {
+      if (event.code === "Space") {
+        event.preventDefault();
+        state.spaceDown = true;
+        canvas.classList.add("pan-ready");
+      } else if (event.code === "Escape") {
+        setStamp(null);
+        draw();
+      }
+    });
+
+    window.addEventListener("keyup", function (event) {
+      if (event.code === "Space") {
+        state.spaceDown = false;
+        canvas.classList.remove("pan-ready");
+      }
+    });
+
+    canvas.addEventListener("contextmenu", function (event) {
+      event.preventDefault();
+    });
+
+    canvas.addEventListener("auxclick", function (event) {
+      if (event.button === 1) event.preventDefault();
+    });
+
+    function frame(ts) {
+      if (!state.lastTs) state.lastTs = ts;
+      const dt = Math.min(64, ts - state.lastTs);
+      state.lastTs = ts;
+      if (state.playing) {
+        state.acc += dt;
+        const interval = 1000 / state.speed;
+        while (state.acc >= interval) {
+          engine.step();
+          state.acc -= interval;
+        }
+      }
+      draw();
+      requestAnimationFrame(frame);
+    }
+
+    buildPatternBar();
+    syncWrapButton();
+    Core.stampPattern(engine, "gosperGun", 8, 8);
+    Core.stampPattern(engine, "pulsar", 70, 18);
+    Core.stampPattern(engine, "glider", 120, 60);
+    resize();
+    function fitView() {
+      const hud = document.getElementById("hud");
+      const hudBox = hud.getBoundingClientRect();
+      camera.fitGrid(engine.width, engine.height, state.viewW, state.viewH, {
+        x: state.viewW < 720 ? 16 : 36,
+        top: 78,
+        bottom: Math.ceil(hudBox.height + 28),
+      });
+    }
+
+    fitView();
+    window.addEventListener("resize", function () {
+      resize();
+      fitView();
+      draw();
+    });
+    requestAnimationFrame(frame);
+
+    window.LifeLabApp = {
+      engine: engine,
+      camera: camera,
+      state: state,
+      draw: draw,
+      resize: resize,
+      setStamp: setStamp,
+      setPlaying: setPlaying,
+    };
+  })();
+  </script>
+</body>
+</html>

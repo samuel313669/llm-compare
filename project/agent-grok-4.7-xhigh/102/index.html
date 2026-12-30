@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TCPFlow Lab · TCP 拥塞控制与滑动窗口沙盒</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --panel: #101827;
+    --panel-2: #162033;
+    --line: #243049;
+    --text: #e8eefc;
+    --muted: #8ea0c0;
+    --ack: #22c55e;
+    --fly: #38bdf8;
+    --wait: #94a3b8;
+    --lock: #334155;
+    --lost: #ef4444;
+    --amber: #f59e0b;
+    --cwnd: #34d399;
+    --dup: #fbbf24;
+    --shadow: 0 12px 40px rgba(0,0,0,.35);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; min-height: 100vh; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 18px; border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #121b2e, #0c1322);
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; }
+  .brand h1 { margin: 0; font-size: 18px; letter-spacing: .04em; }
+  .brand span { color: var(--muted); font-size: 12px; }
+  .stats { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+  .stat {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 6px 10px; min-width: 92px;
+  }
+  .stat b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .stat i { font-style: normal; color: var(--muted); font-size: 11px; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+    padding: 10px 18px; background: #0d1524; border-bottom: 1px solid var(--line);
+  }
+  .group { display: flex; align-items: center; gap: 6px; }
+  .group label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  button, select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px;
+  }
+  button:hover { border-color: #3b82f6; }
+  button.active { background: #1d4ed8; border-color: #60a5fa; }
+  button.danger { background: #7f1d1d; border-color: #ef4444; }
+  input[type=range] { width: 110px; accent-color: #38bdf8; }
+  .val { min-width: 42px; font-variant-numeric: tabular-nums; font-size: 12px; color: #cbd5e1; }
+  main { flex: 1; display: grid; grid-template-rows: minmax(340px, 1.15fr) minmax(260px, .85fr); gap: 10px; padding: 10px; }
+  .stage, .bottom { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+  .stage { position: relative; min-height: 340px; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  canvas { display: block; }
+  .hint {
+    position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px;
+    background: rgba(7,11,20,.72); padding: 4px 8px; border-radius: 8px; pointer-events: none;
+  }
+  .bottom { display: grid; grid-template-columns: 1.45fr .7fr; }
+  .chart-wrap, .log-wrap { position: relative; min-height: 0; height: 100%; }
+  .chart-wrap { display: flex; flex-direction: column; }
+  .chart-wrap canvas { flex: 1; width: 100%; min-height: 200px; }
+  .log-wrap { border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  .log-wrap h2, .chart-wrap h2 {
+    margin: 0; padding: 8px 12px; font-size: 13px; color: #cbd5e1; border-bottom: 1px solid var(--line);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  #log {
+    flex: 1; overflow: auto; padding: 8px 12px; font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px; line-height: 1.55;
+  }
+  #log div { color: #cbd5e1; }
+  #log .loss { color: #fca5a5; }
+  #log .fr { color: #fcd34d; }
+  #log .rto { color: #fb7185; }
+  #log .ok { color: #86efac; }
+  .legend { display: flex; gap: 10px; font-size: 11px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .lg-ack::before { background: var(--ack); }
+  .lg-fly::before { background: var(--fly); }
+  .lg-wait::before { background: var(--wait); }
+  .lg-lock::before { background: var(--lock); }
+  .lg-rto::before { background: var(--lost); }
+  @media (max-width: 980px) {
+    main { grid-template-rows: minmax(300px, 1fr) minmax(320px, 1fr); }
+    .bottom { grid-template-columns: 1fr; }
+    .log-wrap { border-left: 0; border-top: 1px solid var(--line); max-height: 160px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>TCPFlow Lab</h1>
+    <span>TCP 拥塞控制与滑动窗口沙盒 · 点击飞行中的数据包即可亲手丢包</span>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="stAlgo">Reno</b><i>算法 / 阶段</i></div>
+    <div class="stat"><b id="stCwnd">1.00</b><i>cwnd (MSS)</i></div>
+    <div class="stat"><b id="stSsth">16</b><i>ssthresh</i></div>
+    <div class="stat"><b id="stThr">0.00</b><i>吞吐 MSS/s</i></div>
+    <div class="stat"><b id="stRtx">0.0%</b><i>重传率</i></div>
+    <div class="stat"><b id="stCnt">0 / 0 / 0</b><i>发送 / 确认 / 丢失</i></div>
+  </div>
+</header>
+<div class="toolbar">
+  <div class="group">
+    <label>算法</label>
+    <button id="btnTahoe">Tahoe</button>
+    <button id="btnReno" class="active">Reno</button>
+    <button id="btnCompare">双曲线对照</button>
+  </div>
+      <div class="group"><label>RTT</label><input id="rtt" type="range" min="200" max="1600" step="50" value="480" /><span class="val" id="rttVal">480ms</span></div>
+  <div class="group"><label>带宽</label><input id="bw" type="range" min="4" max="32" step="1" value="20" /><span class="val" id="bwVal">20 pkt/s</span></div>
+  <div class="group"><label>队列上限</label><input id="qlim" type="range" min="3" max="20" step="1" value="12" /><span class="val" id="qVal">12</span></div>
+  <div class="group"><label>随机丢包</label><input id="loss" type="range" min="0" max="20" step="1" value="0" /><span class="val" id="lossVal">0%</span></div>
+  <div class="group">
+    <button id="btnPause">暂停</button>
+    <button id="btnStep">单步</button>
+    <button id="btnSpd05">0.5x</button>
+    <button id="btnSpd1" class="active">1x</button>
+    <button id="btnSpd2">2x</button>
+    <button id="btnBurst" class="danger">制造突发拥塞丢包</button>
+    <button id="btnReset">重置</button>
+  </div>
+</div>
+<main>
+  <section class="stage">
+    <canvas id="link"></canvas>
+    <div class="hint">悬停数据包出现准星，点击即可击落 · 空格暂停 · . 单步</div>
+    <div class="legend" style="position:absolute;right:12px;bottom:10px;background:rgba(7,11,20,.72);padding:4px 8px;border-radius:8px;">
+      <span class="lg-ack">已确认</span><span class="lg-fly">飞行中</span><span class="lg-wait">窗口内待发</span><span class="lg-lock">窗口外锁定</span><span class="lg-rto">超时/重传</span>
+    </div>
+  </section>
+  <section class="bottom">
+    <div class="chart-wrap">
+      <h2>cwnd / ssthresh 实时锯齿曲线 <span id="chartHint" style="color:var(--muted);font-weight:400">蓝绿实线 = cwnd · 琥珀虚线 = ssthresh</span></h2>
+      <canvas id="chart"></canvas>
+    </div>
+    <div class="log-wrap">
+      <h2>协议事件日志</h2>
+      <div id="log"></div>
+    </div>
+  </section>
+</main>
+<script>
+(() => {
+  const MSS = 1;
+  const RWND = 24;
+  const INIT_SSTHRESH = 16;
+  const MAX_SEQ_DRAW = 28;
+
+  const linkCanvas = document.getElementById("link");
+  const chartCanvas = document.getElementById("chart");
+  const logEl = document.getElementById("log");
+  const lctx = linkCanvas.getContext("2d");
+  const cctx = chartCanvas.getContext("2d");
+
+  const ui = {
+    algo: "reno",
+    compare: false,
+    paused: false,
+    speed: 1,
+    rtt: 480,
+    bw: 20,
+    qlim: 12,
+    loss: 0,
+    hoverId: null,
+    mouse: { x: 0, y: 0 },
+  };
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  class Sim {
+    constructor(algo, seed) {
+      this.algo = algo;
+      this.rng = mulberry32(seed);
+      this.reset(false);
+    }
+    reset(keepAlgo) {
+      const algo = keepAlgo ? this.algo : this.algo;
+      this.algo = algo;
+      this.t = 0;
+      this.pktSeq = 1;
+      this.packets = [];
+      this.particles = [];
+      this.events = [];
+      this.history = [];
+      this.una = 1;
+      this.nxt = 1;
+      this.cwnd = 1;
+      this.ssthresh = INIT_SSTHRESH;
+      this.dup = 0;
+      this.phase = "SS";
+      this.rtoAt = 0;
+      this.rto = Math.max(900, ui.rtt * 2.4);
+      this.srtt = ui.rtt;
+      this.rttvar = ui.rtt / 2;
+      this.recover = 0;
+      this.frac = 0;
+      this.rcvNxt = 1;
+      this.ooo = new Set();
+      this.dupRun = 0;
+      this.queue = [];
+      this.tx = null;
+      this.txUntil = 0;
+      this.sent = 0;
+      this.acked = 0;
+      this.lost = 0;
+      this.retrans = 0;
+      this.ackedWindow = [];
+      this.lastSample = -1;
+      this.flash = new Map();
+      this.inFlight = new Map();
+      this.log("链路启动，进入慢启动 SS，cwnd = 1 MSS", "ok");
+      this.mark("SS");
+      this.sample(true);
+      this.armRto();
+      this.trySend();
+    }
+    log(msg, cls) {
+      this.events.push({ t: this.t, msg, cls: cls || "" });
+      if (this.events.length > 200) this.events.shift();
+    }
+    mark(kind) {
+      this.history.push({ t: this.t, cwnd: this.cwnd, ssthresh: this.ssthresh, phase: this.phase, mark: kind });
+    }
+    sample(force) {
+      if (!force && this.t - this.lastSample < 16) return;
+      this.lastSample = this.t;
+      this.history.push({ t: this.t, cwnd: this.cwnd, ssthresh: this.ssthresh, phase: this.phase, mark: null });
+      const cut = this.t - 18000;
+      while (this.history.length > 4 && this.history[0].t < cut) this.history.shift();
+    }
+    hopDelay() { return ui.rtt / 4; }
+    txTime() { return 1000 / Math.max(1, ui.bw); }
+    wnd() { return Math.max(1, Math.min(Math.floor(this.cwnd + 1e-9), RWND)); }
+    armRto() {
+      if (this.una < this.nxt) this.rtoAt = this.t + this.rto;
+      else this.rtoAt = 0;
+    }
+    spawn(kind, extra) {
+      const p = Object.assign({
+        id: this.pktSeq++,
+        kind,
+        seq: 0,
+        ack: 0,
+        dupIndex: 0,
+        retrans: false,
+        hop: "",
+        t0: this.t,
+        t1: this.t,
+        queued: false,
+        txing: false,
+        dead: false,
+        gone: false,
+        doomed: false,
+        doomAt: 0,
+      }, extra);
+      this.packets.push(p);
+      return p;
+    }
+    launch(p, hop) {
+      p.hop = hop;
+      p.queued = false;
+      p.txing = false;
+      p.t0 = this.t;
+      p.t1 = this.t + this.hopDelay();
+      if (ui.loss > 0 && this.rng() < ui.loss / 100) {
+        p.doomed = true;
+        p.doomAt = p.t0 + (p.t1 - p.t0) * (0.35 + this.rng() * 0.4);
+      }
+    }
+    sendData(seq, retrans) {
+      const p = this.spawn("data", { seq, retrans: !!retrans });
+      this.launch(p, "S-R");
+      this.sent += 1;
+      if (retrans) this.retrans += 1;
+      this.inFlight.set(seq, { sentAt: this.t, retrans: !!retrans });
+      if (retrans) this.flash.set(seq, this.t + 700);
+    }
+    sendAck(ack, dupIndex) {
+      const p = this.spawn("ack", { ack, dupIndex: dupIndex || 0 });
+      this.launch(p, "C-R");
+    }
+    trySend() {
+      const limit = this.una + this.wnd();
+      while (this.nxt < limit) {
+        this.sendData(this.nxt, false);
+        this.nxt += 1;
+      }
+      if (this.una < this.nxt && !this.rtoAt) this.armRto();
+    }
+    killPacket(p, reason) {
+      if (!p || p.dead) return;
+      p.dead = true;
+      this.lost += 1;
+      this.queue = this.queue.filter(x => x !== p);
+      if (this.tx === p) { this.tx = null; this.txUntil = 0; }
+      const pos = packetPos(p, this, layoutCache);
+      this.particles.push({
+        x: pos.x, y: pos.y, vx: 0, vy: -18, life: 1, text: "LOST!", color: "#fecaca"
+      });
+      for (let i = 0; i < 10; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.particles.push({
+          x: pos.x, y: pos.y,
+          vx: Math.cos(a) * (30 + Math.random() * 50),
+          vy: Math.sin(a) * (30 + Math.random() * 50),
+          life: 0.7 + Math.random() * 0.3,
+          text: "", color: i % 2 ? "#ef4444" : "#fb7185"
+        });
+      }
+      const label = p.kind === "data" ? ("Data #" + p.seq) : ("ACK " + p.ack + (p.dupIndex ? " Dup×" + p.dupIndex : ""));
+      this.log(label + " 被击落（" + reason + "）", "loss");
+    }
+    enqueue(p) {
+      if (this.queue.length >= ui.qlim) {
+        this.killPacket(p, "路由器尾丢弃 Tail Drop");
+        this.mark("LOSS");
+        return;
+      }
+      p.queued = true;
+      p.hop = "";
+      this.queue.push(p);
+    }
+    startTx() {
+      if (this.tx || !this.queue.length) return;
+      this.tx = this.queue.shift();
+      this.tx.queued = false;
+      this.tx.txing = true;
+      this.txUntil = this.t + this.txTime();
+    }
+    finishTx() {
+      if (!this.tx) return;
+      const p = this.tx;
+      this.tx = null;
+      p.txing = false;
+      if (p.kind === "data") this.launch(p, "R-C");
+      else this.launch(p, "R-S");
+    }
+    onArrive(p) {
+      if (p.dead) return;
+      if (p.hop === "S-R" || p.hop === "C-R") {
+        this.enqueue(p);
+        return;
+      }
+      if (p.hop === "R-C" && p.kind === "data") {
+        this.onData(p.seq);
+        p.gone = true;
+        p.hop = "";
+        return;
+      }
+      if (p.hop === "R-S" && p.kind === "ack") {
+        this.onAck(p.ack);
+        p.gone = true;
+        p.hop = "";
+      }
+    }
+    onData(seq) {
+      if (seq === this.rcvNxt) {
+        this.rcvNxt += 1;
+        while (this.ooo.has(this.rcvNxt)) {
+          this.ooo.delete(this.rcvNxt);
+          this.rcvNxt += 1;
+        }
+        this.dupRun = 0;
+        this.sendAck(this.rcvNxt, 0);
+      } else if (seq > this.rcvNxt) {
+        this.ooo.add(seq);
+        this.dupRun += 1;
+        this.sendAck(this.rcvNxt, this.dupRun);
+        this.log("乱序到达 Data #" + seq + "，回 Dup ACK ×" + this.dupRun + "（期望 #" + this.rcvNxt + "）", "fr");
+      } else {
+        this.dupRun += 1;
+        this.sendAck(this.rcvNxt, this.dupRun);
+      }
+    }
+    onAck(ack) {
+      if (ack > this.una) {
+        const n = ack - this.una;
+        for (let s = this.una; s < ack; s++) this.inFlight.delete(s);
+        const sampleRtt = this.estimateRtt();
+        if (sampleRtt) this.updateRtt(sampleRtt);
+        this.una = ack;
+        this.acked += n;
+        this.ackedWindow.push({ t: this.t, n });
+        this.dup = 0;
+        if (this.phase === "FR" && this.algo === "reno") {
+          this.cwnd = this.ssthresh;
+          this.phase = "CA";
+          this.log("新 ACK " + ack + " 到达，退出快速恢复，cwnd = ssthresh = " + this.ssthresh.toFixed(2), "ok");
+          this.mark("CA");
+        } else if (this.phase === "SS") {
+          this.cwnd += n;
+          if (this.cwnd >= this.ssthresh) {
+            this.phase = "CA";
+            this.log("cwnd 达到 ssthresh，进入拥塞避免 CA", "ok");
+            this.mark("CA");
+          }
+        } else {
+          this.frac += n / Math.max(this.cwnd, 1);
+          const add = Math.floor(this.frac);
+          if (add > 0) { this.cwnd += add; this.frac -= add; }
+        }
+        this.log("累积确认 ACK " + ack + "，una → " + ack + "，cwnd=" + this.cwnd.toFixed(2) + "，阶段 " + this.phase, "ok");
+        this.rto = Math.max(700, this.srtt + 4 * this.rttvar);
+        this.armRto();
+        this.trySend();
+      } else if (ack === this.una && this.una < this.nxt) {
+        this.dup += 1;
+        this.log("收到 Dup ACK ×" + this.dup + "，确认号仍为 " + ack, "fr");
+        if (this.dup === 3) this.onTripleDup();
+        else if (this.dup > 3 && this.algo === "reno" && this.phase === "FR") {
+          this.cwnd += 1;
+          this.trySend();
+        }
+      }
+    }
+    estimateRtt() {
+      const info = this.inFlight.get(this.una);
+      if (!info || info.retrans) return 0;
+      return Math.max(40, this.t - info.sentAt);
+    }
+    updateRtt(r) {
+      const err = r - this.srtt;
+      this.srtt += err / 8;
+      this.rttvar += (Math.abs(err) - this.rttvar) / 4;
+    }
+    onTripleDup() {
+      const old = this.cwnd;
+      this.ssthresh = Math.max(Math.floor(old / 2), 2);
+      this.flash.set(this.una, this.t + 900);
+      if (this.algo === "tahoe") {
+        this.cwnd = 1;
+        this.phase = "SS";
+        this.dup = 0;
+        this.log("Tahoe：3 次冗余 ACK，ssthresh=" + this.ssthresh + "，cwnd 重置为 1，重新慢启动", "fr");
+        this.mark("FR");
+        this.sendData(this.una, true);
+        this.rtoAt = 0;
+        this.armRto();
+      } else {
+        this.cwnd = this.ssthresh + 3;
+        this.phase = "FR";
+        this.recover = this.nxt;
+        this.log("Reno：3 Dup ACK → 快速重传 #" + this.una + "，进入快速恢复，ssthresh=" + this.ssthresh + "，cwnd=" + this.cwnd.toFixed(2), "fr");
+        this.mark("FR");
+        this.sendData(this.una, true);
+        this.rtoAt = 0;
+        this.armRto();
+        this.trySend();
+      }
+    }
+    onRto() {
+      const old = this.cwnd;
+      this.ssthresh = Math.max(Math.floor(old / 2), 2);
+      this.cwnd = 1;
+      this.phase = "SS";
+      this.dup = 0;
+      this.frac = 0;
+      this.rto = Math.min(8000, this.rto * 2);
+      this.flash.set(this.una, this.t + 1000);
+      this.log("RTO 超时，重传 #" + this.una + "，ssthresh=" + this.ssthresh + "，cwnd 跌回 1 MSS", "rto");
+      this.mark("RTO");
+      this.nxt = this.una;
+      this.inFlight.clear();
+      this.sendData(this.una, true);
+      this.nxt = this.una + 1;
+      this.rtoAt = 0;
+      this.armRto();
+      this.trySend();
+    }
+    burstDrop() {
+      const flying = this.packets.filter(p => !p.dead && p.kind === "data" && (p.hop || p.queued || p.txing));
+      flying.sort((a, b) => a.seq - b.seq);
+      const victims = flying.slice(0, Math.min(3, flying.length));
+      if (!victims.length) {
+        this.log("当前没有可丢弃的在途数据包，改为压缩队列制造尾丢弃", "loss");
+      }
+      victims.forEach(p => this.killPacket(p, "突发拥塞"));
+      const extra = this.packets.filter(p => !p.dead && p.kind === "data" && p.hop === "S-R");
+      extra.slice(0, 2).forEach(p => this.enqueue(p));
+      this.mark("LOSS");
+    }
+    step(dt) {
+      this.t += dt;
+      const arrived = [];
+      for (const p of this.packets) {
+        if (p.dead || p.gone) continue;
+        if (p.doomed && this.t >= p.doomAt) {
+          this.killPacket(p, "随机丢包");
+          continue;
+        }
+        if (p.hop && this.t >= p.t1) arrived.push(p);
+      }
+      arrived.sort((a, b) => a.t1 - b.t1);
+      for (const p of arrived) {
+        if (p.dead || p.gone) continue;
+        this.onArrive(p);
+      }
+      if (this.tx && this.t >= this.txUntil) this.finishTx();
+      this.startTx();
+      if (this.rtoAt && this.t >= this.rtoAt && this.una < this.nxt) this.onRto();
+      this.trySend();
+      this.sample(false);
+      this.ackedWindow = this.ackedWindow.filter(x => this.t - x.t < 2000);
+      for (const [k, until] of this.flash) if (this.t > until) this.flash.delete(k);
+      this.particles.forEach(pt => {
+        pt.x += pt.vx * dt / 1000;
+        pt.y += pt.vy * dt / 1000;
+        pt.life -= dt / 700;
+      });
+      this.particles = this.particles.filter(pt => pt.life > 0);
+      this.packets = this.packets.filter(p => !p.dead && !p.gone);
+    }
+    throughput() {
+      const n = this.ackedWindow.reduce((s, x) => s + x.n, 0);
+      return n / 2;
+    }
+  }
+
+  let layoutCache = null;
+  let primary = new Sim("reno", 10201);
+  let tahoeSim = new Sim("tahoe", 10201);
+  let renoSim = new Sim("reno", 10201);
+  let lastTs = 0;
+  let acc = 0;
+
+  function activeSim() { return primary; }
+
+  function resize() {
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    for (const c of [linkCanvas, chartCanvas]) {
+      const r = c.getBoundingClientRect();
+      c.width = Math.max(1, Math.floor(r.width * dpr));
+      c.height = Math.max(1, Math.floor(r.height * dpr));
+      c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+
+  function layout() {
+    const r = linkCanvas.getBoundingClientRect();
+    const w = r.width, h = r.height;
+    const top = 78;
+    const midY = top + (h - top) * 0.46;
+    return {
+      w, h, top,
+      sender: { x: w * 0.13, y: midY, w: Math.max(120, w * 0.18), h: Math.max(128, h * 0.40) },
+      router: { x: w * 0.50, y: midY, w: Math.max(118, w * 0.16), h: Math.max(168, h * 0.56) },
+      recv: { x: w * 0.86, y: midY, w: Math.max(120, w * 0.18), h: Math.max(128, h * 0.40) },
+      dataY: midY - 46,
+      ackY: midY + 50,
+    };
+  }
+
+  function packetPos(p, sim, L) {
+    if (!L) L = layout();
+    if (p.queued || p.txing) {
+      const q = sim.queue;
+      let idx = q.indexOf(p);
+      if (p.txing) idx = -1;
+      const qx = L.router.x;
+      const qy = L.router.y - L.router.h * 0.28;
+      if (p.txing) return { x: qx, y: L.router.y + 8 };
+      return { x: qx, y: qy + Math.max(0, idx) * 16 };
+    }
+    const u = p.hop ? Math.min(1, Math.max(0, (sim.t - p.t0) / Math.max(1, p.t1 - p.t0))) : 1;
+    const y = p.kind === "data" ? L.dataY : L.ackY;
+    if (p.hop === "S-R") return { x: lerp(L.sender.x + 54, L.router.x - 46, u), y };
+    if (p.hop === "R-C") return { x: lerp(L.router.x + 46, L.recv.x - 54, u), y };
+    if (p.hop === "C-R") return { x: lerp(L.recv.x - 54, L.router.x + 46, u), y };
+    if (p.hop === "R-S") return { x: lerp(L.router.x - 46, L.sender.x + 54, u), y };
+    return { x: L.router.x, y };
+  }
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawNode(ctx, box, title, sub, color) {
+    ctx.save();
+    ctx.fillStyle = "#0b1322";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    roundRect(ctx, box.x - box.w / 2, box.y - box.h / 2, box.w, box.h, 12);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.font = "bold 14px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(title, box.x, box.y - box.h / 2 + 22);
+    ctx.fillStyle = "#8ea0c0";
+    ctx.font = "12px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.fillText(sub, box.x, box.y - box.h / 2 + 40);
+    ctx.restore();
+  }
+
+  function drawLink(sim) {
+    const L = layout();
+    layoutCache = L;
+    const ctx = lctx;
+    const { w, h } = L;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#0c1424";
+    ctx.fillRect(0, 0, w, h);
+
+    drawWindow(ctx, sim, L);
+    drawNode(ctx, L.sender, "发送端 Sender", "cwnd " + sim.cwnd.toFixed(2) + " · " + sim.phase, "#38bdf8");
+    drawNode(ctx, L.router, "瓶颈路由器", "FIFO 队列 " + sim.queue.length + " / " + ui.qlim, "#f59e0b");
+    drawNode(ctx, L.recv, "接收端 Receiver", "期望 Seq #" + sim.rcvNxt, "#22c55e");
+
+    ctx.strokeStyle = "#1e3a5f";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(L.sender.x + 54, L.dataY); ctx.lineTo(L.recv.x - 54, L.dataY);
+    ctx.moveTo(L.recv.x - 54, L.ackY); ctx.lineTo(L.sender.x + 54, L.ackY);
+    ctx.stroke();
+    ctx.fillStyle = "#64748b";
+    ctx.font = "11px Segoe UI";
+    ctx.textAlign = "center";
+    ctx.fillText("Data →", (L.sender.x + L.router.x) / 2, L.dataY - 10);
+    ctx.fillText("← ACK", (L.router.x + L.recv.x) / 2, L.ackY + 18);
+
+    drawQueue(ctx, sim, L);
+    drawOoo(ctx, sim, L);
+    drawSenderBuf(ctx, sim, L);
+
+    const hits = [];
+    for (const p of sim.packets) {
+      if (p.dead || p.gone) continue;
+      const pos = packetPos(p, sim, L);
+      const hover = ui.hoverId === p.id;
+      if (!p.queued && !p.txing) drawPacket(ctx, p, pos, hover, sim);
+      hits.push({ p, x: pos.x, y: pos.y, r: hover ? 22 : 16 });
+    }
+    sim._hits = hits;
+
+    for (const pt of sim.particles) {
+      ctx.globalAlpha = Math.max(0, pt.life);
+      if (pt.text) {
+        ctx.fillStyle = pt.color;
+        ctx.font = "bold 16px Segoe UI";
+        ctx.textAlign = "center";
+        ctx.fillText(pt.text, pt.x, pt.y);
+        ctx.strokeStyle = "#ef4444";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pt.x - 10, pt.y - 22); ctx.lineTo(pt.x + 10, pt.y - 6);
+        ctx.moveTo(pt.x + 10, pt.y - 22); ctx.lineTo(pt.x - 10, pt.y - 6);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (ui.hoverId) {
+      const hit = hits.find(h => h.p.id === ui.hoverId);
+      if (hit) drawCrosshair(ctx, hit.x, hit.y);
+    }
+  }
+
+    function drawWindow(ctx, sim, L) {
+    const start = Math.max(1, sim.una - 2);
+    const gap = 4;
+    const nCells = L.w < 720 ? 14 : MAX_SEQ_DRAW;
+    const cellW = Math.max(20, Math.min(36, (L.w - 32) / nCells));
+    const totalW = cellW * nCells;
+    let x = Math.max(12, (L.w - totalW) / 2);
+    const y = 14;
+    ctx.font = "11px Consolas, monospace";
+    ctx.textAlign = "center";
+    for (let i = 0; i < nCells; i++) {
+      const seq = start + i;
+      let fill = "#1e293b";
+      let stroke = "#64748b";
+      let text = "#cbd5e1";
+      if (seq < sim.una) { fill = "#166534"; stroke = "#4ade80"; text = "#ecfdf5"; }
+      else if (seq < sim.nxt) { fill = "#0369a1"; stroke = "#38bdf8"; text = "#f0f9ff"; }
+      else if (seq < sim.una + sim.wnd()) { fill = "#64748b"; stroke = "#e2e8f0"; text = "#f8fafc"; }
+      else { fill = "#1e293b"; stroke = "#475569"; text = "#94a3b8"; }
+      if (sim.flash.has(seq)) { fill = "#991b1b"; stroke = "#f87171"; text = "#fee2e2"; }
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.4;
+      roundRect(ctx, x, y, cellW - gap, 30, 5);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = text;
+      ctx.fillText(String(seq), x + (cellW - gap) / 2, y + 20);
+      x += cellW;
+    }
+    ctx.fillStyle = "#8ea0c0";
+    ctx.textAlign = "left";
+    ctx.font = "12px Segoe UI, Microsoft YaHei";
+    ctx.fillText("滑动窗口  Seq #" + start + " …    una=" + sim.una + "  nxt=" + sim.nxt + "  wnd=" + sim.wnd(), 16, 62);
+  }
+
+  function drawQueue(ctx, sim, L) {
+    const slots = ui.qlim;
+    const x = L.router.x;
+    const top = L.router.y - L.router.h / 2 + 48;
+    const bottom = L.router.y + L.router.h / 2 - 34;
+    const avail = Math.max(48, bottom - top);
+    const gap = 1.5;
+    const h = Math.max(6, Math.min(13, (avail - gap * (slots - 1)) / slots));
+    for (let i = 0; i < slots; i++) {
+      const y = top + i * (h + gap);
+      const occupied = i < sim.queue.length;
+      ctx.fillStyle = occupied ? (sim.queue[i].kind === "data" ? "#1d4ed8" : "#15803d") : "#0f172a";
+      ctx.strokeStyle = occupied ? "#93c5fd" : "#475569";
+      roundRect(ctx, x - 42, y, 84, h, 3);
+      ctx.fill(); ctx.stroke();
+      if (occupied && h >= 9) {
+        const p = sim.queue[i];
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "10px Consolas";
+        ctx.textAlign = "center";
+        ctx.fillText(p.kind === "data" ? ("D" + p.seq) : ("A" + p.ack), x, y + h - 2);
+      }
+    }
+    ctx.textAlign = "center";
+    if (sim.tx) {
+      ctx.fillStyle = "#f59e0b";
+      ctx.font = "11px Segoe UI";
+      ctx.fillText("TX " + (sim.tx.kind === "data" ? "D" + sim.tx.seq : "A" + sim.tx.ack), x, L.router.y + L.router.h / 2 - 18);
+    }
+    ctx.fillStyle = sim.queue.length >= ui.qlim ? "#fca5a5" : "#94a3b8";
+    ctx.font = "11px Segoe UI";
+    ctx.fillText(sim.queue.length >= ui.qlim ? "队列已满 · Tail Drop" : "满则 Tail Drop", x, L.router.y + L.router.h / 2 - 6);
+  }
+
+  function drawOoo(ctx, sim, L) {
+    const x0 = L.recv.x - L.recv.w / 2 + 12;
+    const y0 = L.recv.y - 8;
+    ctx.fillStyle = "#8ea0c0";
+    ctx.font = "11px Segoe UI";
+    ctx.textAlign = "left";
+    ctx.fillText("乱序缓冲槽", x0, y0 - 8);
+    for (let i = 0; i < 10; i++) {
+      const seq = sim.rcvNxt + i;
+      const has = sim.ooo.has(seq);
+      ctx.fillStyle = has ? "#854d0e" : "#111827";
+      ctx.strokeStyle = has ? "#fbbf24" : "#334155";
+      roundRect(ctx, x0 + (i % 5) * 28, y0 + Math.floor(i / 5) * 22, 24, 18, 3);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "10px Consolas";
+      ctx.textAlign = "center";
+      ctx.fillText(String(seq), x0 + (i % 5) * 28 + 12, y0 + Math.floor(i / 5) * 22 + 13);
+    }
+  }
+
+  function drawSenderBuf(ctx, sim, L) {
+    ctx.fillStyle = "#8ea0c0";
+    ctx.font = "11px Segoe UI";
+    ctx.textAlign = "center";
+    ctx.fillText("未确认 " + Math.max(0, sim.nxt - sim.una) + " · Dup " + sim.dup, L.sender.x, L.sender.y + L.sender.h / 2 - 28);
+    ctx.fillText("RTO " + Math.max(0, Math.round(sim.rtoAt - sim.t)) + " ms", L.sender.x, L.sender.y + L.sender.h / 2 - 12);
+  }
+
+  function drawPacket(ctx, p, pos, hover, sim) {
+    const scale = hover ? 1.18 : 1;
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+    ctx.scale(scale, scale);
+    const isAck = p.kind === "ack";
+    const dup = isAck && p.dupIndex > 0;
+    ctx.fillStyle = p.retrans ? "#f97316" : dup ? "#ca8a04" : isAck ? "#16a34a" : "#2563eb";
+    ctx.strokeStyle = hover ? "#f8fafc" : "rgba(255,255,255,.35)";
+    ctx.lineWidth = hover ? 2 : 1;
+    roundRect(ctx, -22, -11, 44, 22, 7);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "bold 10px Consolas";
+    ctx.textAlign = "center";
+    ctx.fillText(isAck ? (dup ? "ACK×" + p.dupIndex : "ACK") : (p.retrans ? "RTX" : "DATA"), 0, -1);
+    ctx.font = "9px Consolas";
+    ctx.fillText(isAck ? String(p.ack) : ("#" + p.seq), 0, 9);
+    ctx.restore();
+  }
+
+  function drawCrosshair(ctx, x, y) {
+    ctx.save();
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(x, y, 18, 0, Math.PI * 2);
+    ctx.moveTo(x - 24, y); ctx.lineTo(x - 10, y);
+    ctx.moveTo(x + 10, y); ctx.lineTo(x + 24, y);
+    ctx.moveTo(x, y - 24); ctx.lineTo(x, y - 10);
+    ctx.moveTo(x, y + 10); ctx.lineTo(x, y + 24);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawChart() {
+    const r = chartCanvas.getBoundingClientRect();
+    const w = r.width, h = r.height;
+    const ctx = cctx;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#0c1424";
+    ctx.fillRect(0, 0, w, h);
+    if (ui.compare) {
+      drawOneChart(ctx, tahoeSim, 0, 0, w / 2, h, "Tahoe");
+      drawOneChart(ctx, renoSim, w / 2, 0, w / 2, h, "Reno");
+      ctx.strokeStyle = "#243049";
+      ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.stroke();
+    } else {
+      drawOneChart(ctx, primary, 0, 0, w, h, primary.algo === "tahoe" ? "Tahoe" : "Reno");
+    }
+  }
+
+  function drawOneChart(ctx, sim, x, y, w, h, title) {
+    const pad = { l: 42, r: 12, t: 22, b: 24 };
+    const hist = sim.history;
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "12px Segoe UI";
+    ctx.textAlign = "left";
+    ctx.fillText(title, x + 10, y + 16);
+    if (hist.length < 2) return;
+    const t1 = hist[hist.length - 1].t;
+    const t0 = Math.max(0, t1 - 16000);
+    let ymax = 8;
+    for (const s of hist) ymax = Math.max(ymax, s.cwnd, s.ssthresh);
+    ymax = Math.ceil(ymax + 2);
+    const X = t => x + pad.l + (w - pad.l - pad.r) * ((t - t0) / Math.max(1, t1 - t0));
+    const Y = v => y + pad.t + (h - pad.t - pad.b) * (1 - v / ymax);
+
+    ctx.strokeStyle = "#1f2a40";
+    ctx.lineWidth = 1;
+    for (let v = 0; v <= ymax; v += Math.max(1, Math.round(ymax / 6))) {
+      ctx.beginPath(); ctx.moveTo(x + pad.l, Y(v)); ctx.lineTo(x + w - pad.r, Y(v)); ctx.stroke();
+      ctx.fillStyle = "#64748b";
+      ctx.font = "10px Consolas";
+      ctx.textAlign = "right";
+      ctx.fillText(String(v), x + pad.l - 6, Y(v) + 3);
+    }
+
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    hist.forEach((s, i) => { const px = X(s.t), py = Y(s.ssthresh); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    hist.forEach((s, i) => { const px = X(s.t), py = Y(s.cwnd); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.stroke();
+
+    for (const s of hist) {
+      if (!s.mark) continue;
+      const px = X(s.t), py = Y(s.cwnd);
+      const col = s.mark === "RTO" ? "#ef4444" : s.mark === "FR" ? "#fbbf24" : s.mark === "CA" ? "#38bdf8" : s.mark === "LOSS" ? "#fb7185" : "#a78bfa";
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(px, py, 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.font = "10px Segoe UI";
+      ctx.textAlign = "center";
+      ctx.fillText(s.mark, px, py - 8);
+    }
+  }
+
+  function renderLog() {
+    const sim = primary;
+    const rows = sim.events.slice(-40).map(e => {
+      const cls = e.cls ? " class='" + e.cls + "'" : "";
+      return "<div" + cls + ">[" + (e.t / 1000).toFixed(2) + "s] " + e.msg + "</div>";
+    }).join("");
+    if (logEl.innerHTML !== rows) {
+      logEl.innerHTML = rows;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  function renderStats() {
+    const sim = primary;
+    document.getElementById("stAlgo").textContent = (sim.algo === "tahoe" ? "Tahoe" : "Reno") + " · " + sim.phase;
+    document.getElementById("stCwnd").textContent = sim.cwnd.toFixed(2);
+    document.getElementById("stSsth").textContent = String(sim.ssthresh);
+    document.getElementById("stThr").textContent = sim.throughput().toFixed(2);
+    const rate = sim.sent ? (sim.retrans / sim.sent * 100) : 0;
+    document.getElementById("stRtx").textContent = rate.toFixed(1) + "%";
+    document.getElementById("stCnt").textContent = sim.sent + " / " + sim.acked + " / " + sim.lost;
+  }
+
+  function hitTest(sim, x, y) {
+    const hits = sim._hits || [];
+    let best = null, bestD = 22;
+    for (const h of hits) {
+      const d = Math.hypot(h.x - x, h.y - y);
+      if (d < bestD) { bestD = d; best = h.p; }
+    }
+    return best;
+  }
+
+  function applyParamsTo(sim) {
+    sim.rto = Math.max(sim.rto, ui.rtt * 2.2);
+  }
+
+  function resetAll() {
+    const algo = ui.algo;
+    primary = new Sim(algo, 10201 + ((Math.random() * 1000) | 0));
+    tahoeSim = new Sim("tahoe", 20202);
+    renoSim = new Sim("reno", 20202);
+    logEl.innerHTML = "";
+  }
+
+  function setAlgo(algo) {
+    ui.algo = algo;
+    document.getElementById("btnTahoe").classList.toggle("active", algo === "tahoe");
+    document.getElementById("btnReno").classList.toggle("active", algo === "reno");
+    if (primary.algo !== algo) {
+      primary.algo = algo;
+      primary.log("切换算法为 TCP " + (algo === "tahoe" ? "Tahoe" : "Reno") + "，后续丢包按新算法处理", "ok");
+    }
+  }
+
+  function setSpeed(sp) {
+    ui.speed = sp;
+    document.getElementById("btnSpd05").classList.toggle("active", sp === 0.5);
+    document.getElementById("btnSpd1").classList.toggle("active", sp === 1);
+    document.getElementById("btnSpd2").classList.toggle("active", sp === 2);
+  }
+
+  function bind() {
+    document.getElementById("btnTahoe").onclick = () => setAlgo("tahoe");
+    document.getElementById("btnReno").onclick = () => setAlgo("reno");
+    document.getElementById("btnCompare").onclick = () => {
+      ui.compare = !ui.compare;
+      document.getElementById("btnCompare").classList.toggle("active", ui.compare);
+      document.getElementById("chartHint").textContent = ui.compare ? "左侧 Tahoe · 右侧 Reno，同参数并排对照" : "蓝绿实线 = cwnd · 琥珀虚线 = ssthresh";
+      if (ui.compare) {
+        tahoeSim = new Sim("tahoe", 20202);
+        renoSim = new Sim("reno", 20202);
+      }
+    };
+    document.getElementById("btnPause").onclick = () => {
+      ui.paused = !ui.paused;
+      document.getElementById("btnPause").textContent = ui.paused ? "继续" : "暂停";
+      document.getElementById("btnPause").classList.toggle("active", ui.paused);
+    };
+    document.getElementById("btnStep").onclick = () => {
+      ui.paused = true;
+      document.getElementById("btnPause").textContent = "继续";
+      document.getElementById("btnPause").classList.add("active");
+      stepSims(50);
+    };
+    document.getElementById("btnSpd05").onclick = () => setSpeed(0.5);
+    document.getElementById("btnSpd1").onclick = () => setSpeed(1);
+    document.getElementById("btnSpd2").onclick = () => setSpeed(2);
+    document.getElementById("btnBurst").onclick = () => {
+      primary.burstDrop();
+      if (ui.compare) { tahoeSim.burstDrop(); renoSim.burstDrop(); }
+    };
+    document.getElementById("btnReset").onclick = resetAll;
+    const bindRange = (id, key, fmt, out) => {
+      const el = document.getElementById(id);
+      const lab = document.getElementById(out);
+      const sync = () => { ui[key] = Number(el.value); lab.textContent = fmt(ui[key]); };
+      el.oninput = sync; sync();
+    };
+    bindRange("rtt", "rtt", v => v + "ms", "rttVal");
+    bindRange("bw", "bw", v => v + " pkt/s", "bwVal");
+    bindRange("qlim", "qlim", v => String(v), "qVal");
+    bindRange("loss", "loss", v => v + "%", "lossVal");
+
+    linkCanvas.addEventListener("mousemove", ev => {
+      const r = linkCanvas.getBoundingClientRect();
+      ui.mouse.x = ev.clientX - r.left;
+      ui.mouse.y = ev.clientY - r.top;
+      const p = hitTest(primary, ui.mouse.x, ui.mouse.y);
+      ui.hoverId = p ? p.id : null;
+      linkCanvas.style.cursor = p ? "crosshair" : "default";
+    });
+    linkCanvas.addEventListener("mouseleave", () => { ui.hoverId = null; });
+    linkCanvas.addEventListener("click", ev => {
+      const r = linkCanvas.getBoundingClientRect();
+      const p = hitTest(primary, ev.clientX - r.left, ev.clientY - r.top);
+      if (p) primary.killPacket(p, "鼠标点杀");
+    });
+    window.addEventListener("keydown", ev => {
+      if (ev.code === "Space") { ev.preventDefault(); document.getElementById("btnPause").click(); }
+      if (ev.key === ".") document.getElementById("btnStep").click();
+    });
+    window.addEventListener("resize", resize);
+  }
+
+  function stepSims(dt) {
+    primary.step(dt);
+    if (ui.compare) { tahoeSim.step(dt); renoSim.step(dt); }
+  }
+
+  function frame(ts) {
+    if (!lastTs) lastTs = ts;
+    const raw = Math.min(50, ts - lastTs);
+    lastTs = ts;
+    if (!ui.paused) {
+      acc += raw * ui.speed;
+      while (acc >= 8) { stepSims(8); acc -= 8; }
+    }
+    drawLink(primary);
+    drawChart();
+    renderLog();
+    renderStats();
+    requestAnimationFrame(frame);
+  }
+
+  bind();
+  resize();
+  requestAnimationFrame(frame);
+
+  window.TCPLab = {
+    get primary() { return primary; },
+    get tahoe() { return tahoeSim; },
+    get reno() { return renoSim; },
+    ui,
+    pause() { ui.paused = true; },
+    resume() { ui.paused = false; },
+    step(ms) { stepSims(ms || 50); },
+    setAlgo,
+    reset: resetAll,
+    killSeq(seq) {
+      const p = primary.packets.find(x => !x.dead && x.kind === "data" && x.seq === seq);
+      if (p) primary.killPacket(p, "测试点杀");
+      return !!p;
+    },
+    snapshot() {
+      const s = primary;
+      return {
+        t: s.t, algo: s.algo, phase: s.phase, cwnd: s.cwnd, ssthresh: s.ssthresh,
+        una: s.una, nxt: s.nxt, dup: s.dup, rcvNxt: s.rcvNxt,
+        sent: s.sent, acked: s.acked, lost: s.lost, retrans: s.retrans,
+        queue: s.queue.length, packets: s.packets.length, events: s.events.slice(-8),
+      };
+    }
+  };
+})();
+</script>
+</body>
+</html>

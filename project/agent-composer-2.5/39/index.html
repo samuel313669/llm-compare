@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pro 8-Ball Pool · 经典 8 球台球物理对战</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(ellipse at center, #1a1410 0%, #0a0806 100%);
+      font-family: Georgia, "Times New Roman", serif;
+      color: #e8d9b5;
+    }
+    h1 { font-size: 1.25rem; font-weight: normal; margin: 12px 0 8px; letter-spacing: 0.08em; }
+    .toolbar { display: flex; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; justify-content: center; }
+    button {
+      background: linear-gradient(180deg, #5c3d2e, #3d281c);
+      border: 1px solid #8b6914;
+      color: #e8d9b5;
+      padding: 6px 14px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    button:hover { filter: brightness(1.1); }
+    canvas {
+      display: block;
+      border-radius: 8px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.6);
+      max-width: 100%;
+      height: auto;
+    }
+    p.hint { font-size: 12px; opacity: 0.75; max-width: 800px; text-align: center; margin: 8px 16px 20px; }
+  </style>
+</head>
+<body>
+  <h1>Pro 8-Ball Pool</h1>
+  <div class="toolbar">
+    <button type="button" id="btnMode">切换：本地双人 / 挑战 AI</button>
+    <button type="button" id="btnGuides">辅助线 开/关</button>
+    <button type="button" id="btnReset">重新摆球</button>
+  </div>
+  <canvas id="table" width="800" height="440" aria-label="台球桌"></canvas>
+  <p class="hint">球停稳后瞄准：绕母球移动鼠标；按住左键向后拉杆蓄力，松开击球；右键或拖回取消。犯规后自由球摆放。</p>
+  <script>
+
+/* --- vec2 --- */
+/** @typedef {{ x: number, y: number }} Vec2 */
+
+function vec(x, y) {
+  return { x, y };
+}
+
+function add(a, b) {
+  return { x: a.x + b.x, y: a.y + b.y };
+}
+
+function sub(a, b) {
+  return { x: a.x - b.x, y: a.y - b.y };
+}
+
+function scale(v, s) {
+  return { x: v.x * s, y: v.y * s };
+}
+
+function dot(a, b) {
+  return a.x * b.x + a.y * b.y;
+}
+
+function len(v) {
+  return Math.hypot(v.x, v.y);
+}
+
+function norm(v) {
+  const l = len(v);
+  if (l < 1e-12) return { x: 0, y: 0 };
+  return { x: v.x / l, y: v.y / l };
+}
+
+function dist(a, b) {
+  return len(sub(a, b));
+}
+
+/* --- table --- */
+/** Table geometry in table-space (inner playfield). */
+
+const BALL_RADIUS = 11;
+const BALL_DIAMETER = BALL_RADIUS * 2;
+
+/** Standard 8-ball rack positions (foot spot triangle). */
+const TABLE = {
+  innerLeft: 40,
+  innerTop: 40,
+  innerWidth: 720,
+  innerHeight: 360,
+  pocketRadius: 18,
+  /** Cushion restitution */
+  cushionRestitution: 0.85,
+  /** Pocket capture: center past this inset from pocket center along entry */
+  pocketCaptureDist: 10,
+};
+
+function innerBounds() {
+  const { innerLeft, innerTop, innerWidth, innerHeight } = TABLE;
+  return {
+    left: innerLeft,
+    top: innerTop,
+    right: innerLeft + innerWidth,
+    bottom: innerTop + innerHeight,
+  };
+}
+
+/** Six pocket centers (corners + mid sides). */
+function pocketCenters() {
+  const b = innerBounds();
+  const mx = (b.left + b.right) / 2;
+  const my = (b.top + b.bottom) / 2;
+  return [
+    { x: b.left, y: b.top },
+    { x: mx, y: b.top },
+    { x: b.right, y: b.top },
+    { x: b.left, y: b.bottom },
+    { x: mx, y: b.bottom },
+    { x: b.right, y: b.bottom },
+  ];
+}
+
+/** Foot spot (rack apex away from breaker — bottom center area). */
+function footSpot() {
+  const b = innerBounds();
+  return { x: (b.left + b.right) / 2, y: b.bottom - 80 };
+}
+
+/** Head spot for cue ball */
+function headSpot() {
+  const b = innerBounds();
+  return { x: (b.left + b.right) / 2, y: b.top + 80 };
+}
+
+/* --- balls --- */
+/** Ball numbering 1-15 + cue 0 */
+
+const SOLID = 'solid';
+const STRIPE = 'stripe';
+
+function ballType(id) {
+  if (id >= 1 && id <= 7) return SOLID;
+  if (id === 8) return 'eight';
+  if (id >= 9 && id <= 15) return STRIPE;
+  return 'cue';
+}
+
+/** Canonical colors (retro club palette). */
+const BALL_COLORS = {
+  0: { fill: '#f7f4ee', stroke: '#ccc' },
+  1: { fill: '#f4d03f', stroke: '#1a1a1a' },
+  2: { fill: '#2e6bb8', stroke: '#1a1a1a' },
+  3: { fill: '#c0392b', stroke: '#1a1a1a' },
+  4: { fill: '#6c3483', stroke: '#1a1a1a' },
+  5: { fill: '#e67e22', stroke: '#1a1a1a' },
+  6: { fill: '#1e8449', stroke: '#1a1a1a' },
+  7: { fill: '#8b0000', stroke: '#1a1a1a' },
+  8: { fill: '#111111', stroke: '#333' },
+  9: { fill: '#f4d03f', stripe: '#f7f4ee' },
+  10: { fill: '#2e6bb8', stripe: '#f7f4ee' },
+  11: { fill: '#c0392b', stripe: '#f7f4ee' },
+  12: { fill: '#6c3483', stripe: '#f7f4ee' },
+  13: { fill: '#e67e22', stripe: '#f7f4ee' },
+  14: { fill: '#1e8449', stripe: '#f7f4ee' },
+  15: { fill: '#8b0000', stripe: '#f7f4ee' },
+};
+
+function remainingForGroup(group, pocketedIds) {
+  const set = new Set(pocketedIds);
+  const ids =
+    group === SOLID
+      ? [1, 2, 3, 4, 5, 6, 7]
+      : group === STRIPE
+        ? [9, 10, 11, 12, 13, 14, 15]
+        : [];
+  return ids.filter((id) => !set.has(id));
+}
+
+/* --- physics --- */
+const SUBSTEPS = 8;
+const LINEAR_DRAG = 0.988;
+const MIN_SPEED = 0.04;
+const POCKET_PULL = 0.35;
+
+/**
+ * @typedef {{ id: number, x: number, y: number, vx: number, vy: number, active: boolean, pocketed: boolean, sinking?: number }}
+ * BallState
+ */
+
+function createBall(id, x, y) {
+  return { id, x, y, vx: 0, vy: 0, active: true, pocketed: false };
+}
+
+function separateBalls(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let d = Math.hypot(dx, dy);
+  const minD = BALL_RADIUS * 2;
+  if (d < 1e-9) {
+    b.x += 0.01;
+    d = Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  if (d < minD) {
+    const nx = dx / d;
+    const ny = dy / d;
+    const overlap = (minD - d) * 0.5;
+    a.x -= nx * overlap;
+    a.y -= ny * overlap;
+    b.x += nx * overlap;
+    b.y += ny * overlap;
+  }
+}
+
+/** Equal-mass elastic collision along normal. */
+function resolveBallCollision(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const d = Math.hypot(dx, dy);
+  if (d >= BALL_RADIUS * 2 - 1e-6) return false;
+  const nx = dx / (d || 1);
+  const ny = dy / (d || 1);
+  const rvx = b.vx - a.vx;
+  const rvy = b.vy - a.vy;
+  const velAlongNormal = rvx * nx + rvy * ny;
+  if (velAlongNormal > 0) {
+    separateBalls(a, b);
+    return true;
+  }
+  const j = -(1 + 1) * velAlongNormal * 0.5;
+  a.vx -= j * nx;
+  a.vy -= j * ny;
+  b.vx += j * nx;
+  b.vy += j * ny;
+  separateBalls(a, b);
+  return true;
+}
+
+function resolveCushion(ball) {
+  const b = innerBounds();
+  const r = BALL_RADIUS;
+  const e = TABLE.cushionRestitution;
+  let hit = false;
+  if (ball.x - r < b.left) {
+    ball.x = b.left + r;
+    ball.vx = -ball.vx * e;
+    hit = true;
+  } else if (ball.x + r > b.right) {
+    ball.x = b.right - r;
+    ball.vx = -ball.vx * e;
+    hit = true;
+  }
+  if (ball.y - r < b.top) {
+    ball.y = b.top + r;
+    ball.vy = -ball.vy * e;
+    hit = true;
+  } else if (ball.y + r > b.bottom) {
+    ball.y = b.bottom - r;
+    ball.vy = -ball.vy * e;
+    hit = true;
+  }
+  return hit;
+}
+
+function tryPocket(ball, pockets) {
+  if (ball.pocketed) return;
+  for (const p of pockets) {
+    const d = Math.hypot(ball.x - p.x, ball.y - p.y);
+    if (d < TABLE.pocketRadius - BALL_RADIUS * 0.3) {
+      if (d < TABLE.pocketCaptureDist + BALL_RADIUS * 0.2) {
+        ball.pocketed = true;
+        ball.active = false;
+        ball.sinking = 1;
+        ball.vx = 0;
+        ball.vy = 0;
+        return;
+      }
+      const dir = norm(sub(p, { x: ball.x, y: ball.y }));
+      ball.vx += dir.x * POCKET_PULL;
+      ball.vy += dir.y * POCKET_PULL;
+    }
+  }
+}
+
+function applyFriction(ball) {
+  ball.vx *= LINEAR_DRAG;
+  ball.vy *= LINEAR_DRAG;
+  const s = len({ x: ball.vx, y: ball.vy });
+  if (s < MIN_SPEED) {
+    ball.vx = 0;
+    ball.vy = 0;
+  }
+}
+
+/** Single sub-step integration. */
+function physicsSubstep(balls) {
+  const active = balls.filter((b) => b.active && !b.pocketed);
+  const pockets = pocketCenters();
+  for (const ball of active) {
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+    resolveCushion(ball);
+    tryPocket(ball, pockets);
+    applyFriction(ball);
+  }
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      resolveBallCollision(active[i], active[j]);
+    }
+  }
+}
+
+function stepPhysics(balls, substeps = SUBSTEPS) {
+  for (let s = 0; s < substeps; s++) physicsSubstep(balls);
+}
+
+function allStopped(balls) {
+  return balls
+    .filter((b) => b.active && !b.pocketed)
+    .every((b) => len({ x: b.vx, y: b.vy }) < MIN_SPEED + 1e-6);
+}
+
+function strikeCueBall(cue, dir, power) {
+  const d = norm(dir);
+  const maxV = 28;
+  cue.vx = d.x * power * maxV;
+  cue.vy = d.y * power * maxV;
+}
+
+/** Relative impact speed for audio. */
+function impactSpeed(b1, b2, nx, ny) {
+  const rvx = b2.vx - b1.vx;
+  const rvy = b2.vy - b1.vy;
+  return Math.abs(rvx * nx + rvy * ny);
+}
+
+function ballBallPairs(balls) {
+  const active = balls.filter((b) => b.active && !b.pocketed);
+  const pairs = [];
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i];
+      const b = active[j];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d < BALL_RADIUS * 2 + 0.01) pairs.push([a, b]);
+    }
+  }
+  return pairs;
+}
+
+/* --- geometry --- */
+/**
+ * Ray-circle intersection. Returns smallest t > epsilon or null.
+ * @param {{x:number,y:number}} origin
+ * @param {{x:number,y:number}} dir unit
+ * @param {{x:number,y:number}} center
+ * @param {number} radius
+ */
+function rayCircleHit(origin, dir, center, radius) {
+  const oc = sub(origin, center);
+  const a = dot(dir, dir);
+  if (a < 1e-12) return null;
+  const b = 2 * dot(dir, oc);
+  const c = dot(oc, oc) - radius * radius;
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return null;
+  const s = Math.sqrt(disc);
+  let t1 = (-b - s) / (2 * a);
+  let t2 = (-b + s) / (2 * a);
+  const eps = 1e-4;
+  if (t1 > eps) return t1;
+  if (t2 > eps) return t2;
+  return null;
+}
+
+/** Ray vs axis-aligned inner cushion segments (infinite lines clipped). */
+function rayCushionHit(origin, dir) {
+  const b = innerBounds();
+  const r = BALL_RADIUS;
+  const lines = [
+    { p: { x: b.left, y: b.top }, n: { x: 1, y: 0 }, minY: b.top, maxY: b.bottom },
+    { p: { x: b.right, y: b.top }, n: { x: -1, y: 0 }, minY: b.top, maxY: b.bottom },
+    { p: { x: b.left, y: b.top }, n: { x: 0, y: 1 }, minX: b.left, maxX: b.right },
+    { p: { x: b.left, y: b.bottom }, n: { x: 0, y: -1 }, minX: b.left, maxX: b.right },
+  ];
+  let best = null;
+  for (const wall of lines) {
+    const denom = dot(dir, wall.n);
+    if (Math.abs(denom) < 1e-9) continue;
+    const w = sub(wall.p, origin);
+    const t = dot(w, wall.n) / denom;
+    if (t <= 1e-4) continue;
+    const hit = add(origin, scale(dir, t));
+    if (wall.minY != null && (hit.y < wall.minY - r || hit.y > wall.maxY + r)) continue;
+    if (wall.minX != null && (hit.x < wall.minX - r || hit.x > wall.maxX + r)) continue;
+    if (!best || t < best.t) best = { t, point: hit, normal: wall.n };
+  }
+  return best;
+}
+
+/**
+ * First ball hit along cue aim from cue ball center (excluding cue id 0).
+ * @param {{id:number,x:number,y:number}[]} balls
+ * @param {{x:number,y:number}} cuePos
+ * @param {{x:number,y:number}} aimDir unit
+ */
+function firstBallHit(balls, cuePos, aimDir) {
+  let best = null;
+  for (const ball of balls) {
+    if (ball.id === 0 || ball.pocketed) continue;
+    const t = rayCircleHit(cuePos, aimDir, { x: ball.x, y: ball.y }, BALL_RADIUS * 2);
+    if (t == null) continue;
+    if (!best || t < best.t) best = { t, ball };
+  }
+  return best;
+}
+
+/**
+ * Ghost ball position for cut shot prediction.
+ */
+function ghostBallPosition(targetBall, aimDir, cuePos) {
+  const toTarget = sub({ x: targetBall.x, y: targetBall.y }, cuePos);
+  const tCenter = rayCircleHit(cuePos, aimDir, { x: targetBall.x, y: targetBall.y }, BALL_RADIUS * 2);
+  if (tCenter == null) return null;
+  const contact = add(cuePos, scale(aimDir, tCenter));
+  const n = norm(sub(contact, { x: targetBall.x, y: targetBall.y }));
+  return sub({ x: targetBall.x, y: targetBall.y }, scale(n, BALL_RADIUS * 2));
+}
+
+/** Post-collision directions (equal mass, frictionless) */
+function collisionDirections(cueDir, contactNormal) {
+  const n = norm(contactNormal);
+  const d = norm(cueDir);
+  const dotND = dot(n, d);
+  const targetOut = scale(n, dotND);
+  const cueOut = sub(d, scale(n, dotND * 2));
+  return { targetDir: norm(targetOut), cueDeflectDir: norm(cueOut) };
+}
+
+function cueAimPrediction(balls, cueBall, aimDir) {
+  const cuePos = { x: cueBall.x, y: cueBall.y };
+  const ballHit = firstBallHit(balls, cuePos, aimDir);
+  if (ballHit) {
+    const ghost = ghostBallPosition(ballHit.ball, aimDir, cuePos);
+    const contactN = ghost
+      ? norm(sub({ x: ballHit.ball.x, y: ballHit.ball.y }, ghost))
+      : aimDir;
+    const dirs = collisionDirections(aimDir, contactN);
+    return {
+      type: 'ball',
+      hitT: ballHit.t,
+      targetBall: ballHit.ball,
+      ghost,
+      targetDir: dirs.targetDir,
+      cueDeflectDir: dirs.cueDeflectDir,
+    };
+  }
+  const cushion = rayCushionHit(cuePos, aimDir);
+  if (cushion) {
+    return { type: 'cushion', hitT: cushion.t, point: cushion.point, normal: cushion.normal };
+  }
+  return { type: 'none' };
+}
+
+/* --- rack --- */
+/**
+ * Standard 8-ball triangle: 8 on row-2 center, bottom corners one solid one stripe.
+ * Rows: 1,2,3,4,5 balls (15 total). Apex toward foot (bottom).
+ */
+const RACK_LAYOUT = [
+  [1],
+  [9, 2],
+  [3, 8, 4],
+  [5, 10, 11, 6],
+  [7, 12, 13, 14, 15],
+];
+
+function rackBallIds() {
+  const ids = [];
+  for (const row of RACK_LAYOUT) ids.push(...row);
+  return ids;
+}
+
+function createRackedBalls() {
+  const spot = footSpot();
+  const balls = [];
+  const rowGapY = BALL_DIAMETER * 0.8660254;
+  let rowIndex = 0;
+  for (const row of RACK_LAYOUT) {
+    const rowY = spot.y + rowIndex * rowGapY;
+    const rowWidth = (row.length - 1) * BALL_DIAMETER;
+    const startX = spot.x - rowWidth / 2;
+    row.forEach((id, col) => {
+      const x = startX + col * BALL_DIAMETER;
+      balls.push(createBall(id, x, rowY));
+    });
+    rowIndex++;
+  }
+  return balls;
+}
+
+function createCueBall() {
+  const s = headSpot();
+  return createBall(0, s.x, s.y);
+}
+
+function createFullSet() {
+  return [createCueBall(), ...createRackedBalls()];
+}
+
+/** Bottom row corner ids (foot of triangle). */
+function rackCornerIds() {
+  const last = RACK_LAYOUT[RACK_LAYOUT.length - 1];
+  return { left: last[0], right: last[last.length - 1] };
+}
+
+/* --- render-utils --- */
+function ballLabel(id) {
+  return id === 0 ? '' : String(id);
+}
+
+function isStripe(id) {
+  return ballType(id) === STRIPE;
+}
+
+function ballFillColor(id) {
+  return BALL_COLORS[id]?.fill ?? '#888';
+}
+
+/** Draw ball on canvas 2d context (browser). */
+function drawBall(ctx, ball, alpha = 1) {
+  if (ball.pocketed && ball.sinking != null && ball.sinking <= 0) return;
+  const r = BALL_RADIUS;
+  const shrink = ball.sinking != null ? Math.max(0, ball.sinking) : 1;
+  const drawR = r * shrink;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, drawR, 0, Math.PI * 2);
+  const col = BALL_COLORS[ball.id] || BALL_COLORS[1];
+  const grad = ctx.createRadialGradient(
+    ball.x - drawR * 0.35,
+    ball.y - drawR * 0.35,
+    drawR * 0.1,
+    ball.x,
+    ball.y,
+    drawR
+  );
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(0.35, col.fill);
+  grad.addColorStop(1, shade(col.fill, -40));
+  ctx.fillStyle = grad;
+  ctx.fill();
+  if (isStripe(ball.id)) {
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = col.stripe;
+    ctx.fillRect(ball.x - drawR, ball.y - drawR * 0.35, drawR * 2, drawR * 0.7);
+    ctx.restore();
+  }
+  if (ball.id !== 0) {
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, drawR * 0.42, 0, Math.PI * 2);
+    ctx.fillStyle = '#f7f4ee';
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.font = `bold ${Math.floor(drawR * 0.85)}px Georgia, serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ballLabel(ball.id), ball.x, ball.y + 1);
+  }
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha = 0.25 * alpha;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(ball.x, ball.y + drawR * 1.1, drawR * 0.9, drawR * 0.35, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function shade(hex, amount) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) + amount;
+  let g = ((n >> 8) & 0xff) + amount;
+  let b = (n & 0xff) + amount;
+  r = Math.max(0, Math.min(255, r));
+  g = Math.max(0, Math.min(255, g));
+  b = Math.max(0, Math.min(255, b));
+  return `rgb(${r},${g},${b})`;
+}
+
+function drawTable(ctx, width, height) {
+  const TABLE_OUT = { w: 800, h: 440 };
+  ctx.clearRect(0, 0, width, height);
+  const bg = ctx.createRadialGradient(400, 220, 50, 400, 220, 450);
+  bg.addColorStop(0, '#3d8f5a');
+  bg.addColorStop(0.55, '#2d6e47');
+  bg.addColorStop(1, '#1f4d31');
+  ctx.fillStyle = '#1a120c';
+  ctx.fillRect(0, 0, width, height);
+  roundRect(ctx, 8, 8, TABLE_OUT.w - 16, TABLE_OUT.h - 16, 12);
+  ctx.fillStyle = '#5c3d2e';
+  ctx.fill();
+  const felt = ctx.createRadialGradient(400, 200, 30, 400, 220, 380);
+  felt.addColorStop(0, '#4da870');
+  felt.addColorStop(0.7, '#358055');
+  felt.addColorStop(1, '#2a6b46');
+  roundRect(ctx, 20, 20, TABLE_OUT.w - 40, TABLE_OUT.h - 40, 6);
+  ctx.fillStyle = felt;
+  ctx.fill();
+  drawPockets(ctx);
+  drawCorners(ctx);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawPockets(ctx) {
+  const pockets = [
+    [40, 40],
+    [400, 36],
+    [760, 40],
+    [40, 400],
+    [400, 404],
+    [760, 400],
+  ];
+  for (const [px, py] of pockets) {
+    const g = ctx.createRadialGradient(px, py, 2, px, py, 22);
+    g.addColorStop(0, '#0a0a0a');
+    g.addColorStop(1, '#000000');
+    ctx.beginPath();
+    ctx.arc(px, py, 20, 0, Math.PI * 2);
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
+}
+
+function drawCorners(ctx) {
+  const pts = [
+    [24, 24],
+    [776, 24],
+    [24, 416],
+    [776, 416],
+  ];
+  for (const [x, y] of pts) {
+    ctx.fillStyle = '#b87333';
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function groupName(g) {
+  if (g === SOLID) return '全色 Solids';
+  if (g === STRIPE) return '花色 Stripes';
+  return '未定';
+}
+
+/* --- rules --- */
+const P1 = 1;
+const P2 = 2;
+
+/**
+ * @typedef {{
+ *   mode: 'local'|'ai',
+ *   current: number,
+ *   groups: { [key:number]: 'solid'|'stripe'|null },
+ *   openTable: boolean,
+ *   ballInHand: boolean,
+ *   ballInHandPlayer: number|null,
+ *   gameOver: boolean,
+ *   winner: number|null,
+ *   pocketedSolids: number[],
+ *   pocketedStripes: number[],
+ *   fouls: number,
+ * }} RuleState
+ */
+
+function initialRuleState(mode = 'local') {
+  return {
+    mode,
+    current: P1,
+    groups: { [P1]: null, [P2]: null },
+    openTable: true,
+    ballInHand: false,
+    ballInHandPlayer: null,
+    gameOver: false,
+    winner: null,
+    pocketedSolids: [],
+    pocketedStripes: [],
+    fouls: 0,
+  };
+}
+
+function opponent(p) {
+  return p === P1 ? P2 : P1;
+}
+
+function assignGroupFromFirstPot(state, ballId, potter) {
+  if (!state.openTable || state.groups[potter]) return state;
+  const t = ballType(ballId);
+  if (t !== SOLID && t !== STRIPE) return state;
+  const other = t === SOLID ? STRIPE : SOLID;
+  const next = { ...state, groups: { ...state.groups } };
+  next.groups[potter] = t;
+  next.groups[opponent(potter)] = other;
+  next.openTable = false;
+  return next;
+}
+
+function registerPocket(state, ballId) {
+  const next = { ...state, pocketedSolids: [...state.pocketedSolids], pocketedStripes: [...state.pocketedStripes] };
+  const t = ballType(ballId);
+  if (t === SOLID) next.pocketedSolids.push(ballId);
+  if (t === STRIPE) next.pocketedStripes.push(ballId);
+  return next;
+}
+
+function hasClearedGroup(state, player) {
+  const g = state.groups[player];
+  if (!g) return false;
+  const pocketed = g === SOLID ? state.pocketedSolids : state.pocketedStripes;
+  return pocketed.length >= 7;
+}
+
+function isLegalObjectBall(state, player, ballId) {
+  if (ballId === 0 || ballId === 8) return false;
+  if (state.openTable) return ballType(ballId) === SOLID || ballType(ballId) === STRIPE;
+  const g = state.groups[player];
+  return ballType(ballId) === g;
+}
+
+function shotResult(state, events) {
+  /** events: { pocketed: number[], cueScratch: boolean, firstHit: number|null, calledEight?: boolean } */
+  let next = { ...state };
+  let foul = false;
+  let continueTurn = false;
+
+  if (events.cueScratch) {
+    foul = true;
+    next.ballInHand = true;
+    next.ballInHandPlayer = opponent(next.current);
+  }
+
+  const pottedEight = events.pocketed.includes(8);
+  const otherPots = events.pocketed.filter((id) => id !== 8);
+
+  for (const id of otherPots) {
+    next = registerPocket(next, id);
+    next = assignGroupFromFirstPot(next, id, next.current);
+  }
+
+  if (pottedEight) {
+    if (!hasClearedGroup(next, next.current)) {
+      next.gameOver = true;
+      next.winner = opponent(next.current);
+    } else if (!foul) {
+      next.gameOver = true;
+      next.winner = next.current;
+    } else {
+      next.gameOver = true;
+      next.winner = opponent(next.current);
+    }
+    return { state: next, foul, continueTurn: false };
+  }
+
+  if (!state.openTable && events.firstHit != null) {
+    const legalFirst =
+      events.firstHit === 8
+        ? hasClearedGroup(next, next.current)
+        : isLegalObjectBall(next, next.current, events.firstHit);
+    if (!legalFirst) foul = true;
+  }
+
+  if (foul) {
+    next.ballInHand = true;
+    next.ballInHandPlayer = opponent(next.current);
+    next.current = opponent(next.current);
+    return { state: next, foul, continueTurn: false };
+  }
+
+  if (otherPots.length > 0) {
+    continueTurn = true;
+  } else {
+    next.current = opponent(next.current);
+  }
+
+  return { state: next, foul, continueTurn };
+}
+
+function remainingIcons(state, player) {
+  const g = state.groups[player];
+  if (!g) return { type: null, ids: [] };
+  const all = g === SOLID ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
+  const pocketed = new Set(g === SOLID ? state.pocketedSolids : state.pocketedStripes);
+  return { type: g, ids: all.filter((id) => !pocketed.has(id)) };
+}
+
+/* --- ai --- */
+function angleBetween(a, b) {
+  const da = len(a);
+  const db = len(b);
+  if (da < 1e-9 || db < 1e-9) return Math.PI;
+  const c = dot(a, b) / (da * db);
+  return Math.acos(Math.max(-1, Math.min(1, c)));
+}
+
+/** Pick shot: aim object ball toward pocket. */
+function aiChooseShot(balls, cueBall, ruleState, player) {
+  const pockets = pocketCenters();
+  const targets = balls.filter(
+    (b) => !b.pocketed && b.id !== 0 && (ruleState.openTable || isLegalObjectBall(ruleState, player, b.id))
+  );
+  if (hasClearedGroup(ruleState, player)) {
+    const eight = balls.find((b) => b.id === 8 && !b.pocketed);
+    if (eight) targets.push(eight);
+  }
+
+  let best = null;
+  for (const target of targets) {
+    for (const pocket of pockets) {
+      const objDir = norm(sub(pocket, { x: target.x, y: target.y }));
+      const ghost = {
+        x: target.x - objDir.x * BALL_RADIUS * 2,
+        y: target.y - objDir.y * BALL_RADIUS * 2,
+      };
+      const aimDir = norm(sub(ghost, { x: cueBall.x, y: cueBall.y }));
+      const pred = cueAimPrediction(balls, cueBall, aimDir);
+      if (pred.type !== 'ball' || pred.targetBall.id !== target.id) continue;
+      const cut = angleBetween(aimDir, sub({ x: target.x, y: target.y }, { x: cueBall.x, y: cueBall.y }));
+      const distCue = len(sub(ghost, { x: cueBall.x, y: cueBall.y }));
+      const score = distCue + cut * 40;
+      if (!best || score < best.score) {
+        best = { aimDir, power: 0.55 + Math.min(0.35, distCue / 500), score };
+      }
+    }
+  }
+
+  if (!best) {
+    const aimDir = norm({ x: Math.random() - 0.5, y: Math.random() - 0.5 });
+    return { aimDir, power: 0.4 };
+  }
+  return { aimDir: best.aimDir, power: best.power };
+}
+
+/* --- aim --- */
+const MAX_PULL = 140;
+const MIN_PULL_SHOT = 12;
+
+function aimFromMouse(cueBall, mouseX, mouseY) {
+  const d = sub({ x: mouseX, y: mouseY }, { x: cueBall.x, y: cueBall.y });
+  const back = norm(d);
+  return { x: -back.x, y: -back.y };
+}
+
+function pullPower(pullDistance) {
+  return Math.min(1, Math.max(0, pullDistance / MAX_PULL));
+}
+
+function canShowCue(balls) {
+  return allStopped(balls);
+}
+
+function buildAimState(balls, cueBall, aimDir, showGuides) {
+  if (!showGuides) return { guides: false };
+  const pred = cueAimPrediction(balls, cueBall, aimDir);
+  return { guides: true, pred };
+}
+
+/** Cue stick endpoint behind ball */
+function cueStickPoints(cueBall, aimDir, pull) {
+  const tip = { x: cueBall.x + aimDir.x * 18, y: cueBall.y + aimDir.y * 18 };
+  const backLen = 220 + pull;
+  const butt = {
+    x: cueBall.x - aimDir.x * backLen,
+    y: cueBall.y - aimDir.y * backLen,
+  };
+  return { tip, butt };
+}
+
+/* --- audio --- */
+/** Web Audio procedural hits */
+
+function createAudioEngine() {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  let enabled = true;
+
+  function tone(freq, duration, type = 'sine', gain = 0.08) {
+    if (!enabled) return;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.value = gain;
+    o.connect(g);
+    g.connect(ctx.destination);
+    const t = ctx.currentTime;
+    g.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    o.start(t);
+    o.stop(t + duration);
+  }
+
+  return {
+    resume() {
+      if (ctx.state === 'suspended') ctx.resume();
+    },
+    setEnabled(v) {
+      enabled = v;
+    },
+    playBallHit(speed) {
+      const s = Math.min(1, speed / 18);
+      tone(900 + s * 400, 0.03 + s * 0.04, 'triangle', 0.04 + s * 0.06);
+    },
+    playCushion(speed) {
+      const s = Math.min(1, speed / 14);
+      tone(180 + s * 80, 0.05, 'square', 0.03 + s * 0.04);
+    },
+    playPocket() {
+      tone(120, 0.15, 'sine', 0.07);
+      tone(80, 0.25, 'sine', 0.05);
+    },
+  };
+}
+
+/* --- game bootstrap --- */
+function startGame(canvas) {
+  const ctx = canvas.getContext('2d');
+  const audio = createAudioEngine();
+  let balls = createFullSet();
+  let rules = initialRuleState('local');
+  let aimDir = { x: 0, y: -1 };
+  let dragging = false;
+  let pull = 0;
+  let mouse = { x: 400, y: 220 };
+  let showGuides = true;
+  let shotEvents = null;
+  let firstHit = null;
+  let pocketedThisShot = [];
+  let aiThinking = false;
+  const cueBall = () => balls.find((b) => b.id === 0);
+  function resetRack() {
+    balls = createFullSet();
+    rules = initialRuleState(rules.mode);
+    shotEvents = null;
+    firstHit = null;
+    pocketedThisShot = [];
+    aiThinking = false;
+  }
+  function canvasPos(e) {
+    const r = canvas.getBoundingClientRect();
+    const sx = canvas.width / r.width;
+    const sy = canvas.height / r.height;
+    return { x: (e.clientX - r.left) * sx, y: (e.clientY - r.top) * sy };
+  }
+  function placeCueBall(x, y) {
+    const b = innerBounds();
+    const cue = cueBall();
+    if (!cue) return;
+    cue.x = Math.max(b.left + BALL_RADIUS, Math.min(b.right - BALL_RADIUS, x));
+    cue.y = Math.max(b.top + BALL_RADIUS, Math.min(b.bottom - BALL_RADIUS, y));
+    let ok = true;
+    for (const other of balls) {
+      if (other.id === 0 || other.pocketed) continue;
+      if (len(sub(cue, other)) < BALL_RADIUS * 2.2) ok = false;
+    }
+    if (ok) rules = { ...rules, ballInHand: false, ballInHandPlayer: null };
+  }
+  function onShotEnd() {
+    const cue = cueBall();
+    const scratch = !cue || cue.pocketed;
+    if (cue && cue.pocketed) {
+      cue.pocketed = false;
+      cue.active = true;
+      cue.x = 400; cue.y = 120;
+      cue.vx = cue.vy = 0;
+    }
+    const res = shotResult(rules, { pocketed: pocketedThisShot, cueScratch: scratch, firstHit });
+    rules = res.state;
+    pocketedThisShot = [];
+    firstHit = null;
+    if (rules.mode === 'ai' && rules.current === P2 && !rules.gameOver) setTimeout(runAiShot, 600);
+  }
+  function runAiShot() {
+    if (!allStopped(balls) || rules.gameOver) return;
+    const cue = cueBall();
+    const shot = aiChooseShot(balls, cue, rules, P2);
+    aimDir = shot.aimDir;
+    strikeCueBall(cue, aimDir, shot.power);
+    audio.resume();
+    audio.playBallHit(shot.power * 20);
+  }
+  function trackShot() {
+    if (allStopped(balls)) {
+      if (shotEvents === 'active') { shotEvents = 'done'; onShotEnd(); }
+      return;
+    }
+    shotEvents = shotEvents || 'active';
+    for (const [a, b] of ballBallPairs(balls)) {
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+      const nx = dx / d, ny = dy / d;
+      const spd = Math.abs((b.vx - a.vx) * nx + (b.vy - a.vy) * ny);
+      if (spd > 0.5) audio.playBallHit(spd);
+      if (a.id === 0 && firstHit == null && b.id !== 0) firstHit = b.id;
+      if (b.id === 0 && firstHit == null && a.id !== 0) firstHit = a.id;
+    }
+    for (const ball of balls) {
+      if (ball._wasPocketed) continue;
+      if (ball.pocketed) {
+        ball._wasPocketed = true;
+        pocketedThisShot.push(ball.id);
+        audio.playPocket();
+        if (ball.sinking == null) ball.sinking = 1;
+      }
+    }
+    for (const ball of balls) if (ball.sinking != null && ball.sinking > 0) ball.sinking -= 0.02;
+  }
+  canvas.addEventListener('mousemove', (e) => {
+    mouse = canvasPos(e);
+    if (rules.ballInHand && rules.ballInHandPlayer === rules.current && canShowCue(balls)) placeCueBall(mouse.x, mouse.y);
+    const cue = cueBall();
+    if (cue && canShowCue(balls) && !rules.gameOver && !aiThinking) aimDir = aimFromMouse(cue, mouse.x, mouse.y);
+  });
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    audio.resume();
+    if (!canShowCue(balls) || rules.gameOver) return;
+    if (rules.mode === 'ai' && rules.current === P2) return;
+    if (rules.ballInHand) return;
+    dragging = true; pull = 0;
+  });
+  canvas.addEventListener('mouseup', (e) => {
+    if (e.button === 2) { dragging = false; pull = 0; return; }
+    if (!dragging) return;
+    dragging = false;
+    if (pull >= MIN_PULL_SHOT) {
+      const cue = cueBall();
+      const power = pullPower(pull);
+      strikeCueBall(cue, aimDir, power);
+      audio.playBallHit(power * 22);
+      firstHit = null; pocketedThisShot = []; shotEvents = null;
+    }
+    pull = 0;
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('mousemove', () => {
+    if (!dragging) return;
+    const cue = cueBall();
+    const toMouse = sub(mouse, { x: cue.x, y: cue.y });
+    pull = Math.max(0, -(toMouse.x * aimDir.x + toMouse.y * aimDir.y));
+  });
+  document.getElementById('btnMode').addEventListener('click', () => {
+    const mode = rules.mode === 'local' ? 'ai' : 'local';
+    rules = initialRuleState(mode);
+    resetRack();
+  });
+  document.getElementById('btnGuides').addEventListener('click', () => { showGuides = !showGuides; });
+  document.getElementById('btnReset').addEventListener('click', resetRack);
+  function drawHud() {
+    const p1 = remainingIcons(rules, P1), p2 = remainingIcons(rules, P2);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, 800, 36);
+    ctx.fillStyle = '#e8d9b5'; ctx.font = '14px Georgia, serif'; ctx.textAlign = 'left';
+    const g1 = rules.groups[P1] ? groupName(rules.groups[P1]) : '未定';
+    const g2 = rules.groups[P2] ? groupName(rules.groups[P2]) : '未定';
+    ctx.fillText('P1 (' + g1 + ') · 剩 ' + p1.ids.length + ' | P2 (' + g2 + ') · 剩 ' + p2.ids.length, 12, 22);
+    ctx.textAlign = 'right';
+    const turn = rules.current === P1 ? 'P1 击球' : (rules.mode === 'ai' ? 'AI 击球' : 'P2 击球');
+    ctx.fillText(rules.gameOver ? ('胜方: P' + rules.winner) : turn, 788, 22);
+  }
+  function drawGuides(cue, pred) {
+    if (!pred || pred.type === 'none') return;
+    ctx.save(); ctx.setLineDash([6, 6]); ctx.lineWidth = 1.5;
+    if (pred.type === 'ball') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath(); ctx.arc(pred.ghost.x, pred.ghost.y, BALL_RADIUS, 0, Math.PI * 2); ctx.stroke();
+      const contact = { x: cue.x + aimDir.x * pred.hitT, y: cue.y + aimDir.y * pred.hitT };
+      ctx.beginPath(); ctx.moveTo(cue.x, cue.y); ctx.lineTo(contact.x, contact.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(255,220,120,0.7)';
+      ctx.beginPath(); ctx.moveTo(pred.targetBall.x, pred.targetBall.y);
+      ctx.lineTo(pred.targetBall.x + pred.targetDir.x * 120, pred.targetBall.y + pred.targetDir.y * 120); ctx.stroke();
+      ctx.strokeStyle = 'rgba(180,220,255,0.65)';
+      ctx.beginPath(); ctx.moveTo(contact.x, contact.y);
+      ctx.lineTo(contact.x + pred.cueDeflectDir.x * 100, contact.y + pred.cueDeflectDir.y * 100); ctx.stroke();
+    } else if (pred.type === 'cushion') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+      ctx.beginPath(); ctx.moveTo(cue.x, cue.y); ctx.lineTo(pred.point.x, pred.point.y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawCue(cue) {
+    const { tip, butt } = cueStickPoints(cue, aimDir, dragging ? pull : 0);
+    ctx.save(); ctx.strokeStyle = '#c4a574'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(butt.x, butt.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+    ctx.fillStyle = '#2b4a6f'; ctx.beginPath(); ctx.arc(tip.x, tip.y, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    if (dragging) {
+      const pw = pullPower(pull);
+      ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fillRect(720, 80, 16, 280);
+      ctx.fillStyle = 'rgb(' + (200 + pw * 55) + ',' + (80 - pw * 60) + ',60)';
+      ctx.fillRect(720, 360 - pw * 280, 16, pw * 280);
+    }
+  }
+  function frame() {
+    stepPhysics(balls, SUBSTEPS);
+    trackShot();
+    drawTable(ctx, 800, 440);
+    const cue = cueBall();
+    const aimState = cue && showGuides && canShowCue(balls) ? buildAimState(balls, cue, aimDir, true) : null;
+    if (aimState && aimState.pred) drawGuides(cue, aimState.pred);
+    for (const b of balls) drawBall(ctx, b);
+    if (cue && canShowCue(balls) && !rules.gameOver && !(rules.mode === 'ai' && rules.current === P2) && !rules.ballInHand) drawCue(cue);
+    if (rules.ballInHand && rules.ballInHandPlayer === rules.current && canShowCue(balls)) {
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = '13px sans-serif';
+      ctx.fillText('自由球：移动鼠标摆放母球', 280, 56);
+    }
+    drawHud();
+    requestAnimationFrame(frame);
+  }
+  frame();
+}
+startGame(document.getElementById('table'));
+  </script>
+</body>
+</html>

@@ -1,0 +1,2466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>双摆混沌与蝴蝶效应模拟器 · RK4 精密动力学</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-void: #04070f;
+      --bg-panel: rgba(9, 14, 26, 0.86);
+      --bg-surface: rgba(18, 26, 46, 0.62);
+      --bg-surface-strong: rgba(24, 34, 58, 0.85);
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --border-accent: rgba(56, 189, 248, 0.36);
+      --text-primary: #eef4ff;
+      --text-secondary: #a2b3cc;
+      --text-muted: #7083a1;
+      --accent-cyan: #22d3ee;
+      --accent-emerald: #34d399;
+      --accent-amber: #fbbf24;
+      --accent-rose: #fb7185;
+      --accent-indigo: #818cf8;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
+      --font-mono: "SFMono-Regular", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 8px;
+      --target-size: 24px;
+      --scrollbar-track: #0b1120;
+      --scrollbar-thumb: #3b4f70;
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    @media (pointer: coarse) {
+      :root {
+        --target-size: 40px;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-void);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      overflow-wrap: break-word;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Main responsive shell: fits exactly 100dvh on desktop (scrollH <= 720 at 1280x720) */
+    .app {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 338px;
+      block-size: 100dvh;
+      min-block-size: 0;
+      inline-size: 100%;
+      background:
+        radial-gradient(ellipse 75% 75% at 38% 45%, rgba(16, 36, 72, 0.35), transparent 70%),
+        linear-gradient(160deg, #050914 0%, #03060d 60%, #070b18 100%);
+    }
+
+    /* Simulation Stage */
+    .stage {
+      position: relative;
+      min-inline-size: 0;
+      min-block-size: 0;
+      overflow: hidden;
+      background: #04070f;
+      isolation: isolate;
+    }
+
+    #simCanvas {
+      display: block;
+      inline-size: 100%;
+      block-size: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    #simCanvas.dragging {
+      cursor: grabbing;
+    }
+
+    #simCanvas.hover-bob {
+      cursor: grab;
+    }
+
+    /* Floating Title & Live Telemetry HUD */
+    .hud-top {
+      position: absolute;
+      inset-block-start: max(12px, env(safe-area-inset-top, 0px));
+      inset-inline-start: max(14px, env(safe-area-inset-left, 0px));
+      inset-inline-end: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    .brand-badge {
+      background: rgba(6, 10, 22, 0.68);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-radius: var(--radius-md);
+      padding: 8px 12px;
+      max-inline-size: min(360px, 72%);
+    }
+
+    .brand-badge h1 {
+      margin: 0;
+      font-size: clamp(0.95rem, 0.86rem + 0.3vw, 1.12rem);
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-wrap: balance;
+      background: linear-gradient(92deg, #f8fafc 0%, #67e8f9 55%, #c084fc 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      line-height: 1.25;
+    }
+
+    .brand-sub {
+      margin: 2px 0 0;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      letter-spacing: 0.04em;
+    }
+
+    .hud-pills {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(6, 10, 22, 0.72);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .pill .k {
+      color: var(--text-muted);
+      font-size: 10px;
+    }
+
+    .pill-drift .v {
+      color: var(--accent-emerald);
+    }
+
+    .pill-drift.warn .v {
+      color: var(--accent-amber);
+    }
+
+    /* Phase Space Inset */
+    .phase-card {
+      position: absolute;
+      inset-inline-start: 14px;
+      inset-block-end: 62px;
+      inline-size: 158px;
+      background: rgba(6, 10, 22, 0.78);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      overflow: hidden;
+      z-index: 4;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .phase-card.hidden {
+      display: none;
+    }
+
+    .phase-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+
+    .phase-mode-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--accent-cyan);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      cursor: pointer;
+      padding: 2px 4px;
+      min-block-size: 20px;
+      min-inline-size: 20px;
+      border-radius: 4px;
+    }
+
+    .phase-mode-btn:hover {
+      background: rgba(34, 211, 238, 0.12);
+    }
+
+    .phase-mode-btn:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 1px;
+    }
+
+    #phaseCanvas {
+      display: block;
+      inline-size: 156px;
+      block-size: 132px;
+    }
+
+    /* Bottom Action Toolbar */
+    .stage-toolbar {
+      position: absolute;
+      inset-block-end: max(12px, env(safe-area-inset-bottom, 0px));
+      inset-inline-start: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 8px;
+      border-radius: 999px;
+      background: rgba(7, 12, 24, 0.82);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      z-index: 5;
+      max-inline-size: calc(100% - 20px);
+      flex-wrap: nowrap;
+    }
+
+    .tb-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: nowrap;
+    }
+
+    .btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-block-size: max(28px, var(--target-size));
+      min-inline-size: var(--target-size);
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: rgba(30, 41, 68, 0.65);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .btn:hover {
+      background: rgba(45, 62, 102, 0.85);
+      border-color: rgba(148, 163, 184, 0.35);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 2px;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.32), rgba(99, 102, 241, 0.34));
+      border-color: rgba(34, 211, 238, 0.55);
+      color: #e0f9ff;
+      font-weight: 600;
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.45), rgba(99, 102, 241, 0.46));
+    }
+
+    .btn-preset {
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 0 8px;
+      font-size: 11px;
+    }
+
+    .btn-preset:hover {
+      color: var(--text-primary);
+      background: rgba(148, 163, 184, 0.12);
+    }
+
+    .btn-preset.active {
+      background: rgba(34, 211, 238, 0.16);
+      border-color: rgba(34, 211, 238, 0.42);
+      color: #a5f3fc;
+    }
+
+    .toolbar-sep {
+      inline-size: 1px;
+      block-size: 18px;
+      background: var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .drag-hint {
+      position: absolute;
+      inset-inline-end: 14px;
+      inset-block-end: 62px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(6, 10, 22, 0.58);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      pointer-events: none;
+      z-index: 3;
+      transition: opacity 0.3s ease;
+    }
+
+    /* Right Sidebar Console */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      min-inline-size: 0;
+      min-block-size: 0;
+      background: var(--bg-panel);
+      border-inline-start: 1px solid var(--border-subtle);
+      padding: 10px 12px 10px;
+      gap: 8px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .sidebar {
+        scrollbar-width: auto;
+      }
+      .sidebar::-webkit-scrollbar {
+        width: 6px;
+      }
+      .sidebar::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 999px;
+      }
+      .sidebar::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+    }
+
+    /* Tabs */
+    .tab-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--radius-md);
+      background: rgba(4, 8, 18, 0.72);
+      border: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 8px;
+      min-block-size: max(28px, var(--target-size));
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: rgba(34, 211, 238, 0.15);
+      border-color: rgba(34, 211, 238, 0.35);
+      color: #ecfeff;
+    }
+
+    .tab-btn:hover:not([aria-selected="true"]) {
+      color: var(--text-primary);
+      background: rgba(148, 163, 184, 0.08);
+    }
+
+    .tab-btn:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 2px;
+    }
+
+    .tab-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-block-size: 0;
+      flex: 1 1 auto;
+    }
+
+    .tab-panel[hidden] {
+      display: none;
+    }
+
+    /* Cards inside sidebar */
+    .panel-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 9px 10px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-block-end: 6px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: #dbeafe;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .card-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--accent-emerald);
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      padding: 1px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    /* Energy Plot & Metrics */
+    .energy-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 5px;
+      margin-block-end: 6px;
+    }
+
+    .metric-box {
+      background: rgba(5, 9, 20, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.12);
+      border-radius: var(--radius-sm);
+      padding: 4px 6px;
+      min-inline-size: 0;
+    }
+
+    .metric-label {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .dot {
+      display: inline-block;
+      inline-size: 6px;
+      block-size: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #energyCanvas {
+      display: block;
+      inline-size: 100%;
+      block-size: 98px;
+      border-radius: 8px;
+      background: rgba(3, 6, 14, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .energy-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-block-start: 4px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      gap: 6px;
+    }
+
+    .drift-badge {
+      color: var(--accent-emerald);
+      font-weight: 600;
+    }
+
+    .drift-badge.warn {
+      color: var(--accent-amber);
+    }
+
+    /* Butterfly Effect Swatches */
+    .ensemble-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+
+    .swatches {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: nowrap;
+      min-inline-size: 0;
+    }
+
+    .swatch {
+      inline-size: 11px;
+      block-size: 11px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+    }
+
+    .ensemble-meta {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Controls Grid */
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px 11px;
+    }
+
+    .control-item {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-inline-size: 0;
+    }
+
+    .control-label-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 4px;
+    }
+
+    .control-label-row label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .control-value {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: #e0f2fe;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Native range slider styling (WebKit/Firefox separate blocks) */
+    input[type="range"].neon-slider {
+      --slider-track-size: 5px;
+      --slider-thumb-size: 14px;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: #25344f;
+      --slider-fill-color: #22d3ee;
+      --slider-thumb-color: #ecfeff;
+      --slider-direction: to right;
+      --attr-min: 0;
+      --attr-max: 100;
+      --control-value: 50;
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) /
+        (var(--attr-max) - var(--attr-min)) * 100%
+      );
+
+      appearance: none;
+      -webkit-appearance: none;
+      inline-size: 100%;
+      block-size: max(24px, var(--target-size));
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    input[type="range"].neon-slider.amber {
+      --slider-fill-color: #fbbf24;
+    }
+
+    input[type="range"].neon-slider.violet {
+      --slider-fill-color: #a855f7;
+    }
+
+    input[type="range"].neon-slider.emerald {
+      --slider-fill-color: #34d399;
+    }
+
+    input[type="range"].neon-slider.rose {
+      --slider-fill-color: #fb7185;
+    }
+
+    input[type="range"].neon-slider::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"].neon-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 0 8px rgba(34, 211, 238, 0.45);
+    }
+
+    input[type="range"].neon-slider::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"].neon-slider::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"].neon-slider::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid var(--slider-fill-color);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 0 8px rgba(34, 211, 238, 0.45);
+    }
+
+    input[type="range"].neon-slider:focus-visible {
+      outline: 2px solid var(--slider-fill-color);
+      outline-offset: 0px;
+      border-radius: 6px;
+    }
+
+    /* Toggle row */
+    .toggle-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-block-start: 2px;
+    }
+
+    .chip-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      min-block-size: max(26px, var(--target-size));
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(5, 10, 22, 0.65);
+      color: var(--text-secondary);
+      font-size: 11px;
+      cursor: pointer;
+      user-select: none;
+      flex: 1 1 auto;
+      justify-content: center;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .chip-toggle input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .chip-toggle:has(input:checked) {
+      background: rgba(34, 211, 238, 0.15);
+      border-color: rgba(34, 211, 238, 0.45);
+      color: #cffafe;
+    }
+
+    .chip-toggle:has(input:focus-visible) {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 2px;
+    }
+
+    /* Compact angle readout strip */
+    .angle-strip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+      padding: 6px 8px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      font-family: var(--font-mono);
+      font-size: 9.8px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .angle-strip > div {
+      overflow: hidden;
+      text-overflow: clip;
+      text-align: center;
+    }
+
+    .angle-strip strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .mini-note {
+      margin: 0;
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.4;
+      text-wrap: pretty;
+    }
+
+    /* Science Tab */
+    .science-block {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .science-block h2 {
+      margin: 0;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #7dd3fc;
+      text-wrap: balance;
+    }
+
+    .science-block p {
+      margin: 0;
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.46;
+      text-wrap: pretty;
+    }
+
+    .formula {
+      background: rgba(3, 6, 14, 0.78);
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      border-radius: var(--radius-sm);
+      padding: 6px 8px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1.46;
+      color: #e0f2fe;
+      overflow-x: auto;
+    }
+
+    .formula .muted {
+      color: var(--text-muted);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .btn, .tab-btn, .chip-toggle, .phase-card, .drag-hint {
+        transition: none;
+      }
+    }
+
+    /* Tablet & Mobile Responsive Layout */
+    @media (max-width: 959px) {
+      .app {
+        display: flex;
+        flex-direction: column;
+        block-size: auto;
+        min-block-size: 100dvh;
+      }
+
+      .stage {
+        block-size: clamp(360px, 56dvh, 470px);
+        flex-shrink: 0;
+      }
+
+      .sidebar {
+        border-inline-start: 0;
+        border-block-start: 1px solid var(--border-subtle);
+        overflow-y: visible;
+        padding: 10px 12px max(18px, env(safe-area-inset-bottom, 0px));
+      }
+
+      .hud-top {
+        inset-block-start: 8px;
+        inset-inline-start: 8px;
+        inset-inline-end: 8px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+      }
+
+      .brand-badge {
+        max-inline-size: 100%;
+        padding: 6px 10px;
+      }
+
+      .hud-pills {
+        justify-content: flex-start;
+      }
+
+      .stage-toolbar {
+        inset-block-end: 8px;
+        padding: 4px 6px;
+        gap: 4px;
+        flex-wrap: wrap;
+        justify-content: center;
+        border-radius: 14px;
+        inline-size: calc(100% - 16px);
+      }
+
+      .toolbar-sep {
+        display: none;
+      }
+
+      .btn {
+        padding: 0 8px;
+        font-size: 11px;
+        min-block-size: 30px;
+      }
+
+      .drag-hint {
+        display: none;
+      }
+
+      .phase-card {
+        inset-inline-start: 8px;
+        inset-block-end: 82px;
+        inline-size: 120px;
+      }
+
+      #phaseCanvas {
+        inline-size: 118px;
+        block-size: 96px;
+      }
+    }
+
+    @media (max-width: 480px) {
+      .brand-sub {
+        font-size: 9.5px;
+      }
+
+      .pill {
+        font-size: 10px;
+        padding: 3px 7px;
+      }
+
+      .phase-card {
+        display: none;
+      }
+
+      .phase-card.mobile-show {
+        display: block;
+      }
+
+      .controls-grid {
+        gap: 8px 10px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <main class="stage" aria-label="双摆物理仿真画布">
+      <canvas id="simCanvas" role="img" aria-label="双摆混沌与蝴蝶效应实时仿真动画，可拖拽摆球设置初始角度"></canvas>
+
+      <div class="hud-top">
+        <div class="brand-badge">
+          <h1>双摆混沌与蝴蝶效应模拟器</h1>
+          <p class="brand-sub">LAGRANGIAN · RK4 (h≤1ms) · Δθ₀ = 0.001 rad</p>
+        </div>
+        <div class="hud-pills" aria-live="off">
+          <div class="pill"><span class="k">t</span><span class="v" id="hudTime">0.00 s</span></div>
+          <div class="pill pill-drift" id="hudDriftPill"><span class="k">ΔE/E₀</span><span class="v" id="hudDrift">0.0000%</span></div>
+          <div class="pill"><span class="k">离散度</span><span class="v" id="hudSpread">0.004 rad</span></div>
+        </div>
+      </div>
+
+      <section class="phase-card" id="phaseCard" aria-label="相空间轨迹缩略图">
+        <div class="phase-head">
+          <span id="phaseTitle">θ₁–θ₂ 相空间</span>
+          <button type="button" class="phase-mode-btn" id="phaseModeBtn" title="切换相空间坐标" aria-label="切换相空间坐标">切换</button>
+        </div>
+        <canvas id="phaseCanvas" width="156" height="132"></canvas>
+      </section>
+
+      <div class="drag-hint" id="dragHint">拖拽任意摆球设定初角 · 松手释放 · Space 暂停</div>
+
+      <div class="stage-toolbar" role="toolbar" aria-label="仿真控制与预设">
+        <div class="tb-group">
+          <button type="button" class="btn btn-primary" id="playPauseBtn" aria-label="暂停仿真">⏸ 暂停</button>
+          <button type="button" class="btn" id="stepBtn" aria-label="单步推进">⏭ 单步</button>
+          <button type="button" class="btn" id="resetBtn" aria-label="重置初始状态">↺ 重置</button>
+          <button type="button" class="btn" id="clearTrailBtn" aria-label="清空轨迹">清空轨迹</button>
+        </div>
+        <span class="toolbar-sep" aria-hidden="true"></span>
+        <div class="tb-group">
+          <button type="button" class="btn btn-preset active" data-preset="chaos">混沌翻转</button>
+          <button type="button" class="btn btn-preset" data-preset="inverted">双高倒立</button>
+          <button type="button" class="btn btn-preset" data-preset="butterfly">水平双翼</button>
+          <button type="button" class="btn btn-preset" data-preset="harmonic">谐振小摆</button>
+        </div>
+      </div>
+    </main>
+
+    <aside class="sidebar" aria-label="参数控制与科学原理面板">
+      <div class="tab-bar" role="tablist" aria-label="面板视图切换">
+        <button type="button" class="tab-btn" id="tabControls" role="tab" aria-selected="true" aria-controls="panelControls">参数与能量</button>
+        <button type="button" class="tab-btn" id="tabScience" role="tab" aria-selected="false" aria-controls="panelScience">科普与方程</button>
+      </div>
+
+      <div class="tab-panel" id="panelControls" role="tabpanel" aria-labelledby="tabControls">
+        <section class="panel-card" aria-label="机械能守恒实时监控">
+          <div class="card-header">
+            <h2 class="card-title">机械能守恒曲线</h2>
+            <span class="card-tag">RK4 实时验证</span>
+          </div>
+          <div class="energy-grid" aria-live="off">
+            <div class="metric-box">
+              <div class="metric-label"><span class="dot" style="background:#22d3ee"></span>动能 T</div>
+              <div class="metric-val" id="valK">0.00 J</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label"><span class="dot" style="background:#fbbf24"></span>势能 V</div>
+              <div class="metric-val" id="valV">0.00 J</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label"><span class="dot" style="background:#34d399"></span>总能 E</div>
+              <div class="metric-val" id="valE">0.00 J</div>
+            </div>
+          </div>
+          <canvas id="energyCanvas" width="312" height="98" aria-label="动能势能总机械能随时间变化曲线"></canvas>
+          <div class="energy-foot" aria-live="off">
+            <span id="valE0">基准 E₀ = 0.000 J</span>
+            <span class="drift-badge" id="valDrift">漂移 +0.00000%</span>
+          </div>
+        </section>
+
+        <div class="ensemble-bar" aria-label="蝴蝶效应微差组图例">
+          <div class="swatches" id="swatchList"></div>
+          <span class="ensemble-meta" id="ensembleMeta">5 组 · 间距 0.001 rad</span>
+        </div>
+
+        <section class="panel-card" aria-label="物理参数与显示控制">
+          <div class="card-header">
+            <h2 class="card-title">动力学参数</h2>
+            <span style="font-family:var(--font-mono);font-size:10px;color:var(--text-muted)">守恒系统 · 零阻尼</span>
+          </div>
+          <div class="controls-grid">
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderL1">臂长 L₁</label>
+                <span class="control-value" id="outL1">1.00 m</span>
+              </div>
+              <input class="neon-slider" id="sliderL1" type="range" min="0.40" max="1.80" step="0.05" value="1.00">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderL2">臂长 L₂</label>
+                <span class="control-value" id="outL2">1.00 m</span>
+              </div>
+              <input class="neon-slider" id="sliderL2" type="range" min="0.40" max="1.80" step="0.05" value="1.00">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderM1">质量 m₁</label>
+                <span class="control-value" id="outM1">1.00 kg</span>
+              </div>
+              <input class="neon-slider amber" id="sliderM1" type="range" min="0.20" max="4.00" step="0.10" value="1.00">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderM2">质量 m₂</label>
+                <span class="control-value" id="outM2">1.00 kg</span>
+              </div>
+              <input class="neon-slider amber" id="sliderM2" type="range" min="0.20" max="4.00" step="0.10" value="1.00">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderG">重力 g</label>
+                <span class="control-value" id="outG">9.81 m/s²</span>
+              </div>
+              <input class="neon-slider rose" id="sliderG" type="range" min="1.00" max="25.00" step="0.01" value="9.81">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderCount">微差数量</label>
+                <span class="control-value" id="outCount">5 组</span>
+              </div>
+              <input class="neon-slider violet" id="sliderCount" type="range" min="1" max="10" step="1" value="5">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderTrail">轨迹长度</label>
+                <span class="control-value" id="outTrail">680 点</span>
+              </div>
+              <input class="neon-slider emerald" id="sliderTrail" type="range" min="100" max="1600" step="20" value="680">
+            </div>
+
+            <div class="control-item">
+              <div class="control-label-row">
+                <label for="sliderSpeed">播放速度</label>
+                <span class="control-value" id="outSpeed">1.00×</span>
+              </div>
+              <input class="neon-slider" id="sliderSpeed" type="range" min="0.10" max="2.50" step="0.05" value="1.00">
+            </div>
+          </div>
+
+          <div class="toggle-row" style="margin-block-start:8px;">
+            <label class="chip-toggle"><input type="checkbox" id="toggleRods" checked>显示摆臂</label>
+            <label class="chip-toggle"><input type="checkbox" id="toggleGlow" checked>霓虹辉光</label>
+            <label class="chip-toggle"><input type="checkbox" id="togglePhase" checked>相空间图</label>
+          </div>
+        </section>
+
+        <div class="angle-strip" aria-live="off">
+          <div>θ₁: <strong id="valT1">132.0°</strong> · ω₁: <strong id="valW1">0.00</strong></div>
+          <div>θ₂: <strong id="valT2">152.0°</strong> · ω₂: <strong id="valW2">0.00</strong></div>
+        </div>
+
+        <p class="mini-note">
+          绿色水平直线代表总机械能 E = T + V 高度守恒；对比 1–10 组初始角仅相差 0.001 rad（≈0.057°）的双摆，数秒内即发生指数级分叉。
+        </p>
+      </div>
+
+      <div class="tab-panel" id="panelScience" role="tabpanel" aria-labelledby="tabScience" hidden>
+        <section class="science-block">
+          <h2>1. 严格拉格朗日动力学方程</h2>
+          <p>设 θ₁、θ₂ 为摆臂相对铅垂向下的夹角，Δ = θ₁ − θ₂，M = m₁ + m₂，以最低点为势能零点，系统拉格朗日量为 L = T − V：</p>
+          <div class="formula">
+            T = ½m₁L₁²ω₁² + ½m₂[L₁²ω₁² + L₂²ω₂² + 2L₁L₂ω₁ω₂cosΔ]<br>
+            V = MgL₁(1 − cosθ₁) + m₂gL₂(1 − cosθ₂)<br>
+            <span class="muted">D = 2m₁ + m₂ − m₂cos(2Δ) &gt; 0</span><br>
+            α₁ = [−g(2m₁+m₂)sinθ₁ − m₂gsin(θ₁−2θ₂) − 2m₂sinΔ(ω₂²L₂ + ω₁²L₁cosΔ)] / (L₁D)<br>
+            α₂ = 2sinΔ[Mω₁²L₁ + Mgcosθ₁ + m₂ω₂²L₂cosΔ] / (L₂D)
+          </div>
+        </section>
+
+        <section class="science-block">
+          <h2>2. 四阶龙格-库塔法（RK4）与自适应子步</h2>
+          <p>欧拉法（局部误差 O(h²)）在强非线性双摆中会迅速注入虚假能量，导致摆球越甩越快甚至发散爆炸。本模拟器采用经典 RK4（局部误差 O(h⁵)，全局 O(h⁴)），并依据瞬时角速度动态加密步长（基础 h ≤ 0.001 s），长时间运行下总机械能漂移通常维持在 10⁻⁶% 量级。</p>
+          <div class="formula">
+            k₁ = f(yₙ),&nbsp; k₂ = f(yₙ + ½hk₁)<br>
+            k₃ = f(yₙ + ½hk₂),&nbsp; k₄ = f(yₙ + hk₃)<br>
+            yₙ₊₁ = yₙ + (h/6)(k₁ + 2k₂ + 2k₃ + k₄)
+          </div>
+        </section>
+
+        <section class="science-block">
+          <h2>3. 蝴蝶效应与混沌可预测性</h2>
+          <p>双摆完全遵循确定性牛顿/拉格朗日定律（零随机噪声），但高能初态下系统存在正的李雅普诺夫指数 λ &gt; 0：相邻轨迹间距按 |δ(t)| ≈ |δ₀|·e^(λt) 指数放大。这里相邻双摆初始角仅相差 0.001 rad（约 0.057°），切换“谐振小摆”预设可直观对比规则准周期运动与混沌的分界。</p>
+        </section>
+
+        <section class="science-block">
+          <h2>快捷键与交互技巧</h2>
+          <p>直接拖拽第一或第二颗摆球即可设定初角（松手释放）；<strong>Space</strong> 暂停/继续，<strong>R</strong> 重置，<strong>C</strong> 清空轨迹；点击左下角相空间窗口可切换 θ₁–θ₂ 相环面与 θ₂–ω₂ 相平面。</p>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+  (() => {
+    'use strict';
+
+    // Curated high-contrast spectral neon gradients (headRGB, tailRGB, swatchHex)
+    const NEON_PALETTE = [
+      { name: '电光青', hex: '#00f5ff', head: [0, 245, 255], tail: [56, 189, 248] },
+      { name: '靛蓝紫', hex: '#6366f1', head: [129, 140, 248], tail: [99, 102, 241] },
+      { name: '霓虹玫', hex: '#f43f5e', head: [255, 86, 128], tail: [244, 63, 94] },
+      { name: '流光金', hex: '#fbbf24', head: [254, 240, 138], tail: [245, 158, 11] },
+      { name: '镭射翠', hex: '#10b981', head: [52, 211, 153], tail: [16, 185, 129] },
+      { name: '等离子粉', hex: '#e879f9', head: [240, 171, 252], tail: [192, 132, 252] },
+      { name: '极光天', hex: '#38bdf8', head: [125, 211, 252], tail: [14, 165, 233] },
+      { name: '熔岩橙', hex: '#fb923c', head: [253, 186, 116], tail: [234, 88, 12] },
+      { name: '酸柠绿', hex: '#a3e635', head: [217, 249, 157], tail: [132, 204, 22] },
+      { name: '暮光紫', hex: '#a855f7', head: [216, 180, 254], tail: [126, 34, 206] }
+    ];
+
+    const PRESETS = {
+      chaos: { label: '混沌翻转', t1Deg: 132, t2Deg: 152, w1: 0, w2: 0 },
+      inverted: { label: '双高倒立', t1Deg: 175, t2Deg: 175, w1: 0, w2: 0 },
+      butterfly: { label: '水平双翼', t1Deg: 90, t2Deg: 135, w1: 0, w2: 0 },
+      harmonic: { label: '谐振小摆', t1Deg: 28, t2Deg: -18, w1: 0, w2: 0 }
+    };
+
+    const DELTA_THETA_INIT = 0.001; // exact 0.001 rad spacing
+    const MAX_TRAIL_CAPACITY = 1600;
+    const MAX_ENERGY_SAMPLES = 280;
+    const MAX_PHASE_POINTS = 360;
+    const TRAIL_BUCKETS = 32;
+    const DEG = Math.PI / 180;
+
+    // Application state
+    const params = {
+      L1: 1.0,
+      L2: 1.0,
+      m1: 1.0,
+      m2: 1.0,
+      g: 9.81,
+      count: 5,
+      trailLen: 680,
+      speed: 1.0,
+      showRods: true,
+      showGlow: true,
+      showPhase: true
+    };
+
+    const sim = {
+      running: true,
+      simTime: 0,
+      baseT1: PRESETS.chaos.t1Deg * DEG,
+      baseT2: PRESETS.chaos.t2Deg * DEG,
+      baseW1: 0,
+      baseW2: 0,
+      activePreset: 'chaos',
+      pendulums: [],
+      e0: 0,
+      energyHistory: [],
+      energyAccum: 0,
+      phaseMode: 'torus', // 'torus' (θ1-θ2) or 'p2' (θ2-ω2)
+      dragBob: 0, // 0 none, 1 bob1, 2 bob2
+      hoverBob: 0,
+      wasRunningBeforeDrag: true,
+      trailSampleAccum: 0,
+      phaseSampleAccum: 0,
+      maxDriftPct: 0
+    };
+
+    // Canvas references & view metrics
+    const simCanvas = document.getElementById('simCanvas');
+    const simCtx = simCanvas.getContext('2d', { alpha: false });
+    const energyCanvas = document.getElementById('energyCanvas');
+    const energyCtx = energyCanvas.getContext('2d');
+    const phaseCanvas = document.getElementById('phaseCanvas');
+    const phaseCtx = phaseCanvas.getContext('2d');
+
+    const view = {
+      w: 940,
+      h: 720,
+      dpr: 1,
+      originX: 470,
+      originY: 320,
+      pxPerMeter: 140
+    };
+
+    // Deterministic ambient dust/starfield background points
+    const starPoints = Array.from({ length: 82 }, (_, i) => {
+      const s1 = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
+      const s2 = Math.sin(i * 78.233 + 1.234) * 19642.3491;
+      const s3 = Math.sin(i * 39.425 + 9.876) * 28412.1173;
+      return {
+        x: s1 - Math.floor(s1),
+        y: s2 - Math.floor(s2),
+        r: 0.55 + (s3 - Math.floor(s3)) * 1.1,
+        a: 0.08 + (s3 - Math.floor(s3)) * 0.22
+      };
+    });
+
+    // DOM elements
+    const el = {
+      hudTime: document.getElementById('hudTime'),
+      hudDrift: document.getElementById('hudDrift'),
+      hudDriftPill: document.getElementById('hudDriftPill'),
+      hudSpread: document.getElementById('hudSpread'),
+      phaseCard: document.getElementById('phaseCard'),
+      phaseTitle: document.getElementById('phaseTitle'),
+      phaseModeBtn: document.getElementById('phaseModeBtn'),
+      dragHint: document.getElementById('dragHint'),
+      playPauseBtn: document.getElementById('playPauseBtn'),
+      stepBtn: document.getElementById('stepBtn'),
+      resetBtn: document.getElementById('resetBtn'),
+      clearTrailBtn: document.getElementById('clearTrailBtn'),
+      presetBtns: Array.from(document.querySelectorAll('.btn-preset')),
+      tabControls: document.getElementById('tabControls'),
+      tabScience: document.getElementById('tabScience'),
+      panelControls: document.getElementById('panelControls'),
+      panelScience: document.getElementById('panelScience'),
+      valK: document.getElementById('valK'),
+      valV: document.getElementById('valV'),
+      valE: document.getElementById('valE'),
+      valE0: document.getElementById('valE0'),
+      valDrift: document.getElementById('valDrift'),
+      valT1: document.getElementById('valT1'),
+      valT2: document.getElementById('valT2'),
+      valW1: document.getElementById('valW1'),
+      valW2: document.getElementById('valW2'),
+      swatchList: document.getElementById('swatchList'),
+      ensembleMeta: document.getElementById('ensembleMeta'),
+      sliderL1: document.getElementById('sliderL1'),
+      sliderL2: document.getElementById('sliderL2'),
+      sliderM1: document.getElementById('sliderM1'),
+      sliderM2: document.getElementById('sliderM2'),
+      sliderG: document.getElementById('sliderG'),
+      sliderCount: document.getElementById('sliderCount'),
+      sliderTrail: document.getElementById('sliderTrail'),
+      sliderSpeed: document.getElementById('sliderSpeed'),
+      outL1: document.getElementById('outL1'),
+      outL2: document.getElementById('outL2'),
+      outM1: document.getElementById('outM1'),
+      outM2: document.getElementById('outM2'),
+      outG: document.getElementById('outG'),
+      outCount: document.getElementById('outCount'),
+      outTrail: document.getElementById('outTrail'),
+      outSpeed: document.getElementById('outSpeed'),
+      toggleRods: document.getElementById('toggleRods'),
+      toggleGlow: document.getElementById('toggleGlow'),
+      togglePhase: document.getElementById('togglePhase')
+    };
+
+    // Exact double-pendulum ring buffer factory
+    function createPendulum(index, t1, t2, w1, w2) {
+      return {
+        index,
+        t1, t2, w1, w2,
+        palette: NEON_PALETTE[index % NEON_PALETTE.length],
+        // Pre-allocated typed ring buffer in physical meter coordinates (x2, y2)
+        trailX: new Float32Array(MAX_TRAIL_CAPACITY),
+        trailY: new Float32Array(MAX_TRAIL_CAPACITY),
+        trailHead: 0,
+        trailCount: 0,
+        // Phase-space ring buffer
+        phaseA: new Float32Array(MAX_PHASE_POINTS),
+        phaseB: new Float32Array(MAX_PHASE_POINTS),
+        phaseHead: 0,
+        phaseCount: 0
+      };
+    }
+
+    function pushTrailPoint(p) {
+      const x2 = params.L1 * Math.sin(p.t1) + params.L2 * Math.sin(p.t2);
+      const y2 = params.L1 * Math.cos(p.t1) + params.L2 * Math.cos(p.t2);
+      const idx = p.trailHead;
+      p.trailX[idx] = x2;
+      p.trailY[idx] = y2;
+      p.trailHead = (idx + 1) % MAX_TRAIL_CAPACITY;
+      if (p.trailCount < MAX_TRAIL_CAPACITY) p.trailCount++;
+    }
+
+    function pushPhasePoint(p) {
+      const idx = p.phaseHead;
+      p.phaseA[idx] = wrapPi(p.t1);
+      p.phaseB[idx] = sim.phaseMode === 'torus' ? wrapPi(p.t2) : p.w2;
+      p.phaseHead = (idx + 1) % MAX_PHASE_POINTS;
+      if (p.phaseCount < MAX_PHASE_POINTS) p.phaseCount++;
+    }
+
+    function clearAllTrails() {
+      for (const p of sim.pendulums) {
+        p.trailHead = 0;
+        p.trailCount = 0;
+        pushTrailPoint(p);
+      }
+    }
+
+    function clearAllPhase() {
+      for (const p of sim.pendulums) {
+        p.phaseHead = 0;
+        p.phaseCount = 0;
+        pushPhasePoint(p);
+      }
+    }
+
+    function wrapPi(angle) {
+      let a = (angle + Math.PI) % (2 * Math.PI);
+      if (a < 0) a += 2 * Math.PI;
+      return a - Math.PI;
+    }
+
+    // Exact Lagrangian angular accelerations for double pendulum
+    // State: (t1, t2, w1, w2)
+    function computeDerivatives(t1, t2, w1, w2, out) {
+      const { L1, L2, m1, m2, g } = params;
+      const delta = t1 - t2;
+      const sinD = Math.sin(delta);
+      const cosD = Math.cos(delta);
+      const M = m1 + m2;
+      const denom = 2 * m1 + m2 - m2 * Math.cos(2 * delta); // strictly > 0 since m1 > 0
+
+      const a1 = (
+        -g * (2 * m1 + m2) * Math.sin(t1)
+        - m2 * g * Math.sin(t1 - 2 * t2)
+        - 2 * sinD * m2 * (w2 * w2 * L2 + w1 * w1 * L1 * cosD)
+      ) / (L1 * denom);
+
+      const a2 = (
+        2 * sinD * (
+          w1 * w1 * L1 * M
+          + g * M * Math.cos(t1)
+          + w2 * w2 * L2 * m2 * cosD
+        )
+      ) / (L2 * denom);
+
+      out[0] = w1;
+      out[1] = w2;
+      out[2] = a1;
+      out[3] = a2;
+    }
+
+    // Scratch arrays for zero-allocation RK4
+    const k1 = new Float64Array(4);
+    const k2 = new Float64Array(4);
+    const k3 = new Float64Array(4);
+    const k4 = new Float64Array(4);
+
+    // Classical 4th-order Runge-Kutta integration step (zero Euler!)
+    function rk4Step(p, h) {
+      const t1 = p.t1, t2 = p.t2, w1 = p.w1, w2 = p.w2;
+      const hh = 0.5 * h;
+
+      computeDerivatives(t1, t2, w1, w2, k1);
+      computeDerivatives(
+        t1 + hh * k1[0],
+        t2 + hh * k1[1],
+        w1 + hh * k1[2],
+        w2 + hh * k1[3],
+        k2
+      );
+      computeDerivatives(
+        t1 + hh * k2[0],
+        t2 + hh * k2[1],
+        w1 + hh * k2[2],
+        w2 + hh * k2[3],
+        k3
+      );
+      computeDerivatives(
+        t1 + h * k3[0],
+        t2 + h * k3[1],
+        w1 + h * k3[2],
+        w2 + h * k3[3],
+        k4
+      );
+
+      const s = h / 6;
+      const nt1 = t1 + s * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]);
+      const nt2 = t2 + s * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]);
+      const nw1 = w1 + s * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]);
+      const nw2 = w2 + s * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3]);
+
+      if (Number.isFinite(nt1) && Number.isFinite(nt2) && Number.isFinite(nw1) && Number.isFinite(nw2)) {
+        // Keep angles bounded cleanly to protect floating-point precision over hours of runtime
+        p.t1 = Math.abs(nt1) > 100 * Math.PI ? wrapPi(nt1) : nt1;
+        p.t2 = Math.abs(nt2) > 100 * Math.PI ? wrapPi(nt2) : nt2;
+        p.w1 = nw1;
+        p.w2 = nw2;
+      }
+    }
+
+    // Exact kinetic, potential (zero at bottom equilibrium), and total mechanical energy
+    function computeEnergy(p) {
+      const { L1, L2, m1, m2, g } = params;
+      const { t1, t2, w1, w2 } = p;
+      const v1Sq = L1 * L1 * w1 * w1;
+      const v2Sq = v1Sq + L2 * L2 * w2 * w2 + 2 * L1 * L2 * w1 * w2 * Math.cos(t1 - t2);
+      const K = 0.5 * m1 * v1Sq + 0.5 * m2 * v2Sq;
+      const V = (m1 + m2) * g * L1 * (1 - Math.cos(t1)) + m2 * g * L2 * (1 - Math.cos(t2));
+      return { K, V, E: K + V };
+    }
+
+    function reanchorEnergy() {
+      if (!sim.pendulums.length) return;
+      const en = computeEnergy(sim.pendulums[0]);
+      sim.e0 = en.E;
+      sim.maxDriftPct = 0;
+      sim.energyHistory = [{ t: sim.simTime, K: en.K, V: en.V, E: en.E }];
+      sim.energyAccum = 0;
+    }
+
+    function rebuildEnsemble() {
+      sim.pendulums = [];
+      for (let i = 0; i < params.count; i++) {
+        const t1 = sim.baseT1 + i * DELTA_THETA_INIT;
+        const p = createPendulum(i, t1, sim.baseT2, sim.baseW1, sim.baseW2);
+        pushTrailPoint(p);
+        pushPhasePoint(p);
+        sim.pendulums.push(p);
+      }
+      sim.simTime = 0;
+      sim.trailSampleAccum = 0;
+      sim.phaseSampleAccum = 0;
+      reanchorEnergy();
+      renderSwatches();
+      updateReadouts();
+    }
+
+    function advancePhysics(dtSim) {
+      if (dtSim <= 0 || !sim.pendulums.length) return;
+
+      const trailInterval = 0.0065;
+      const phaseInterval = 0.016;
+      const energyInterval = 0.045;
+      const chunkMax = 0.008;
+      let remaining = dtSim;
+
+      while (remaining > 1e-12) {
+        const chunk = Math.min(remaining, chunkMax);
+        remaining -= chunk;
+
+        // Estimate max angular speed & acceleration across ensemble for tight RK4 stability
+        let maxOmega = 0;
+        let maxAlpha = 0;
+        for (let i = 0; i < sim.pendulums.length; i++) {
+          const p = sim.pendulums[i];
+          const om = Math.max(Math.abs(p.w1), Math.abs(p.w2));
+          if (om > maxOmega) maxOmega = om;
+          computeDerivatives(p.t1, p.t2, p.w1, p.w2, k1);
+          const al = Math.max(Math.abs(k1[2]), Math.abs(k1[3]));
+          if (al > maxAlpha) maxAlpha = al;
+        }
+
+        const targetH = Math.min(0.001, 0.014 / (1 + maxOmega + Math.sqrt(maxAlpha) * 0.45));
+        const steps = Math.min(64, Math.max(1, Math.ceil(chunk / targetH)));
+        const h = chunk / steps;
+
+        for (let s = 0; s < steps; s++) {
+          for (let i = 0; i < sim.pendulums.length; i++) {
+            rk4Step(sim.pendulums[i], h);
+          }
+
+          sim.simTime += h;
+          sim.trailSampleAccum += h;
+          sim.phaseSampleAccum += h;
+          sim.energyAccum += h;
+
+          if (sim.trailSampleAccum >= trailInterval) {
+            sim.trailSampleAccum -= trailInterval;
+            for (let i = 0; i < sim.pendulums.length; i++) {
+              pushTrailPoint(sim.pendulums[i]);
+            }
+          }
+
+          if (sim.phaseSampleAccum >= phaseInterval) {
+            sim.phaseSampleAccum -= phaseInterval;
+            for (let i = 0; i < sim.pendulums.length; i++) {
+              pushPhasePoint(sim.pendulums[i]);
+            }
+          }
+
+          if (sim.energyAccum >= energyInterval) {
+            sim.energyAccum -= energyInterval;
+            const en = computeEnergy(sim.pendulums[0]);
+            sim.energyHistory.push({ t: sim.simTime, K: en.K, V: en.V, E: en.E });
+            if (sim.energyHistory.length > MAX_ENERGY_SAMPLES) {
+              sim.energyHistory.shift();
+            }
+          }
+        }
+      }
+    }
+
+    function updateLayoutMetrics() {
+      const rect = simCanvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      view.w = Math.max(200, Math.round(rect.width));
+      view.h = Math.max(200, Math.round(rect.height));
+      view.dpr = dpr;
+
+      simCanvas.width = Math.round(view.w * dpr);
+      simCanvas.height = Math.round(view.h * dpr);
+      simCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // Fit full possible arm reach (L1 + L2) cleanly inside safe canvas area
+      const reach = params.L1 + params.L2;
+      const verticalPad = view.w < 600 ? 112 : 98;
+      const usableW = Math.max(120, view.w - 70);
+      const usableH = Math.max(120, view.h - verticalPad);
+      const maxRadiusPx = Math.min(usableW * 0.45, usableH * 0.46);
+      view.pxPerMeter = maxRadiusPx / reach;
+      view.originX = view.w * 0.5;
+      view.originY = view.h * (view.w < 600 ? 0.48 : 0.49);
+
+      // High-DPI energy canvas
+      const eRect = energyCanvas.getBoundingClientRect();
+      if (eRect.width > 10 && eRect.height > 10) {
+        energyCanvas.width = Math.round(eRect.width * dpr);
+        energyCanvas.height = Math.round(eRect.height * dpr);
+        energyCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      // High-DPI phase canvas
+      const pRect = phaseCanvas.getBoundingClientRect();
+      if (pRect.width > 10 && pRect.height > 10) {
+        phaseCanvas.width = Math.round(pRect.width * dpr);
+        phaseCanvas.height = Math.round(pRect.height * dpr);
+        phaseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+
+    function getBobScreenCoords(p) {
+      const s = view.pxPerMeter;
+      const x1 = view.originX + params.L1 * Math.sin(p.t1) * s;
+      const y1 = view.originY + params.L1 * Math.cos(p.t1) * s;
+      const x2 = x1 + params.L2 * Math.sin(p.t2) * s;
+      const y2 = y1 + params.L2 * Math.cos(p.t2) * s;
+      return { x1, y1, x2, y2 };
+    }
+
+    function getBobRadius(mass, isSecondary) {
+      const scale = view.w < 600 ? 0.85 : 1.0;
+      const base = isSecondary ? 7.8 : 6.4;
+      return (base + Math.pow(mass, 0.38) * 3.1) * scale;
+    }
+
+    function renderSwatches() {
+      el.swatchList.innerHTML = '';
+      for (let i = 0; i < params.count; i++) {
+        const pal = NEON_PALETTE[i % NEON_PALETTE.length];
+        const dot = document.createElement('span');
+        dot.className = 'swatch';
+        dot.style.background = pal.hex;
+        dot.style.boxShadow = `0 0 6px ${pal.hex}`;
+        dot.title = `#${i + 1} ${pal.name} (+${(i * DELTA_THETA_INIT).toFixed(3)} rad)`;
+        el.swatchList.appendChild(dot);
+      }
+      el.ensembleMeta.textContent = `${params.count} 组 · Δθ₀ = 0.001 rad`;
+    }
+
+    function renderMainScene() {
+      const ctx = simCtx;
+      const { w, h, originX, originY, pxPerMeter } = view;
+
+      // Deep observatory backdrop
+      const bg = ctx.createRadialGradient(
+        originX, originY, 10,
+        originX, originY, Math.max(w, h) * 0.78
+      );
+      bg.addColorStop(0, '#0c1730');
+      bg.addColorStop(0.42, '#060b18');
+      bg.addColorStop(1, '#02040a');
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle starfield dust
+      ctx.fillStyle = '#c8dcff';
+      for (let i = 0; i < starPoints.length; i++) {
+        const st = starPoints[i];
+        ctx.globalAlpha = st.a;
+        ctx.beginPath();
+        ctx.arc(st.x * w, st.y * h, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Polar reference rings & crosshairs
+      const r1 = params.L1 * pxPerMeter;
+      const rMax = (params.L1 + params.L2) * pxPerMeter;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = 1;
+
+      // Crosshairs
+      ctx.beginPath();
+      ctx.moveTo(originX - rMax - 18, originY);
+      ctx.lineTo(originX + rMax + 18, originY);
+      ctx.moveTo(originX, originY - rMax - 18);
+      ctx.lineTo(originX, originY + rMax + 18);
+      ctx.stroke();
+
+      // Inner L1 dashed ring
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.arc(originX, originY, r1, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Outer L1+L2 reach ring with slight cyan tint
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
+      ctx.beginPath();
+      ctx.arc(originX, originY, rMax, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 30-degree precision tick marks around outer circle
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+      for (let deg = 0; deg < 360; deg += 30) {
+        const rad = deg * DEG;
+        const len = deg % 90 === 0 ? 8 : 4;
+        ctx.beginPath();
+        ctx.moveTo(originX + (rMax - len) * Math.sin(rad), originY + (rMax - len) * Math.cos(rad));
+        ctx.lineTo(originX + (rMax + 2) * Math.sin(rad), originY + (rMax + 2) * Math.cos(rad));
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Render smooth neon fading trails (bucketed for locked 60 FPS with additive glow)
+      const maxLen = Math.min(params.trailLen, MAX_TRAIL_CAPACITY);
+      const count = sim.pendulums.length;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (params.showGlow) {
+        ctx.globalCompositeOperation = 'lighter';
+      }
+
+      for (let pi = count - 1; pi >= 0; pi--) {
+        const p = sim.pendulums[pi];
+        const drawPts = Math.min(p.trailCount, maxLen);
+        if (drawPts < 2) continue;
+
+        const oldest = (p.trailHead - drawPts + MAX_TRAIL_CAPACITY) % MAX_TRAIL_CAPACITY;
+        const segTotal = drawPts - 1;
+        const buckets = Math.min(TRAIL_BUCKETS, segTotal);
+        const { head, tail } = p.palette;
+        const densityScale = count > 7 ? 0.56 : (count > 5 ? 0.68 : (count > 3 ? 0.80 : 1.0));
+
+        for (let b = 0; b < buckets; b++) {
+          const s0 = Math.floor((b * segTotal) / buckets);
+          const s1 = Math.floor(((b + 1) * segTotal) / buckets);
+          if (s1 <= s0) continue;
+
+          const tNorm = (b + 0.6) / buckets; // 0 = oldest tail, 1 = newest head
+          const ease = tNorm * tNorm;
+          const cr = Math.round(tail[0] + (head[0] - tail[0]) * tNorm);
+          const cg = Math.round(tail[1] + (head[1] - tail[1]) * tNorm);
+          const cb = Math.round(tail[2] + (head[2] - tail[2]) * tNorm);
+
+          ctx.lineCap = b === buckets - 1 ? 'round' : 'butt';
+          ctx.beginPath();
+          let i0 = (oldest + s0) % MAX_TRAIL_CAPACITY;
+          let xPrev = originX + p.trailX[i0] * pxPerMeter;
+          let yPrev = originY + p.trailY[i0] * pxPerMeter;
+          ctx.moveTo(xPrev, yPrev);
+          if (s1 - s0 === 1) {
+            const i1 = (oldest + s1) % MAX_TRAIL_CAPACITY;
+            ctx.lineTo(originX + p.trailX[i1] * pxPerMeter, originY + p.trailY[i1] * pxPerMeter);
+          } else {
+            for (let s = s0 + 1; s < s1; s++) {
+              const bi = (oldest + s) % MAX_TRAIL_CAPACITY;
+              const xc = originX + p.trailX[bi] * pxPerMeter;
+              const yc = originY + p.trailY[bi] * pxPerMeter;
+              ctx.quadraticCurveTo(xPrev, yPrev, 0.5 * (xPrev + xc), 0.5 * (yPrev + yc));
+              xPrev = xc;
+              yPrev = yc;
+            }
+            const iEnd = (oldest + s1) % MAX_TRAIL_CAPACITY;
+            ctx.lineTo(originX + p.trailX[iEnd] * pxPerMeter, originY + p.trailY[iEnd] * pxPerMeter);
+          }
+
+          if (params.showGlow) {
+            // Soft outer neon halo pass (no costly shadowBlur)
+            ctx.strokeStyle = `rgba(${cr},${cg},${cb},${(0.025 + 0.19 * ease) * densityScale})`;
+            ctx.lineWidth = 2.4 + 5.6 * tNorm;
+            ctx.stroke();
+
+            // Crisp luminous inner ribbon pass
+            const coreAlpha = (0.07 + 0.72 * ease) * densityScale;
+            ctx.strokeStyle = `rgba(${Math.min(255, cr + 28)},${Math.min(255, cg + 28)},${Math.min(255, cb + 28)},${coreAlpha})`;
+            ctx.lineWidth = 0.8 + 1.85 * tNorm;
+            ctx.stroke();
+          } else {
+            ctx.strokeStyle = `rgba(${cr},${cg},${cb},${(0.1 + 0.82 * ease) * densityScale})`;
+            ctx.lineWidth = 0.9 + 2.0 * tNorm;
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+
+      // Render pendulum arms (draw secondary pendulums first, primary #0 crispest on top)
+      const rBob1 = getBobRadius(params.m1, false);
+      const rBob2 = getBobRadius(params.m2, true);
+
+      if (params.showRods) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        for (let pi = count - 1; pi >= 0; pi--) {
+          const p = sim.pendulums[pi];
+          const pos = getBobScreenCoords(p);
+          const isPrimary = pi === 0;
+          const alpha = isPrimary ? 0.85 : Math.max(0.28, 0.56 - count * 0.025);
+          const [hr, hg, hb] = p.palette.head;
+
+          // Subtle outer glow on primary arm
+          if (isPrimary && params.showGlow) {
+            ctx.strokeStyle = `rgba(${hr},${hg},${hb},0.22)`;
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.moveTo(originX, originY);
+            ctx.lineTo(pos.x1, pos.y1);
+            ctx.lineTo(pos.x2, pos.y2);
+            ctx.stroke();
+          }
+
+          ctx.strokeStyle = isPrimary
+            ? 'rgba(226, 238, 255, 0.88)'
+            : `rgba(${hr},${hg},${hb},${alpha})`;
+          ctx.lineWidth = isPrimary ? 2.4 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(originX, originY);
+          ctx.lineTo(pos.x1, pos.y1);
+          ctx.lineTo(pos.x2, pos.y2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Render pivot mount
+      ctx.save();
+      const pivotGrad = ctx.createRadialGradient(originX - 1.5, originY - 1.5, 1, originX, originY, 9);
+      pivotGrad.addColorStop(0, '#f8fafc');
+      pivotGrad.addColorStop(0.55, '#64748b');
+      pivotGrad.addColorStop(1, '#1e293b');
+      ctx.fillStyle = pivotGrad;
+      ctx.beginPath();
+      ctx.arc(originX, originY, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(originX, originY, 10.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // Render bobs
+      for (let pi = count - 1; pi >= 0; pi--) {
+        const p = sim.pendulums[pi];
+        const pos = getBobScreenCoords(p);
+        const [hr, hg, hb] = p.palette.head;
+        const isPrimary = pi === 0;
+
+        // First bob m1 (slightly smaller, rings subtly)
+        if (params.showRods || isPrimary || sim.dragBob === 1 || sim.hoverBob === 1) {
+          ctx.save();
+          if (params.showGlow) {
+            const halo1 = ctx.createRadialGradient(pos.x1, pos.y1, 1, pos.x1, pos.y1, rBob1 * 2.1);
+            halo1.addColorStop(0, `rgba(${hr},${hg},${hb},${isPrimary ? 0.55 : 0.25})`);
+            halo1.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
+            ctx.fillStyle = halo1;
+            ctx.beginPath();
+            ctx.arc(pos.x1, pos.y1, rBob1 * 2.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          const g1 = ctx.createRadialGradient(
+            pos.x1 - rBob1 * 0.28, pos.y1 - rBob1 * 0.28, 1,
+            pos.x1, pos.y1, rBob1
+          );
+          g1.addColorStop(0, '#ffffff');
+          g1.addColorStop(0.42, `rgba(${hr},${hg},${hb},0.96)`);
+          g1.addColorStop(1, `rgba(${p.palette.tail[0]},${p.palette.tail[1]},${p.palette.tail[2]},0.85)`);
+          ctx.fillStyle = g1;
+          ctx.beginPath();
+          ctx.arc(pos.x1, pos.y1, isPrimary ? rBob1 : rBob1 * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Second bob m2 (luminous star tip)
+        ctx.save();
+        if (params.showGlow) {
+          const halo2 = ctx.createRadialGradient(pos.x2, pos.y2, 1, pos.x2, pos.y2, rBob2 * 2.9);
+          halo2.addColorStop(0, `rgba(${hr},${hg},${hb},${isPrimary ? 0.8 : 0.55})`);
+          halo2.addColorStop(0.45, `rgba(${hr},${hg},${hb},0.22)`);
+          halo2.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.fillStyle = halo2;
+          ctx.beginPath();
+          ctx.arc(pos.x2, pos.y2, rBob2 * 2.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalCompositeOperation = 'source-over';
+        }
+        const g2 = ctx.createRadialGradient(
+          pos.x2 - rBob2 * 0.3, pos.y2 - rBob2 * 0.3, 1,
+          pos.x2, pos.y2, rBob2
+        );
+        g2.addColorStop(0, '#ffffff');
+        g2.addColorStop(0.38, `rgba(${hr},${hg},${hb},1)`);
+        g2.addColorStop(1, `rgba(${p.palette.tail[0]},${p.palette.tail[1]},${p.palette.tail[2]},0.92)`);
+        ctx.fillStyle = g2;
+        ctx.beginPath();
+        ctx.arc(pos.x2, pos.y2, isPrimary ? rBob2 : rBob2 * 0.84, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Highlight ring & angle readout when hovering or dragging a bob
+      const activeBob = sim.dragBob || sim.hoverBob;
+      if (activeBob && sim.pendulums.length) {
+        const p0 = sim.pendulums[0];
+        const pos = getBobScreenCoords(p0);
+        const bx = activeBob === 1 ? pos.x1 : pos.x2;
+        const by = activeBob === 1 ? pos.y1 : pos.y2;
+        const br = activeBob === 1 ? rBob1 : rBob2;
+        const angDeg = ((activeBob === 1 ? p0.t1 : p0.t2) / DEG).toFixed(1);
+
+        ctx.save();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(bx, by, br + 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const tag = sim.dragBob
+          ? `释放启动 · θ${activeBob} = ${angDeg}°`
+          : `拖拽设定 θ${activeBob} (${angDeg}°)`;
+        ctx.font = '600 11px ui-monospace, Menlo, Consolas, monospace';
+        const tw = ctx.measureText(tag).width + 14;
+        const tx = Math.min(w - tw - 10, Math.max(10, bx + br + 12));
+        const ty = Math.min(h - 70, Math.max(54, by - 12));
+        ctx.fillStyle = 'rgba(6, 11, 24, 0.88)';
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+        ctx.lineWidth = 1;
+        roundRect(ctx, tx, ty - 14, tw, 22, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#e0f9ff';
+        ctx.fillText(tag, tx + 7, ty + 1);
+        ctx.restore();
+      }
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function renderPhasePlot() {
+      if (!params.showPhase) return;
+      const w = phaseCanvas.clientWidth || 156;
+      const h = phaseCanvas.clientHeight || 132;
+      const ctx = phaseCtx;
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(3, 6, 14, 0.9)';
+      ctx.fillRect(0, 0, w, h);
+
+      // Axes & subtle grid
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(w / 2, h);
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      const isTorus = sim.phaseMode === 'torus';
+      const xMax = Math.PI;
+      const yMax = isTorus ? Math.PI : 14;
+
+      const pad = 6;
+      const plotW = w - pad * 2;
+      const plotH = h - pad * 2;
+
+      for (let pi = sim.pendulums.length - 1; pi >= 0; pi--) {
+        const p = sim.pendulums[pi];
+        const pts = p.phaseCount;
+        if (pts < 2) continue;
+        const oldest = (p.phaseHead - pts + MAX_PHASE_POINTS) % MAX_PHASE_POINTS;
+        const [hr, hg, hb] = p.palette.head;
+
+        ctx.strokeStyle = `rgba(${hr},${hg},${hb},${pi === 0 ? 0.9 : 0.6})`;
+        ctx.lineWidth = pi === 0 ? 1.4 : 1.0;
+        ctx.beginPath();
+
+        let prevA = 0, prevB = 0;
+        for (let i = 0; i < pts; i++) {
+          const idx = (oldest + i) % MAX_PHASE_POINTS;
+          const a = p.phaseA[idx];
+          const b = p.phaseB[idx];
+          const sx = pad + ((a + xMax) / (2 * xMax)) * plotW;
+          const sy = pad + ((yMax - Math.max(-yMax, Math.min(yMax, b))) / (2 * yMax)) * plotH;
+
+          // Lift pen when wrapping across -π / +π
+          if (i === 0 || Math.abs(a - prevA) > Math.PI * 0.9 || (isTorus && Math.abs(b - prevB) > Math.PI * 0.9)) {
+            ctx.moveTo(sx, sy);
+          } else {
+            ctx.lineTo(sx, sy);
+          }
+          prevA = a;
+          prevB = b;
+        }
+        ctx.stroke();
+
+        // Current state dot
+        const curIdx = (p.phaseHead - 1 + MAX_PHASE_POINTS) % MAX_PHASE_POINTS;
+        const cx = pad + ((p.phaseA[curIdx] + xMax) / (2 * xMax)) * plotW;
+        const cy = pad + ((yMax - Math.max(-yMax, Math.min(yMax, p.phaseB[curIdx]))) / (2 * yMax)) * plotH;
+        ctx.fillStyle = `rgb(${hr},${hg},${hb})`;
+        ctx.beginPath();
+        ctx.arc(cx, cy, pi === 0 ? 2.6 : 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Tiny axis labels
+      ctx.fillStyle = 'rgba(162, 179, 204, 0.72)';
+      ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
+      ctx.fillText(isTorus ? 'θ₁' : 'θ₁', w - 16, h / 2 - 4);
+      ctx.fillText(isTorus ? 'θ₂' : 'ω₂', w / 2 + 4, 11);
+    }
+
+    function renderEnergyChart() {
+      const w = energyCanvas.clientWidth || 312;
+      const h = energyCanvas.clientHeight || 98;
+      const ctx = energyCtx;
+      const hist = sim.energyHistory;
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(3, 6, 14, 0.92)';
+      ctx.fillRect(0, 0, w, h);
+
+      const padT = 16, padB = 14, padL = 6, padR = 6;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      // Grid lines
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const gy = padT + (plotH * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(w - padR, gy);
+        ctx.stroke();
+      }
+
+      if (hist.length < 1) return;
+
+      const eMaxBase = Math.max(sim.e0 * 1.24, 1.0);
+      let yMax = eMaxBase;
+      for (let i = 0; i < hist.length; i++) {
+        const s = hist[i];
+        if (s.E * 1.15 > yMax) yMax = s.E * 1.15;
+        if (s.K * 1.10 > yMax) yMax = s.K * 1.10;
+        if (s.V * 1.10 > yMax) yMax = s.V * 1.10;
+      }
+
+      const toX = (i) => hist.length === 1 ? padL + plotW : padL + (i / (hist.length - 1)) * plotW;
+      const toY = (val) => padT + plotH - (Math.max(0, Math.min(yMax, val)) / yMax) * plotH;
+
+      // Baseline dashed E0 line
+      const yE0 = toY(sim.e0);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(padL, yE0);
+      ctx.lineTo(w - padR, yE0);
+      ctx.stroke();
+      ctx.restore();
+
+      const drawSeries = (key, color, width) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        for (let i = 0; i < hist.length; i++) {
+          const x = toX(i);
+          const y = toY(hist[i][key]);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+
+      if (hist.length >= 2) {
+        drawSeries('V', '#fbbf24', 1.45);
+        drawSeries('K', '#22d3ee', 1.45);
+        drawSeries('E', '#34d399', 2.0);
+      }
+
+      // Scale caption
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+      ctx.font = '9.5px ui-monospace, Menlo, Consolas, monospace';
+      ctx.fillText(`0 J`, padL + 2, h - 3);
+      const topLabel = `${yMax.toFixed(1)} J`;
+      ctx.fillText(topLabel, w - padR - ctx.measureText(topLabel).width - 2, 11);
+      if (hist.length > 1) {
+        const span = (hist[hist.length - 1].t - hist[0].t).toFixed(1);
+        const spanLabel = `窗口 ${span}s`;
+        ctx.fillText(spanLabel, (w - ctx.measureText(spanLabel).width) / 2, h - 3);
+      }
+    }
+
+    function updateReadouts() {
+      if (!sim.pendulums.length) return;
+      const p0 = sim.pendulums[0];
+      const en = computeEnergy(p0);
+      const dE = en.E - sim.e0;
+
+      el.hudTime.textContent = `${sim.simTime.toFixed(2)} s`;
+      el.valK.textContent = `${en.K.toFixed(2)} J`;
+      el.valV.textContent = `${en.V.toFixed(2)} J`;
+      el.valE.textContent = `${en.E.toFixed(2)} J`;
+      el.valE0.textContent = `基准 E₀ = ${sim.e0.toFixed(3)} J`;
+
+      let driftStr = '';
+      let isWarn = false;
+      if (Math.abs(sim.e0) > 1e-4) {
+        const pct = (dE / sim.e0) * 100;
+        const absPct = Math.abs(pct);
+        if (absPct > sim.maxDriftPct) sim.maxDriftPct = absPct;
+        isWarn = absPct > 0.05;
+        driftStr = `${pct >= 0 ? '+' : ''}${pct.toFixed(5)}%`;
+        el.hudDrift.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(4)}%`;
+      } else {
+        isWarn = Math.abs(dE) > 1e-3;
+        driftStr = `${dE >= 0 ? '+' : ''}${dE.toFixed(5)} J`;
+        el.hudDrift.textContent = driftStr;
+      }
+
+      el.valDrift.textContent = `漂移 ${driftStr}`;
+      el.valDrift.classList.toggle('warn', isWarn);
+      el.hudDriftPill.classList.toggle('warn', isWarn);
+
+      // Compute butterfly angular divergence between pendulum 0 and pendulum N-1 (wrapped arc distance)
+      let spread = 0;
+      if (sim.pendulums.length > 1) {
+        const pLast = sim.pendulums[sim.pendulums.length - 1];
+        const d1 = Math.abs(wrapPi(pLast.t1 - p0.t1));
+        const d2 = Math.abs(wrapPi(pLast.t2 - p0.t2));
+        spread = Math.hypot(d1, d2);
+      }
+      el.hudSpread.textContent = `${spread.toFixed(3)} rad`;
+
+      // Angles & velocities of primary pendulum
+      el.valT1.textContent = `${(wrapPi(p0.t1) / DEG).toFixed(1)}°`;
+      el.valT2.textContent = `${(wrapPi(p0.t2) / DEG).toFixed(1)}°`;
+      el.valW1.textContent = `${p0.w1.toFixed(2)}`;
+      el.valW2.textContent = `${p0.w2.toFixed(2)}`;
+    }
+
+    // Slider progress sync (supports Safari/Firefox/Chrome fallbacks from Modern Web Guidance)
+    function syncSliderVisual(input) {
+      input.style.setProperty('--attr-min', input.min || '0');
+      input.style.setProperty('--attr-max', input.max || '100');
+      input.style.setProperty('--control-value', input.value);
+    }
+
+    function updatePlayPauseUI() {
+      if (sim.running) {
+        el.playPauseBtn.textContent = '⏸ 暂停';
+        el.playPauseBtn.setAttribute('aria-label', '暂停仿真');
+      } else {
+        el.playPauseBtn.textContent = '▶ 继续';
+        el.playPauseBtn.setAttribute('aria-label', '继续仿真');
+      }
+    }
+
+    function setPreset(name) {
+      const preset = PRESETS[name];
+      if (!preset) return;
+      sim.activePreset = name;
+      sim.baseT1 = preset.t1Deg * DEG;
+      sim.baseT2 = preset.t2Deg * DEG;
+      sim.baseW1 = preset.w1;
+      sim.baseW2 = preset.w2;
+      el.presetBtns.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.preset === name);
+      });
+      rebuildEnsemble();
+      renderEnergyChart();
+      renderPhasePlot();
+      renderMainScene();
+    }
+
+    // Pointer interaction for direct dragging of Bob 1 or Bob 2
+    function getPointerCanvasPos(evt) {
+      const rect = simCanvas.getBoundingClientRect();
+      return {
+        x: evt.clientX - rect.left,
+        y: evt.clientY - rect.top
+      };
+    }
+
+    function hitTestBob(px, py) {
+      if (!sim.pendulums.length) return 0;
+      const pos = getBobScreenCoords(sim.pendulums[0]);
+      const r1 = Math.max(22, getBobRadius(params.m1, false) + 14);
+      const r2 = Math.max(24, getBobRadius(params.m2, true) + 14);
+      const d2 = Math.hypot(px - pos.x2, py - pos.y2);
+      const d1 = Math.hypot(px - pos.x1, py - pos.y1);
+      if (d2 <= r2) return 2;
+      if (d1 <= r1) return 1;
+      return 0;
+    }
+
+    function applyDragAngle(bobId, px, py) {
+      if (bobId === 1) {
+        const dx = px - view.originX;
+        const dy = py - view.originY;
+        sim.baseT1 = Math.atan2(dx, dy);
+      } else if (bobId === 2) {
+        const x1 = view.originX + params.L1 * Math.sin(sim.baseT1) * view.pxPerMeter;
+        const y1 = view.originY + params.L1 * Math.cos(sim.baseT1) * view.pxPerMeter;
+        const dx = px - x1;
+        const dy = py - y1;
+        sim.baseT2 = Math.atan2(dx, dy);
+      }
+      sim.baseW1 = 0;
+      sim.baseW2 = 0;
+      sim.activePreset = '';
+      el.presetBtns.forEach((btn) => btn.classList.remove('active'));
+      rebuildEnsemble();
+    }
+
+    simCanvas.addEventListener('pointerdown', (evt) => {
+      if (evt.button !== 0 && evt.pointerType === 'mouse') return;
+      const { x, y } = getPointerCanvasPos(evt);
+      const hit = hitTestBob(x, y);
+      if (!hit) return;
+
+      evt.preventDefault();
+      sim.dragBob = hit;
+      sim.wasRunningBeforeDrag = sim.running;
+      sim.running = false;
+      updatePlayPauseUI();
+      simCanvas.classList.add('dragging');
+      simCanvas.setPointerCapture(evt.pointerId);
+      el.dragHint.style.opacity = '0.2';
+      applyDragAngle(hit, x, y);
+      renderMainScene();
+      renderEnergyChart();
+      renderPhasePlot();
+    });
+
+    simCanvas.addEventListener('pointermove', (evt) => {
+      const { x, y } = getPointerCanvasPos(evt);
+      if (sim.dragBob) {
+        evt.preventDefault();
+        applyDragAngle(sim.dragBob, x, y);
+        renderMainScene();
+        renderEnergyChart();
+        renderPhasePlot();
+      } else {
+        sim.hoverBob = hitTestBob(x, y);
+        simCanvas.classList.toggle('hover-bob', sim.hoverBob !== 0);
+      }
+    });
+
+    function finishDrag(evt) {
+      if (!sim.dragBob) return;
+      if (evt && simCanvas.hasPointerCapture(evt.pointerId)) {
+        simCanvas.releasePointerCapture(evt.pointerId);
+      }
+      sim.dragBob = 0;
+      simCanvas.classList.remove('dragging');
+      sim.running = true; // always release into live motion on drop!
+      updatePlayPauseUI();
+      renderMainScene();
+    }
+
+    simCanvas.addEventListener('pointerup', finishDrag);
+    simCanvas.addEventListener('pointercancel', finishDrag);
+    simCanvas.addEventListener('pointerleave', () => {
+      if (!sim.dragBob) sim.hoverBob = 0;
+    });
+
+    // Control Bindings
+    el.playPauseBtn.addEventListener('click', () => {
+      sim.running = !sim.running;
+      updatePlayPauseUI();
+    });
+
+    el.stepBtn.addEventListener('click', () => {
+      if (sim.running) {
+        sim.running = false;
+        updatePlayPauseUI();
+      }
+      advancePhysics(0.025 * params.speed);
+      updateReadouts();
+      renderMainScene();
+      renderEnergyChart();
+      renderPhasePlot();
+    });
+
+    el.resetBtn.addEventListener('click', () => {
+      rebuildEnsemble();
+      renderMainScene();
+      renderEnergyChart();
+      renderPhasePlot();
+    });
+
+    el.clearTrailBtn.addEventListener('click', () => {
+      clearAllTrails();
+      clearAllPhase();
+      renderMainScene();
+      renderPhasePlot();
+    });
+
+    el.presetBtns.forEach((btn) => {
+      btn.addEventListener('click', () => setPreset(btn.dataset.preset));
+    });
+
+    el.phaseModeBtn.addEventListener('click', () => {
+      sim.phaseMode = sim.phaseMode === 'torus' ? 'p2' : 'torus';
+      el.phaseTitle.textContent = sim.phaseMode === 'torus' ? 'θ₁–θ₂ 相空间' : 'θ₂–ω₂ 相平面';
+      clearAllPhase();
+      renderPhasePlot();
+    });
+
+    // Sidebar Tabs
+    function activateTab(showScience) {
+      el.tabControls.setAttribute('aria-selected', String(!showScience));
+      el.tabScience.setAttribute('aria-selected', String(showScience));
+      el.panelControls.hidden = showScience;
+      el.panelScience.hidden = !showScience;
+      if (!showScience) {
+        requestAnimationFrame(() => {
+          updateLayoutMetrics();
+          renderEnergyChart();
+        });
+      }
+    }
+
+    el.tabControls.addEventListener('click', () => activateTab(false));
+    el.tabScience.addEventListener('click', () => activateTab(true));
+
+    // Slider helper
+    function bindSlider(input, output, formatFn, onChangeFn) {
+      const update = () => {
+        const val = parseFloat(input.value);
+        output.textContent = formatFn(val);
+        syncSliderVisual(input);
+        input.setAttribute('aria-valuetext', formatFn(val));
+        onChangeFn(val);
+      };
+      syncSliderVisual(input);
+      input.setAttribute('aria-valuetext', formatFn(parseFloat(input.value)));
+      input.addEventListener('input', update);
+    }
+
+    bindSlider(el.sliderL1, el.outL1, (v) => `${v.toFixed(2)} m`, (v) => {
+      params.L1 = v;
+      updateLayoutMetrics();
+      clearAllTrails();
+      reanchorEnergy();
+      updateReadouts();
+      renderEnergyChart();
+    });
+
+    bindSlider(el.sliderL2, el.outL2, (v) => `${v.toFixed(2)} m`, (v) => {
+      params.L2 = v;
+      updateLayoutMetrics();
+      clearAllTrails();
+      reanchorEnergy();
+      updateReadouts();
+      renderEnergyChart();
+    });
+
+    bindSlider(el.sliderM1, el.outM1, (v) => `${v.toFixed(2)} kg`, (v) => {
+      params.m1 = v;
+      reanchorEnergy();
+      updateReadouts();
+      renderEnergyChart();
+    });
+
+    bindSlider(el.sliderM2, el.outM2, (v) => `${v.toFixed(2)} kg`, (v) => {
+      params.m2 = v;
+      reanchorEnergy();
+      updateReadouts();
+      renderEnergyChart();
+    });
+
+    bindSlider(el.sliderG, el.outG, (v) => `${v.toFixed(2)} m/s²`, (v) => {
+      params.g = v;
+      reanchorEnergy();
+      updateReadouts();
+      renderEnergyChart();
+    });
+
+    bindSlider(el.sliderCount, el.outCount, (v) => `${Math.round(v)} 组`, (v) => {
+      params.count = Math.round(v);
+      rebuildEnsemble();
+      renderEnergyChart();
+      renderPhasePlot();
+    });
+
+    bindSlider(el.sliderTrail, el.outTrail, (v) => `${Math.round(v)} 点`, (v) => {
+      params.trailLen = Math.round(v);
+    });
+
+    bindSlider(el.sliderSpeed, el.outSpeed, (v) => `${v.toFixed(2)}×`, (v) => {
+      params.speed = v;
+    });
+
+    el.toggleRods.addEventListener('change', () => {
+      params.showRods = el.toggleRods.checked;
+    });
+
+    el.toggleGlow.addEventListener('change', () => {
+      params.showGlow = el.toggleGlow.checked;
+    });
+
+    el.togglePhase.addEventListener('change', () => {
+      params.showPhase = el.togglePhase.checked;
+      el.phaseCard.classList.toggle('hidden', !params.showPhase);
+      el.phaseCard.classList.toggle('mobile-show', params.showPhase);
+      if (params.showPhase) {
+        requestAnimationFrame(() => {
+          updateLayoutMetrics();
+          renderPhasePlot();
+        });
+      }
+    });
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (evt) => {
+      if (evt.target && (evt.target.tagName === 'INPUT' || evt.target.tagName === 'TEXTAREA')) {
+        if (evt.code !== 'Space') return;
+      }
+      if (evt.code === 'Space') {
+        evt.preventDefault();
+        sim.running = !sim.running;
+        updatePlayPauseUI();
+      } else if (evt.key === 'r' || evt.key === 'R') {
+        rebuildEnsemble();
+        renderMainScene();
+        renderEnergyChart();
+        renderPhasePlot();
+      } else if (evt.key === 'c' || evt.key === 'C') {
+        clearAllTrails();
+        clearAllPhase();
+        renderMainScene();
+        renderPhasePlot();
+      }
+    });
+
+    // Responsive ResizeObserver
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        updateLayoutMetrics();
+        renderMainScene();
+        renderEnergyChart();
+        renderPhasePlot();
+      });
+      ro.observe(simCanvas);
+      ro.observe(energyCanvas);
+    } else {
+      window.addEventListener('resize', () => {
+        updateLayoutMetrics();
+        renderMainScene();
+        renderEnergyChart();
+        renderPhasePlot();
+      });
+    }
+
+    // Main animation loop
+    let lastTs = performance.now();
+    let uiTick = 0;
+
+    function frame(ts) {
+      const rawDt = Math.max(0, Math.min(0.045, (ts - lastTs) / 1000));
+      lastTs = ts;
+
+      if (sim.running && !sim.dragBob) {
+        advancePhysics(rawDt * params.speed);
+      }
+
+      renderMainScene();
+      uiTick++;
+      if (uiTick % 2 === 0 || !sim.running) {
+        updateReadouts();
+        renderEnergyChart();
+        renderPhasePlot();
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    // Boot
+    if (window.innerWidth <= 480) {
+      params.showPhase = false;
+      el.togglePhase.checked = false;
+      el.phaseCard.classList.add('hidden');
+    }
+    updateLayoutMetrics();
+    rebuildEnsemble();
+    renderMainScene();
+    renderEnergyChart();
+    renderPhasePlot();
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>

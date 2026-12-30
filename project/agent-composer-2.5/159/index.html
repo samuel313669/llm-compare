@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ISS Docking Sim · 空间站六自由度交会对接</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: "Segoe UI", system-ui, sans-serif; color: #cfe8ff; }
+    #game-canvas { display: block; width: 100%; height: 100%; }
+    #ui-root { position: fixed; inset: 0; pointer-events: none; }
+    #top-bar {
+      pointer-events: auto; display: flex; gap: 8px; align-items: center; padding: 10px 14px;
+      background: linear-gradient(180deg, rgba(0,12,28,.85), transparent);
+    }
+  #top-bar button, .hud-btn {
+      pointer-events: auto; border: 1px solid rgba(90,200,255,.45); background: rgba(0,30,55,.65);
+      color: #9ef; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
+    }
+    #top-bar button.active { background: rgba(0,90,140,.8); border-color: #5cf; }
+    #hud-panel {
+      position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+      width: min(920px, 92vw); padding: 12px 18px; border: 1px solid rgba(80,220,160,.35);
+      background: rgba(0,8,16,.55); backdrop-filter: blur(4px); border-radius: 8px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; font-size: 11px;
+    }
+    #hud-panel .val { font-size: 15px; font-weight: 600; color: #8f8; font-variant-numeric: tabular-nums; }
+    #hud-cross {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      width: 120px; height: 120px; pointer-events: none;
+    }
+    #hud-cross::before, #hud-cross::after {
+      content: ""; position: absolute; background: rgba(120,255,180,.85);
+    }
+    #hud-cross::before { left: 50%; top: 8px; width: 2px; height: 104px; transform: translateX(-50%); }
+    #hud-cross::after { top: 50%; left: 8px; height: 2px; width: 104px; transform: translateY(-50%); }
+    #target-box {
+      position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%);
+      width: 88px; height: 88px; border: 2px solid rgba(100,255,160,.75); transform-origin: center;
+      clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); opacity: .9;
+    }
+    #envelope-lamp {
+      position: absolute; right: 18px; top: 72px; padding: 10px 12px; border-radius: 6px;
+      border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.5); font-size: 12px;
+    }
+    #envelope-lamp .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: #4c4; }
+    #keys-hint {
+      position: absolute; left: 14px; bottom: 14px; max-width: 280px; font-size: 10px; line-height: 1.45;
+      color: rgba(180,210,230,.75); pointer-events: none;
+    }
+    #overlay-modal {
+      display: none; pointer-events: auto; position: fixed; inset: 0; background: rgba(0,0,0,.72);
+      align-items: center; justify-content: center;
+    }
+    #overlay-modal.show { display: flex; }
+    #overlay-modal .card {
+      min-width: 320px; max-width: 440px; padding: 22px 26px; border-radius: 10px;
+      border: 1px solid rgba(100,255,200,.4); background: rgba(5,20,35,.95);
+    }
+    #overlay-modal h2 { color: #8ff; margin-bottom: 12px; font-size: 18px; }
+    #overlay-modal p { margin: 6px 0; font-size: 13px; line-height: 1.5; }
+    #alert-flash {
+      position: fixed; inset: 0; pointer-events: none; background: rgba(255,40,40,.0);
+      transition: background .08s;
+    }
+    #pip-grapple {
+      display: none; position: absolute; right: 16px; bottom: 140px; width: 200px; height: 150px;
+      border: 2px solid rgba(120,200,255,.5); border-radius: 6px; overflow: hidden; pointer-events: auto;
+    }
+    #pip-grapple.show { display: block; }
+    #arm-panel {
+      display: none; pointer-events: auto; position: absolute; left: 14px; top: 56px; width: 260px;
+      padding: 10px; background: rgba(0,12,24,.75); border: 1px solid rgba(80,160,220,.4); border-radius: 8px;
+      font-size: 11px;
+    }
+    #arm-panel.show { display: block; }
+    #arm-panel label { display: block; margin: 6px 0 2px; }
+    #arm-panel input[type=range] { width: 100%; }
+    .rcs-pad {
+      pointer-events: auto; position: absolute; width: 88px; height: 88px; border-radius: 50%;
+      border: 1px solid rgba(100,180,255,.35); background: rgba(0,20,40,.45); opacity: .85;
+    }
+    #rcs-left { left: 24px; top: 50%; transform: translateY(-50%); }
+    #rcs-right { right: 24px; top: 50%; transform: translateY(-50%); }
+    #mute-btn { margin-left: auto; }
+  </style>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="alert-flash"></div>
+  <div id="ui-root">
+    <div id="top-bar">
+      <button type="button" id="mode-docking" class="active" data-mode="docking">阶段一 · 交会对接</button>
+      <button type="button" id="mode-arm" data-mode="arm">阶段二 · 机械臂抓取</button>
+      <button type="button" id="btn-view-fp" class="hud-btn">视角 1 · 座舱</button>
+      <button type="button" id="btn-view-ext" class="hud-btn">视角 2 · 外部</button>
+      <button type="button" id="btn-view-top" class="hud-btn">视角 3 · 俯视</button>
+      <button type="button" id="btn-autopilot" class="hud-btn">自动驾驶 P</button>
+      <button type="button" id="btn-pulse-toggle" class="hud-btn">脉冲 F · 粗</button>
+      <button type="button" id="btn-sas" class="hud-btn">SAS G</button>
+      <button type="button" id="mute-btn" class="hud-btn">音效 M</button>
+    </div>
+    <div id="hud-cross"></div>
+    <div id="target-box"></div>
+    <div id="envelope-lamp"><span class="dot" id="env-dot"></span><span id="env-text">进近包线：绿</span></div>
+    <div id="hud-panel">
+      <div>Pitch <span class="val" id="hud-pitch">0.0°</span></div>
+      <div>Yaw <span class="val" id="hud-yaw">0.0°</span></div>
+      <div>Roll <span class="val" id="hud-roll">0.0°</span></div>
+      <div>Range <span class="val" id="hud-range">0 m</span></div>
+      <div>X <span class="val" id="hud-x">0 m</span></div>
+      <div>Y <span class="val" id="hud-y">0 m</span></div>
+      <div>Vel <span class="val" id="hud-vel">0 m/s</span></div>
+      <div>燃料 <span class="val" id="hud-fuel">100%</span></div>
+      <div>闭合率 <span class="val" id="hud-closure">0</span></div>
+      <div id="hud-mode-label" colspan="2">手动 · 粗脉冲</div>
+    </div>
+    <div id="arm-panel">
+      <strong>Canadarm2 操控</strong>
+      <label>肩滚转 <input type="range" id="arm-j0" min="-120" max="120" value="0" /></label>
+      <label>肩俯仰 <input type="range" id="arm-j1" min="-90" max="90" value="15" /></label>
+      <label>肘俯仰 <input type="range" id="arm-j2" min="-120" max="30" value="-40" /></label>
+      <label>腕偏航 <input type="range" id="arm-j3" min="-180" max="180" value="0" /></label>
+      <label>腕俯仰 <input type="range" id="arm-j4" min="-90" max="90" value="0" /></label>
+      <label>腕滚转 <input type="range" id="arm-j5" min="-180" max="180" value="0" /></label>
+      <button type="button" id="btn-cartesian" class="hud-btn">笛卡尔增量</button>
+      <button type="button" id="btn-grapple-close" class="hud-btn">LEE 闭合抓取</button>
+      <div id="arm-readout" style="margin-top:8px">偏差: —</div>
+    </div>
+    <div id="pip-grapple"><canvas id="pip-canvas" width="200" height="150"></canvas></div>
+    <div class="rcs-pad" id="rcs-left" title="姿态盘"></div>
+    <div class="rcs-pad" id="rcs-right" title="平移盘"></div>
+    <div id="keys-hint">
+      姿态 W/S俯仰 A/D偏航 Q/E滚转 · 平移 I/K前后 J/L左右 U/O上下 · F粗精 P自动驾驶 · 1/2/3视角
+    </div>
+  </div>
+  <div id="overlay-modal">
+    <div class="card">
+      <h2 id="modal-title">任务汇报</h2>
+      <p id="modal-body"></p>
+      <button type="button" id="modal-arm-go" class="hud-btn" style="margin-top:14px;display:none">进入机械臂抓取</button>
+      <button type="button" id="modal-dismiss" class="hud-btn" style="margin-top:14px">继续</button>
+    </div>
+  </div>
+  <script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const IMPLEMENTED_PHASE = 3;
+const DOCK = {
+  maxRange: 0.15,
+  maxLat: 0.15,
+  maxClosure: 0.2,
+  maxAttDeg: 1.0,
+  hardSpeed: 0.35,
+};
+const D2R = Math.PI / 180;
+const R2D = 180 / Math.PI;
+
+function earthCanvasTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, c.height);
+  grd.addColorStop(0, '#0a2858'); grd.addColorStop(.45, '#1a5088'); grd.addColorStop(.55, '#2a9850'); grd.addColorStop(1, '#0a2858');
+  g.fillStyle = grd; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#2d8a45';
+  for (let i = 0; i < 40; i++) {
+    const x = Math.random() * c.width; const y = 80 + Math.random() * 320;
+    const w = 40 + Math.random() * 180; const h = 30 + Math.random() * 100;
+    g.beginPath(); g.ellipse(x, y, w, h, Math.random(), 0, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = 'rgba(240,250,255,.35)';
+  for (let i = 0; i < 25; i++) {
+    g.beginPath(); g.arc(Math.random() * c.width, Math.random() * c.height, 8 + Math.random() * 30, 0, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, 0, c.width * .48, c.height);
+  return new THREE.CanvasTexture(c);
+}
+
+function solarPanelTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#0a1628'; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#1c4a7a'; g.lineWidth = 1;
+  for (let x = 0; x < c.width; x += 16) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke(); }
+  for (let y = 0; y < c.height; y += 16) { g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); }
+  return new THREE.CanvasTexture(c);
+}
+
+class AudioEngine {
+  constructor() {
+    this.muted = false;
+    this.ctx = null;
+  }
+  ensure() {
+    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  hiss(intensity) {
+    if (this.muted || intensity < 0.02) return;
+    this.ensure();
+    const t = this.ctx.currentTime;
+    const buf = this.ctx.createBuffer(1, this.ctx.sampleRate * 0.08, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * intensity;
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2800; bp.Q.value = .8;
+    const gain = this.ctx.createGain(); gain.gain.setValueAtTime(0.04 * intensity, t); gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+    src.connect(bp); bp.connect(gain); gain.connect(this.ctx.destination); src.start(t);
+  }
+  tone(freq, dur, type = 'sine', vol = 0.15) {
+    if (this.muted) return;
+    this.ensure();
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator(); o.type = type; o.frequency.value = freq;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(this.ctx.destination); o.start(t); o.stop(t + dur);
+  }
+  clickCapture() { this.tone(420, 0.12, 'square', 0.08); setTimeout(() => this.tone(180, 0.2, 'sine', 0.12), 80); }
+  warnBeep() { this.tone(880, 0.06, 'square', 0.06); }
+  bump() { this.tone(90, 0.25, 'triangle', 0.2); }
+}
+
+class Physics6Dof {
+  constructor() {
+    this.pos = new THREE.Vector3(2.5, -0.8, 42);
+    this.vel = new THREE.Vector3(0, 0, -0.05);
+    this.quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(4 * D2R, -6 * D2R, 1.5 * D2R));
+    this.angVel = new THREE.Vector3(0.002, -0.001, 0.001);
+    this.mass = 12000;
+    this.invMass = 1 / this.mass;
+    const i = this.mass * 8;
+    this.invInertia = new THREE.Vector3(1 / i, 1 / i, 1 / i);
+    this.fuelKg = 280;
+    this.maxFuel = 280;
+    this.sas = false;
+    this.pulseMode = 'coarse';
+    this.transForce = 420;
+    this.rotTorque = 2200;
+    this.sasDamp = 0.35;
+  }
+  getEulerDeg() {
+    const e = new THREE.Euler().setFromQuaternion(this.quat, 'YXZ');
+    return { pitch: e.x * R2D, yaw: e.y * R2D, roll: e.z * R2D };
+  }
+  relativeToDock() {
+    return {
+      x: this.pos.x, y: this.pos.y, z: this.pos.z,
+      rangeM: this.pos.length(),
+      closure: -this.vel.z,
+      speed: this.vel.length(),
+    };
+  }
+  applyRcs(cmd, dt) {
+    const pulse = this.pulseMode === 'fine' ? 0.22 : 1;
+    const f = new THREE.Vector3();
+    const t = new THREE.Vector3();
+    if (cmd.transX) f.x += cmd.transX * this.transForce * pulse;
+    if (cmd.transY) f.y += cmd.transY * this.transForce * pulse;
+    if (cmd.transZ) f.z += cmd.transZ * this.transForce * pulse;
+    if (cmd.rotX) t.x += cmd.rotX * this.rotTorque * pulse;
+    if (cmd.rotY) t.y += cmd.rotY * this.rotTorque * pulse;
+    if (cmd.rotZ) t.z += cmd.rotZ * this.rotTorque * pulse;
+    const thrustMag = (f.length() + t.length() * 0.02) * dt;
+    if (thrustMag > 0 && this.fuelKg > 0) {
+      const burn = Math.min(this.fuelKg, thrustMag * 0.0016);
+      this.fuelKg -= burn;
+      const accel = f.clone().multiplyScalar(this.invMass * dt);
+      this.vel.add(accel);
+      const av = new THREE.Vector3(t.x * this.invInertia.x, t.y * this.invInertia.y, t.z * this.invInertia.z).multiplyScalar(dt);
+      this.angVel.add(av);
+      return thrustMag;
+    }
+    return 0;
+  }
+  integrate(dt) {
+    if (this.sas) {
+      this.angVel.multiplyScalar(Math.max(0, 1 - this.sasDamp * dt * 3));
+    }
+    this.pos.addScaledVector(this.vel, dt);
+    const w = this.angVel.clone();
+    const angle = w.length() * dt;
+    if (angle > 1e-8) {
+      const dq = new THREE.Quaternion().setFromAxisAngle(w.normalize(), angle);
+      this.quat.multiply(dq).normalize();
+    }
+  }
+}
+
+function makeStars() {
+  const geo = new THREE.BufferGeometry();
+  const n = 6000;
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const r = 8000 + Math.random() * 12000;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    pos[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+    pos[i * 3 + 2] = r * Math.cos(phi);
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  return new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.2, sizeAttenuation: true }));
+}
+
+function buildEarth() {
+  const tex = earthCanvasTexture();
+  const earth = new THREE.Mesh(
+    new THREE.SphereGeometry(6371, 64, 64),
+    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, metalness: 0.05 }),
+  );
+  earth.position.set(0, -6450, -28000);
+  const atmo = new THREE.Mesh(
+    new THREE.SphereGeometry(6520, 64, 64),
+    new THREE.MeshBasicMaterial({
+      color: 0x4aa8ff,
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.BackSide,
+      depthWrite: false,
+    }),
+  );
+  atmo.position.copy(earth.position);
+  atmo.material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      `
+      float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 3.0);
+      gl_FragColor.rgb += vec3(0.2, 0.5, 1.0) * fres * 0.85;
+      #include <dithering_fragment>`,
+    );
+  };
+  return { earth, atmo };
+}
+
+function buildISS(solarTex) {
+  const root = new THREE.Group();
+  const metal = new THREE.MeshStandardMaterial({ color: 0xb8c0c8, metalness: 0.7, roughness: 0.35 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xe8ecef, metalness: 0.2, roughness: 0.5 });
+  const node = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.2, 5, 16), metal);
+  node.rotation.x = Math.PI / 2;
+  root.add(node);
+  const truss = new THREE.Mesh(new THREE.BoxGeometry(28, 0.35, 0.35), metal);
+  root.add(truss);
+  const panelMat = new THREE.MeshStandardMaterial({ map: solarTex, metalness: 0.4, roughness: 0.45 });
+  const panelL = new THREE.Mesh(new THREE.BoxGeometry(14, 8, 0.12), panelMat);
+  panelL.position.set(-8, 0, 0);
+  const panelR = panelL.clone(); panelR.position.x = 8;
+  root.add(panelL, panelR);
+  const rad = new THREE.Mesh(new THREE.BoxGeometry(4, 1.2, 0.08), white);
+  rad.position.set(0, -2.5, 1.2);
+  root.add(rad);
+  const dockRing = new THREE.Mesh(new THREE.TorusGeometry(1.4, 0.12, 12, 32), metal);
+  dockRing.position.set(0, 0, 2.8);
+  root.add(dockRing);
+  const coas = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.6, 8), white);
+  pole.position.y = 0.8;
+  coas.add(pole);
+  const barH = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.05, 0.05), new THREE.MeshBasicMaterial({ color: 0xff8800 }));
+  const barV = barH.clone(); barV.rotation.z = Math.PI / 2;
+  coas.add(barH, barV);
+  coas.position.set(0.6, 0.5, 3.2);
+  root.add(coas);
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0xff2222 });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 8), lightMat);
+  beacon.position.set(2, 1.5, 0);
+  root.userData.beacon = beacon;
+  root.add(beacon);
+  root.userData.dockForward = new THREE.Vector3(0, 0, 1);
+  return root;
+}
+
+function buildCapsule() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CapsuleGeometry(1.1, 3.2, 8, 16),
+    new THREE.MeshStandardMaterial({ color: 0xddd8cc, metalness: 0.35, roughness: 0.4 }),
+  );
+  body.rotation.x = Math.PI / 2;
+  g.add(body);
+  const window = new THREE.Mesh(
+    new THREE.SphereGeometry(0.55, 16, 16, 0, Math.PI * 2, 0, Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0x223344, metalness: 0.8, roughness: 0.15, transparent: true, opacity: 0.75 }),
+  );
+  window.position.set(0, 0.4, 1.2);
+  g.add(window);
+  g.userData.rcsNodes = [];
+  const dirs = [
+    [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+  ];
+  dirs.forEach((d) => {
+    const p = new THREE.Vector3(d[0] * 1.2, d[1] * 1.2, d[2] * 1.5);
+    g.userData.rcsNodes.push({ pos: p, dir: new THREE.Vector3(...d) });
+  });
+  return g;
+}
+
+function makeRcsPlume() {
+  const geo = new THREE.ConeGeometry(0.15, 0.7, 8, 1, true);
+  const mat = new THREE.MeshBasicMaterial({ color: 0xaaddff, transparent: true, opacity: 0.35, depthWrite: false });
+  return new THREE.Mesh(geo, mat);
+}
+
+function buildRoboticArm() {
+  const arm = new THREE.Group();
+  arm.position.set(4.2, 1.6, 0.8);
+  const segMat = new THREE.MeshStandardMaterial({ color: 0xd8dde2, metalness: 0.65, roughness: 0.32 });
+  const jointMat = new THREE.MeshStandardMaterial({ color: 0x3a7ca5, metalness: 0.55, roughness: 0.4 });
+  const links = [];
+  const createLink = (len, r = 0.22) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.05, len, 10), segMat);
+    m.rotation.x = Math.PI / 2;
+    m.position.z = len / 2;
+    const pivot = new THREE.Group();
+    pivot.add(m);
+    const joint = new THREE.Mesh(new THREE.SphereGeometry(r * 1.15, 12, 12), jointMat);
+    pivot.add(joint);
+    return pivot;
+  };
+  const l1 = createLink(2.2, 0.26); arm.add(l1); links.push(l1);
+  const l2 = createLink(2.0, 0.22); l1.add(l2); links.push(l2);
+  const l3 = createLink(1.6, 0.18); l2.add(l3); links.push(l3);
+  const wrist = new THREE.Group(); l3.add(wrist); links.push(wrist);
+  const l4 = createLink(0.9, 0.14); wrist.add(l4); links.push(l4);
+  const lee = new THREE.Group(); l4.add(lee); lee.position.z = 0.95;
+  const claw = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.35, 12), jointMat);
+  claw.rotation.x = Math.PI / 2;
+  lee.add(claw);
+  const cam = new THREE.PerspectiveCamera(48, 200 / 150, 0.01, 40);
+  cam.position.set(0, 0.08, 0.12);
+  lee.add(cam);
+  arm.userData = { links, lee, leeCam: cam };
+  return arm;
+}
+
+function buildCargoShip() {
+  const ship = new THREE.Group();
+  ship.position.set(7.5, 2.2, -3.5);
+  const hull = new THREE.Mesh(
+    new THREE.BoxGeometry(1.4, 1.2, 2.6),
+    new THREE.MeshStandardMaterial({ color: 0xc9cdd3, metalness: 0.4, roughness: 0.45 }),
+  );
+  ship.add(hull);
+  const cone = new THREE.Mesh(
+    new THREE.ConeGeometry(0.45, 0.9, 10),
+    new THREE.MeshStandardMaterial({ color: 0x8899aa, metalness: 0.35, roughness: 0.5 }),
+  );
+  cone.rotation.x = Math.PI / 2;
+  cone.position.z = 1.55;
+  ship.add(cone);
+  const pin = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.09, 0.09, 0.55, 10),
+    new THREE.MeshStandardMaterial({ color: 0xffaa33, metalness: 0.5, roughness: 0.35 }),
+  );
+  pin.position.set(0, 0.35, -1.35);
+  ship.add(pin);
+  const wingShape = new THREE.Shape();
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const px = Math.cos(a) * 1.1;
+    const py = Math.sin(a) * 1.1;
+    if (i === 0) wingShape.moveTo(px, py); else wingShape.lineTo(px, py);
+  }
+  wingShape.closePath();
+  const wingGeo = new THREE.ShapeGeometry(wingShape);
+  const wingMat = new THREE.MeshStandardMaterial({ color: 0x224466, metalness: 0.3, roughness: 0.55, side: THREE.DoubleSide });
+  const wing = new THREE.Mesh(wingGeo, wingMat);
+  wing.rotation.x = Math.PI / 2;
+  wing.position.y = 0.75;
+  ship.add(wing);
+  ship.userData = { pin, pinLocal: pin.position.clone(), angVel: new THREE.Vector3(0.003, 0.002, -0.001) };
+  return ship;
+}
+
+// --- main ---
+const canvas = document.getElementById('game-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000008);
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 120000);
+camera.position.set(0, 0.8, -3.5);
+
+const orbit = new OrbitControls(camera, canvas);
+orbit.enabled = false;
+orbit.enableDamping = true;
+
+scene.add(makeStars());
+const { earth, atmo } = buildEarth();
+scene.add(earth, atmo);
+const solarTex = solarPanelTexture();
+const iss = buildISS(solarTex);
+iss.position.set(0, 0, 0);
+scene.add(iss);
+const capsule = buildCapsule();
+scene.add(capsule);
+const robotArm = buildRoboticArm();
+iss.add(robotArm);
+const cargoShip = buildCargoShip();
+scene.add(cargoShip);
+
+const pipCanvas = document.getElementById('pip-canvas');
+const pipRenderer = new THREE.WebGLRenderer({ canvas: pipCanvas, antialias: true, alpha: true });
+pipRenderer.setSize(200, 150, false);
+
+const armJoints = [0, 15, -40, 0, 0, 0];
+let cartesianMode = false;
+let grappleLocked = false;
+let grapplePinWorld = new THREE.Vector3();
+
+function applyArmPose() {
+  const [j0, j1, j2, j3, j4, j5] = armJoints;
+  const { links, lee } = robotArm.userData;
+  links[0].rotation.set(0, j0 * D2R, 0);
+  links[1].rotation.set(j1 * D2R, 0, 0);
+  links[2].rotation.set(j2 * D2R, 0, 0);
+  links[3].rotation.set(0, j3 * D2R, 0);
+  links[4].rotation.set(j4 * D2R, 0, 0);
+  lee.rotation.set(0, 0, j5 * D2R);
+  robotArm.updateMatrixWorld(true);
+  cargoShip.updateMatrixWorld(true);
+  grapplePinWorld.setFromMatrixPosition(cargoShip.userData.pin.matrixWorld);
+}
+
+function getGrappleMetrics() {
+  applyArmPose();
+  const leePos = new THREE.Vector3();
+  robotArm.userData.lee.getWorldPosition(leePos);
+  const pinPos = new THREE.Vector3();
+  cargoShip.userData.pin.getWorldPosition(pinPos);
+  const delta = pinPos.clone().sub(leePos);
+  const depthM = delta.length();
+  const lateralErr = Math.sqrt(delta.x * delta.x + delta.y * delta.y);
+  const leeQ = robotArm.userData.lee.getWorldQuaternion(new THREE.Quaternion());
+  const pinQ = cargoShip.userData.pin.getWorldQuaternion(new THREE.Quaternion());
+  const pinAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(pinQ);
+  const leeAxis = new THREE.Vector3(0, 0, -1).applyQuaternion(leeQ);
+  const tiltDeg = Math.acos(THREE.MathUtils.clamp(pinAxis.dot(leeAxis), -1, 1)) * R2D;
+  return { lateralErr, depthM, tiltDeg, delta: { x: delta.x, y: delta.y, z: delta.z } };
+}
+
+function attemptGrappleClose() {
+  if (grappleLocked) return { success: true };
+  const m = getGrappleMetrics();
+  const ok = m.lateralErr < 0.14 && m.depthM < 0.35 && m.tiltDeg < 9;
+  if (ok) {
+    grappleLocked = true;
+    audio.clickCapture();
+    showModal('抓取锁止', `货运飞船已捕获\n轴心偏差 ${m.lateralErr.toFixed(3)} m · 深度 ${m.depthM.toFixed(3)} m · 倾角 ${m.tiltDeg.toFixed(1)}°`);
+    return { success: true, metrics: m };
+  }
+  audio.warnBeep();
+  shake = 0.15;
+  return { success: false, metrics: m };
+}
+
+function snapArmForTest() {
+  armJoints[0] = 48;
+  armJoints[1] = 8;
+  armJoints[2] = -58;
+  armJoints[3] = 14;
+  armJoints[4] = 18;
+  armJoints[5] = 0;
+  for (let i = 0; i < 6; i++) {
+    const el = document.getElementById(`arm-j${i}`);
+    if (el) el.value = String(armJoints[i]);
+  }
+  applyArmPose();
+  const leePos = new THREE.Vector3();
+  const leeQ = new THREE.Quaternion();
+  robotArm.userData.lee.getWorldPosition(leePos);
+  robotArm.userData.lee.getWorldQuaternion(leeQ);
+  const align = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  cargoShip.quaternion.copy(leeQ).multiply(align);
+  const pinWorldOffset = cargoShip.userData.pinLocal.clone().applyQuaternion(cargoShip.quaternion);
+  cargoShip.position.copy(leePos).sub(pinWorldOffset);
+  cargoShip.updateMatrixWorld(true);
+}
+
+function setGameMode(mode) {
+  gameMode = mode;
+  document.getElementById('mode-docking').classList.toggle('active', mode === 'docking');
+  document.getElementById('mode-arm').classList.toggle('active', mode === 'arm');
+  document.getElementById('arm-panel').classList.toggle('show', mode === 'arm');
+  document.getElementById('pip-grapple').classList.toggle('show', mode === 'arm');
+  if (mode === 'arm') setView('external');
+}
+
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(12000, 4000, 8000);
+sun.castShadow = true;
+scene.add(sun, new THREE.AmbientLight(0x223344, 0.35));
+
+const physics = new Physics6Dof();
+const audio = new AudioEngine();
+const keys = Object.create(null);
+const rcsPlumes = [];
+capsule.userData.rcsNodes.forEach(() => {
+  const pl = makeRcsPlume();
+  pl.visible = false;
+  capsule.add(pl);
+  rcsPlumes.push(pl);
+});
+
+let viewMode = 'cockpit';
+let gameMode = 'docking';
+let autoPilot = false;
+let dockingLocked = false;
+let missionStats = { time: 0, maxImpact: 0, startFuel: 280 };
+let shake = 0;
+let dockEvent = null;
+let lastScore = null;
+let alertFlash = 0;
+let bounceCooldown = 0;
+
+const hud = {
+  pitch: document.getElementById('hud-pitch'),
+  yaw: document.getElementById('hud-yaw'),
+  roll: document.getElementById('hud-roll'),
+  range: document.getElementById('hud-range'),
+  x: document.getElementById('hud-x'),
+  y: document.getElementById('hud-y'),
+  vel: document.getElementById('hud-vel'),
+  fuel: document.getElementById('hud-fuel'),
+  closure: document.getElementById('hud-closure'),
+  envDot: document.getElementById('env-dot'),
+  envText: document.getElementById('env-text'),
+  modeLabel: document.getElementById('hud-mode-label'),
+};
+
+function autopilotCommand() {
+  const cmd = { transX: 0, transY: 0, transZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
+  const e = physics.getEulerDeg();
+  cmd.rotX += THREE.MathUtils.clamp(-e.pitch * 0.14, -1, 1);
+  cmd.rotY += THREE.MathUtils.clamp(-e.yaw * 0.14, -1, 1);
+  cmd.rotZ += THREE.MathUtils.clamp(-e.roll * 0.14, -1, 1);
+  cmd.rotX += THREE.MathUtils.clamp(-physics.angVel.x * 1.2, -1, 1);
+  cmd.rotY += THREE.MathUtils.clamp(-physics.angVel.y * 1.2, -1, 1);
+  cmd.rotZ += THREE.MathUtils.clamp(-physics.angVel.z * 1.2, -1, 1);
+  cmd.transX += THREE.MathUtils.clamp(-physics.pos.x * 0.18 - physics.vel.x * 0.85, -1, 1);
+  cmd.transY += THREE.MathUtils.clamp(-physics.pos.y * 0.18 - physics.vel.y * 0.85, -1, 1);
+  const attErr = Math.max(Math.abs(e.pitch), Math.abs(e.yaw), Math.abs(e.roll));
+  const gate = attErr > 4 ? 0.15 : attErr > 2 ? 0.45 : 1;
+  let approach;
+  if (physics.pos.z > 6) approach = -0.85;
+  else if (physics.pos.z > 2) approach = THREE.MathUtils.clamp(-0.45 - physics.vel.z * 0.35, -1, 0.15);
+  else if (physics.pos.z > 0.35) {
+    approach = THREE.MathUtils.clamp(-physics.vel.z * 1.15 - 0.12, -0.15, 1);
+  } else {
+    const creep = physics.pos.z > 0.08 ? -0.25 : -0.08;
+    approach = THREE.MathUtils.clamp(-physics.vel.z * 2.4 + creep, -0.05, 1);
+  }
+  cmd.transZ += approach * gate;
+  cmd.transX *= gate;
+  cmd.transY *= gate;
+  return cmd;
+}
+
+function tryDockingContact() {
+  if (dockingLocked || gameMode !== 'docking') return;
+  if (physics.pos.z > DOCK.maxRange) return;
+  const e = physics.getEulerDeg();
+  const closure = -physics.vel.z;
+  const latOk = Math.abs(physics.pos.x) <= DOCK.maxLat && Math.abs(physics.pos.y) <= DOCK.maxLat;
+  const attOk = Math.abs(e.pitch) <= DOCK.maxAttDeg && Math.abs(e.yaw) <= DOCK.maxAttDeg && Math.abs(e.roll) <= DOCK.maxAttDeg;
+  const softOk = latOk && attOk && physics.pos.z <= DOCK.maxRange && closure <= DOCK.maxClosure && physics.pos.z >= 0;
+  if (softOk) {
+    dockingLocked = true;
+    dockEvent = 'captured';
+    physics.vel.set(0, 0, 0);
+    physics.angVel.set(0, 0, 0);
+    physics.pos.set(physics.pos.x * 0.1, physics.pos.y * 0.1, 0.05);
+    lastScore = {
+      timeSec: missionStats.time,
+      fuelLeft: physics.fuelKg,
+      maxImpact: missionStats.maxImpact,
+      precision: Math.max(Math.abs(physics.pos.x), Math.abs(physics.pos.y), Math.abs(e.pitch), Math.abs(e.yaw), Math.abs(e.roll)),
+    };
+    audio.clickCapture();
+    showModal(
+      '捕获锁止',
+      `对接成功\n耗时 ${lastScore.timeSec.toFixed(0)} s · 剩余燃料 ${lastScore.fuelLeft.toFixed(1)} kg\n最大冲击 ${lastScore.maxImpact.toFixed(2)} m/s · 对准精度 ${lastScore.precision.toFixed(3)}`,
+      { showArmGo: IMPLEMENTED_PHASE >= 3 },
+    );
+    return;
+  }
+  if (bounceCooldown <= 0 && physics.pos.z <= 0.02 && (closure > DOCK.maxClosure || !latOk || !attOk)) {
+    bounceCooldown = 1.8;
+    dockEvent = 'bounce';
+    missionStats.maxImpact = Math.max(missionStats.maxImpact, closure);
+    physics.pos.z = 0.25;
+    physics.vel.z = Math.abs(physics.vel.z) * 0.45 + 0.2;
+    physics.vel.x += physics.pos.x * 0.15;
+    physics.vel.y += physics.pos.y * 0.15;
+    shake = 0.35;
+    alertFlash = 1;
+    audio.bump();
+    audio.warnBeep();
+    showModal('硬碰撞反弹', '偏心或超速进近 — 结构告警，请修正姿态与横向偏差后重新尝试。');
+  }
+}
+
+function currentRcsCommand() {
+  if (autoPilot && !dockingLocked) return autopilotCommand();
+  const cmd = { transX: 0, transY: 0, transZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
+  if (keys.KeyW) cmd.rotX -= 1;
+  if (keys.KeyS) cmd.rotX += 1;
+  if (keys.KeyA) cmd.rotY += 1;
+  if (keys.KeyD) cmd.rotY -= 1;
+  if (keys.KeyQ) cmd.rotZ += 1;
+  if (keys.KeyE) cmd.rotZ -= 1;
+  if (keys.KeyI || keys.ArrowUp) cmd.transZ += 1;
+  if (keys.KeyK || keys.ArrowDown) cmd.transZ -= 1;
+  if (keys.KeyJ || keys.ArrowLeft) cmd.transX -= 1;
+  if (keys.KeyL || keys.ArrowRight) cmd.transX += 1;
+  if (keys.KeyU) cmd.transY += 1;
+  if (keys.KeyO) cmd.transY -= 1;
+  return cmd;
+}
+
+function updateEnvelope(rel, euler, closure) {
+  let color = '#4c4';
+  let label = '进近包线：绿';
+  if (rel.rangeM < 8 && (Math.abs(rel.x) > 0.4 || Math.abs(rel.y) > 0.4 || closure > 0.35)) {
+    color = '#cc4'; label = '进近包线：黄';
+  }
+  if (rel.rangeM < 3 && (Math.abs(euler.pitch) > 5 || Math.abs(euler.yaw) > 5 || closure > 0.5)) {
+    color = '#c44'; label = '进近包线：红';
+  }
+  hud.envDot.style.background = color;
+  hud.envText.textContent = label;
+}
+
+function syncCapsuleTransform() {
+  capsule.position.copy(physics.pos);
+  capsule.quaternion.copy(physics.quat);
+}
+
+function updateCamera() {
+  if (viewMode === 'cockpit') {
+  orbit.enabled = false;
+    const offset = new THREE.Vector3(0, 0.35, 0.2).applyQuaternion(physics.quat);
+    camera.position.copy(physics.pos).add(offset);
+    const look = new THREE.Vector3(0, 0, 8).applyQuaternion(physics.quat).add(camera.position);
+    camera.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(camera.position, look, new THREE.Vector3(0, 1, 0)));
+  } else if (viewMode === 'external') {
+    orbit.enabled = true;
+    orbit.target.copy(physics.pos);
+  } else {
+    orbit.enabled = false;
+    camera.position.set(physics.pos.x, physics.pos.y + 28, physics.pos.z + 6);
+    camera.lookAt(physics.pos.x, physics.pos.y, physics.pos.z - 5);
+  }
+  if (shake > 0) {
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    shake *= 0.9;
+  }
+}
+
+function updateHud() {
+  const e = physics.getEulerDeg();
+  const rel = physics.relativeToDock();
+  hud.pitch.textContent = `${e.pitch.toFixed(1)}°`;
+  hud.yaw.textContent = `${e.yaw.toFixed(1)}°`;
+  hud.roll.textContent = `${e.roll.toFixed(1)}°`;
+  hud.range.textContent = `${rel.rangeM.toFixed(1)} m`;
+  hud.x.textContent = `${rel.x.toFixed(2)} m`;
+  hud.y.textContent = `${rel.y.toFixed(2)} m`;
+  hud.vel.textContent = `${rel.speed.toFixed(2)} m/s`;
+  hud.fuel.textContent = `${((physics.fuelKg / physics.maxFuel) * 100).toFixed(0)}%`;
+  hud.closure.textContent = rel.closure.toFixed(2);
+  updateEnvelope(rel, e, rel.closure);
+  hud.modeLabel.textContent = `${autoPilot ? '自动驾驶' : '手动'} · ${physics.pulseMode === 'coarse' ? '粗脉冲' : '精脉冲'}`;
+  document.getElementById('btn-pulse-toggle').textContent = `脉冲 F · ${physics.pulseMode === 'coarse' ? '粗' : '精'}`;
+}
+
+function showModal(title, body, opts = {}) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').textContent = body;
+  document.getElementById('modal-arm-go').style.display = opts.showArmGo ? 'inline-block' : 'none';
+  document.getElementById('overlay-modal').classList.add('show');
+}
+
+function hideModal() {
+  document.getElementById('overlay-modal').classList.remove('show');
+}
+
+document.getElementById('modal-dismiss').addEventListener('click', hideModal);
+document.getElementById('modal-arm-go').addEventListener('click', () => {
+  hideModal();
+  setGameMode('arm');
+});
+
+document.getElementById('btn-pulse-toggle').addEventListener('click', () => {
+  physics.pulseMode = physics.pulseMode === 'coarse' ? 'fine' : 'coarse';
+});
+document.getElementById('btn-sas').addEventListener('click', () => {
+  physics.sas = !physics.sas;
+  document.getElementById('btn-sas').classList.toggle('active', physics.sas);
+});
+document.getElementById('mute-btn').addEventListener('click', () => {
+  audio.muted = !audio.muted;
+  document.getElementById('mute-btn').textContent = audio.muted ? '静音开 M' : '音效 M';
+});
+
+function setView(mode) {
+  viewMode = mode;
+  if (mode === 'external') {
+    orbit.enabled = true;
+    camera.position.copy(physics.pos).add(new THREE.Vector3(12, 6, 10));
+    orbit.target.copy(physics.pos);
+  }
+}
+document.getElementById('btn-view-fp').addEventListener('click', () => setView('cockpit'));
+document.getElementById('btn-view-ext').addEventListener('click', () => setView('external'));
+document.getElementById('btn-view-top').addEventListener('click', () => setView('top'));
+
+document.getElementById('btn-autopilot').addEventListener('click', () => {
+  if (dockingLocked) return;
+  autoPilot = !autoPilot;
+  document.getElementById('btn-autopilot').classList.toggle('active', autoPilot);
+});
+function setAutoPilot(on) {
+  autoPilot = !!on;
+  if (autoPilot) {
+    physics.sas = true;
+    document.getElementById('btn-sas').classList.add('active');
+  }
+  document.getElementById('btn-autopilot').classList.toggle('active', autoPilot);
+}
+
+function resetDockingMission(overrides) {
+  dockingLocked = false;
+  dockEvent = null;
+  lastScore = null;
+  missionStats = { time: 0, maxImpact: 0, startFuel: physics.maxFuel };
+  physics.fuelKg = physics.maxFuel;
+  physics.vel.set(0, 0, -0.05);
+  physics.angVel.set(0.002, -0.001, 0.001);
+  physics.quat.setFromEuler(new THREE.Euler(4 * D2R, -6 * D2R, 1.5 * D2R));
+  physics.pos.set(2.5, -0.8, 42);
+  if (overrides?.pos) physics.pos.set(overrides.pos.x, overrides.pos.y, overrides.pos.z);
+  if (overrides?.vel) physics.vel.set(overrides.vel.x, overrides.vel.y, overrides.vel.z);
+  if (overrides?.att) {
+    physics.quat.setFromEuler(new THREE.Euler(
+      (overrides.att.pitch || 0) * D2R,
+      (overrides.att.yaw || 0) * D2R,
+      (overrides.att.roll || 0) * D2R,
+    ));
+  }
+  hideModal();
+}
+
+document.getElementById('mode-docking').addEventListener('click', () => setGameMode('docking'));
+document.getElementById('mode-arm').addEventListener('click', () => setGameMode('arm'));
+
+for (let ji = 0; ji < 6; ji++) {
+  document.getElementById(`arm-j${ji}`).addEventListener('input', (e) => {
+    armJoints[ji] = Number(e.target.value);
+    applyArmPose();
+    updateArmReadout();
+  });
+}
+document.getElementById('btn-cartesian').addEventListener('click', () => {
+  cartesianMode = !cartesianMode;
+  document.getElementById('btn-cartesian').classList.toggle('active', cartesianMode);
+});
+document.getElementById('btn-grapple-close').addEventListener('click', () => attemptGrappleClose());
+
+function updateArmReadout() {
+  if (gameMode !== 'arm') return;
+  const m = getGrappleMetrics();
+  document.getElementById('arm-readout').textContent =
+    `轴心 ${m.lateralErr.toFixed(3)} m · 深度 ${m.depthM.toFixed(3)} m · 倾角 ${m.tiltDeg.toFixed(1)}°`;
+}
+
+function updateCargoShip(dt) {
+  if (grappleLocked) {
+    const leePos = new THREE.Vector3();
+    robotArm.userData.lee.getWorldPosition(leePos);
+    const leeQ = robotArm.userData.lee.getWorldQuaternion(new THREE.Quaternion());
+    cargoShip.position.copy(leePos).add(new THREE.Vector3(0, -0.05, 0.18).applyQuaternion(leeQ));
+    cargoShip.quaternion.copy(leeQ);
+    return;
+  }
+  const av = cargoShip.userData.angVel;
+  cargoShip.rotation.x += av.x * dt;
+  cargoShip.rotation.y += av.y * dt;
+  cargoShip.rotation.z += av.z * dt;
+  cargoShip.position.x += Math.sin(missionStats.time * 0.07) * 0.0008;
+  cargoShip.position.y += Math.cos(missionStats.time * 0.05) * 0.0006;
+}
+
+function renderGrapplePip() {
+  if (gameMode !== 'arm') return;
+  applyArmPose();
+  const cam = robotArm.userData.leeCam;
+  cam.lookAt(grapplePinWorld);
+  cam.updateMatrixWorld(true);
+  pipRenderer.render(scene, cam);
+}
+
+window.addEventListener('keydown', (e) => { keys[e.code] = true;
+  if (e.code === 'KeyF') document.getElementById('btn-pulse-toggle').click();
+  if (e.code === 'KeyG') document.getElementById('btn-sas').click();
+  if (e.code === 'KeyM') document.getElementById('mute-btn').click();
+  if (e.code === 'KeyP') document.getElementById('btn-autopilot').click();
+  if (e.code === 'Digit1') setView('cockpit');
+  if (e.code === 'Digit2') setView('external');
+  if (e.code === 'Digit3') setView('top');
+});
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+function applyRcsVisual(cmd, thrust) {
+  if (thrust > 0) {
+    audio.hiss(thrust * 0.15);
+    capsule.userData.rcsNodes.forEach((node, i) => {
+      const pl = rcsPlumes[i];
+      const localDir = node.dir;
+      const active = (cmd.transX && localDir.x) || (cmd.transY && localDir.y) || (cmd.transZ && localDir.z)
+        || (cmd.rotX && localDir.y) || (cmd.rotY && localDir.x);
+      pl.visible = !!active;
+      if (active) {
+        pl.position.copy(node.pos);
+        pl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), node.dir.clone().negate());
+      }
+    });
+    shake = Math.min(0.02, shake + 0.004);
+  } else {
+    rcsPlumes.forEach((p) => { p.visible = false; });
+  }
+}
+
+function simulationStep(dt) {
+  missionStats.time += dt;
+  if (bounceCooldown > 0) bounceCooldown -= dt;
+  if (gameMode === 'docking' && !dockingLocked) {
+    const prevPulse = physics.pulseMode;
+    if (autoPilot && physics.pos.z < 0.6) physics.pulseMode = 'fine';
+    const cmd = currentRcsCommand();
+    physics.pulseMode = prevPulse;
+    const thrust = physics.applyRcs(cmd, dt);
+    applyRcsVisual(cmd, thrust);
+    physics.integrate(dt);
+    if (autoPilot && physics.pos.z < 0.35) {
+      physics.vel.z = Math.max(physics.vel.z, -0.16);
+    }
+    if (physics.pos.z < 8) {
+      const closure = -physics.vel.z;
+      if (closure > 0.12 && physics.pos.z < 2) audio.warnBeep();
+    }
+    tryDockingContact();
+  }
+}
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  simulationStep(dt);
+
+  syncCapsuleTransform();
+  if (alertFlash > 0) {
+    document.getElementById('alert-flash').style.background = `rgba(255,30,30,${alertFlash * 0.35})`;
+    alertFlash *= 0.88;
+    if (alertFlash < 0.02) {
+      alertFlash = 0;
+      document.getElementById('alert-flash').style.background = 'rgba(255,40,40,0)';
+    }
+  }
+  const beacon = iss.userData.beacon;
+  if (beacon) beacon.material.color.setHex((Math.sin(now * 0.008) > 0) ? 0xff2222 : 0x330000);
+  if (gameMode === 'arm') {
+    updateCargoShip(dt);
+    updateArmReadout();
+    renderGrapplePip();
+  }
+  updateHud();
+  updateCamera();
+  orbit.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+function getState() {
+  const e = physics.getEulerDeg();
+  return {
+    mode: gameMode,
+    fuelKg: physics.fuelKg,
+    pulseMode: physics.pulseMode,
+    sas: physics.sas,
+    autoPilot,
+    dockingLocked,
+    pos: { x: physics.pos.x, y: physics.pos.y, z: physics.pos.z },
+    vel: { x: physics.vel.x, y: physics.vel.y, z: physics.vel.z },
+    att: e,
+    relDock: physics.relativeToDock(),
+    implementedPhase: IMPLEMENTED_PHASE,
+    dockEvent,
+    lastScore,
+    grappleLocked,
+  };
+}
+
+applyArmPose();
+
+window.__ISS_DOCKING__ = {
+  ready: true,
+  implementedPhase: IMPLEMENTED_PHASE,
+  getState,
+  stepPhysics(dt) {
+    simulationStep(dt);
+    syncCapsuleTransform();
+    if (gameMode === 'arm') updateCargoShip(dt);
+  },
+  fireRcs(cmd, dt) {
+    physics.applyRcs(cmd, dt);
+  },
+  setAutoPilot,
+  resetDockingMission,
+  setGameMode,
+  getGrappleMetrics,
+  attemptGrappleClose,
+  snapArmForTest,
+};
+
+requestAnimationFrame(tick);
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+  </script>
+</body>
+</html>

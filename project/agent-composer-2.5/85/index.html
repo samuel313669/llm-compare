@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>MetroGrid City — 迷你模拟城市与地下管网</title>
+<style>
+:root{
+  --bg:#1a2332;--panel:#243044;--border:#3d4f66;--text:#e8f0fa;--muted:#9db0c7;
+  --accent:#4fc3f7;--r:#4caf50;--c:#2196f3;--i:#ffb300;--danger:#ef5350;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:13px/1.4 "Segoe UI","Microsoft YaHei",sans-serif}
+button,input,select{font:inherit}
+#app{display:grid;grid-template-rows:1fr auto;height:100%}
+#viewWrap{position:relative;overflow:hidden;background:#0f1419}
+canvas#main{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none}
+#hud{position:absolute;top:10px;right:10px;width:min(320px,42vw);background:rgba(36,48,68,.94);border:1px solid var(--border);border-radius:10px;padding:10px 12px;backdrop-filter:blur(6px);box-shadow:0 8px 24px rgba(0,0,0,.35)}
+#hud h2{margin:0 0 8px;font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+#hud h2::after{content:"▾";margin-left:auto;color:var(--muted);font-size:11px}
+#hud.collapsed .hud-body{display:none}
+#hud.collapsed h2::after{content:"▸"}
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;font-size:12px;margin-bottom:8px}
+.stat-grid b{color:var(--accent)}
+.tax-row{display:grid;grid-template-columns:52px 1fr 36px;align-items:center;gap:6px;margin:4px 0;font-size:11px}
+.tax-row input[type=range]{width:100%}
+.hud-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hud-actions button{padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:#2a3a50;color:var(--text);cursor:pointer;font-size:11px}
+.hud-actions button:hover{border-color:var(--accent)}
+#overlayBtns{position:absolute;top:10px;left:10px;display:flex;flex-wrap:wrap;gap:6px;max-width:55%}
+#overlayBtns button{padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(36,48,68,.92);color:var(--text);cursor:pointer;font-size:11px}
+#overlayBtns button.active{background:#1e4a6a;border-color:var(--accent);color:#fff}
+#simBar{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:6px;background:rgba(36,48,68,.92);padding:6px 10px;border-radius:999px;border:1px solid var(--border)}
+#simBar button{padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:#2a3a50;color:var(--text);cursor:pointer;font-size:12px}
+#simBar button.on{background:var(--accent);color:#0d1a24;border-color:var(--accent);font-weight:600}
+#previewTip{position:absolute;pointer-events:none;padding:4px 8px;background:rgba(0,0,0,.75);border-radius:6px;font-size:11px;display:none;white-space:nowrap;z-index:5}
+#toolbar{display:flex;flex-wrap:wrap;gap:4px;padding:8px 10px;background:var(--panel);border-top:1px solid var(--border);align-items:center}
+.tool{padding:6px 10px;border-radius:8px;border:2px solid transparent;background:#2f4058;color:var(--text);cursor:pointer;font-size:11px;display:flex;flex-direction:column;align-items:center;min-width:58px}
+.tool small{color:var(--muted);font-size:9px;margin-top:2px}
+.tool:hover{border-color:#5a6f88}
+.tool.active{border-color:var(--accent);background:#1e3a52}
+.tool .ico{font-size:16px;line-height:1}
+#titleBar{position:absolute;top:10px;left:50%;transform:translateX(-50%);font-size:13px;font-weight:600;letter-spacing:.04em;text-shadow:0 2px 8px rgba(0,0,0,.8);pointer-events:none;opacity:.9}
+#toast{position:absolute;bottom:56px;left:50%;transform:translateX(-50%);background:rgba(239,83,80,.92);padding:6px 14px;border-radius:8px;font-size:12px;display:none;z-index:6}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="viewWrap">
+    <div id="titleBar">MetroGrid City · 迷你模拟城市规划与地下管网仿真器</div>
+    <div id="overlayBtns"></div>
+    <div id="hud">
+      <h2 id="hudToggle">市政财政 · 季度报表</h2>
+      <div class="hud-body">
+        <div class="stat-grid" id="stats"></div>
+        <div id="taxPanel"></div>
+        <div class="hud-actions">
+          <button type="button" id="btnLoan">紧急银行贷款 +$25,000</button>
+          <button type="button" id="btnFireTest">测试：触发建筑火灾</button>
+          <button type="button" id="btnSave">存档</button>
+          <button type="button" id="btnLoad">读档</button>
+          <button type="button" id="btnReset">新地图重置</button>
+        </div>
+      </div>
+    </div>
+    <div id="simBar"></div>
+    <div id="previewTip"></div>
+    <div id="toast"></div>
+    <canvas id="main"></canvas>
+  </div>
+  <div id="toolbar"></div>
+</div>
+<script>
+(function(){
+"use strict";
+const GW=36,GH=24,CS=28;
+const T={GRASS:0,WATER:1,ROAD:2,BRIDGE:3,R:4,C:5,I:6,COAL:7,WIND:8,TOWER:9,FIRE:10,PARK:11};
+const TN=["草地","河流","道路","桥梁","住宅 R","商业 C","工业 I","燃煤电厂","风力发电","自来水塔","消防局","城市公园"];
+const COST={road:25,bridge:120,R:80,C:100,I:90,coal:2500,wind:1800,tower:900,fire:1200,park:350,pipe:40,bulldoze:8};
+const TOOLS=[
+  {id:"road",label:"道路",ico:"🛣",cost:COST.road},
+  {id:"R",label:"住宅 R",ico:"🏠",cost:COST.R},
+  {id:"C",label:"商业 C",ico:"🏢",cost:COST.C},
+  {id:"I",label:"工业 I",ico:"🏭",cost:COST.I},
+  {id:"coal",label:"燃煤电厂",ico:"🏭",cost:COST.coal},
+  {id:"wind",label:"风力发电",ico:"🌬",cost:COST.wind},
+  {id:"tower",label:"水塔",ico:"🗼",cost:COST.tower},
+  {id:"pipe",label:"地下供水管",ico:"🔵",cost:COST.pipe},
+  {id:"fire",label:"消防局",ico:"🚒",cost:COST.fire},
+  {id:"park",label:"公园",ico:"🌳",cost:COST.park},
+  {id:"bridge",label:"跨河桥",ico:"🌉",cost:COST.bridge},
+  {id:"bulldoze",label:"推土机",ico:"🚜",cost:COST.bulldoze},
+];
+const DIRS=[[0,-1],[1,0],[0,1],[-1,0]];
+const SAVE_KEY="metrogrid-city-v1";
+
+const canvas=document.getElementById("main");
+const ctx=canvas.getContext("2d");
+const toolbar=document.getElementById("toolbar");
+const overlayBtns=document.getElementById("overlayBtns");
+const simBar=document.getElementById("simBar");
+const statsEl=document.getElementById("stats");
+const taxPanel=document.getElementById("taxPanel");
+const previewTip=document.getElementById("previewTip");
+const toast=document.getElementById("toast");
+
+let cam={x:0,y:0,scale:1};
+let dragging=false,dragStart=null,camStart=null;
+let tool="road";
+let viewMode="normal"; // normal | underground | heat-power | heat-water | heat-land | heat-pollute
+let simPaused=false,simSpeed=1;
+let hover={gx:-1,gy:-1};
+let tick=0,month=1;
+
+const state={
+  money:42000,
+  pop:0,jobs:0,happy:72,
+  taxR:6,taxC:8,taxI:7,
+  demandR:0.55,demandC:0.48,demandI:0.42,
+  tiles:new Uint8Array(GW*GH),
+  terrain: new Float32Array(GW*GH),
+  roadMask:new Uint8Array(GW*GH),
+  pipes:new Set(),
+  pipeNodes:new Set(),
+  bld:[],
+  cars:[],
+  fires:[],
+  trucks:[],
+  loanDebt:0,
+};
+
+function idx(x,y){return y*GW+x}
+function inB(x,y){return x>=0&&y>=0&&x<GW&&y<GH}
+function tile(x,y){return state.tiles[idx(x,y)]}
+function setTile(x,y,t){state.tiles[idx(x,y)]=t;if(t===T.ROAD||t===T.BRIDGE)updateRoadMaskAt(x,y)}
+
+function pipeKey(x,y){return x+","+y}
+function hasPipe(x,y){return state.pipes.has(pipeKey(x,y))}
+function addPipe(x,y){
+  state.pipes.add(pipeKey(x,y));
+  state.pipeNodes.add(pipeKey(x,y));
+  for(const[dx,dy]of DIRS){
+    const nx=x+dx,ny=y+dy;
+    if(inB(nx,ny)&&(hasPipe(nx,ny)||tile(nx,ny)===T.TOWER))state.pipeNodes.add(pipeKey(nx,ny));
+  }
+}
+
+function rand(n){return Math.random()*n}
+function randi(a,b){return Math.floor(rand(b-a+1))+a}
+
+function initTerrain(){
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const i=idx(x,y);
+    state.terrain[i]=0.85+rand(0.15);
+    state.tiles[i]=T.GRASS;
+  }
+  const riverX=14;
+  for(let y=0;y<GH;y++){
+    const wobble=Math.sin(y*0.35)*1.2|0;
+    for(let dx=-1;dx<=1;dx++){
+      const x=riverX+wobble+dx;
+      if(inB(x,y))state.tiles[idx(x,y)]=T.WATER;
+    }
+  }
+  const coastY=GH-3;
+  for(let x=0;x<GW;x++)for(let dy=0;dy<3;dy++){
+    const y=coastY+dy;
+    if(inB(x,y)&&tile(x,y)!==T.WATER)state.tiles[idx(x,y)]=dy===2?T.WATER:T.GRASS;
+  }
+}
+
+function roadConn(x,y){
+  let m=0;
+  if(inB(x,y-1)&&isRoad(x,y-1))m|=1;
+  if(inB(x+1,y)&&isRoad(x+1,y))m|=2;
+  if(inB(x,y+1)&&isRoad(x,y+1))m|=4;
+  if(inB(x-1,y)&&isRoad(x-1,y))m|=8;
+  return m;
+}
+function isRoad(x,y){const t=tile(x,y);return t===T.ROAD||t===T.BRIDGE}
+function updateRoadMaskAt(x,y){
+  for(const[dx,dy]of[[0,0],...DIRS]){
+    const nx=x+dx,ny=y+dy;
+    if(inB(nx,ny)&&isRoad(nx,ny))state.roadMask[idx(nx,ny)]=roadConn(nx,ny);
+  }
+}
+function refreshAllRoadMasks(){
+  state.roadMask.fill(0);
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++)if(isRoad(x,y))state.roadMask[idx(x,y)]=roadConn(x,y);
+}
+
+function placeStarterCity(){
+  const midY=(GH/2)|0;
+  for(let x=2;x<GW-2;x++){
+  if(x===14)continue;
+  setTile(x,midY,T.ROAD);
+  }
+  for(let y=4;y<GH-4;y++)if(tile(14,y)===T.WATER)setTile(14,y,T.BRIDGE);
+  const spots=[[6,midY-3,T.R],[7,midY-3,T.R],[8,midY-2,T.R],[20,midY-2,T.C],[21,midY-1,T.C],[22,midY,T.C],[26,midY+2,T.I],[27,midY+3,T.I],[5,midY+4,T.PARK],[24,midY-4,T.PARK]];
+  for(const[sx,sy,st]of spots)if(inB(sx,sy)&&tile(sx,sy)===T.GRASS)setTile(sx,sy,st);
+  setTile(10,midY-5,T.COAL);
+  setTile(28,midY+5,T.WIND);
+  setTile(18,midY,T.TOWER);
+  setTile(12,midY+2,T.FIRE);
+  for(let x=16;x<=22;x++)addPipe(x,midY);
+  for(let y=midY-2;y<=midY+2;y++)addPipe(18,y);
+  refreshAllRoadMasks();
+  seedBuildings();
+}
+
+function seedBuildings(){
+  state.bld=[];
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const t=tile(x,y);
+    if(t===T.R||t===T.C||t===T.I)state.bld.push({x,y,type:t,lv:randi(1,2),prog:rand(0.6),on:true});
+  }
+}
+
+let powerMap=new Float32Array(GW*GH);
+let waterMap=new Float32Array(GW*GH);
+let landMap=new Float32Array(GW*GH);
+let polluteMap=new Float32Array(GW*GH);
+
+function calcPower(){
+  powerMap.fill(0);
+  const q=[];
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const t=tile(x,y);
+    if(t===T.COAL||t===T.WIND){powerMap[idx(x,y)]=1;q.push([x,y,1])}
+  }
+  let qi=0;
+  while(qi<q.length){
+    const[x,y,p]=q[qi++];
+    if(p<=0)continue;
+    for(const[dx,dy]of DIRS){
+      const nx=x+dx,ny=y+dy;
+      if(!inB(nx,ny))continue;
+      const i=idx(nx,ny);
+      const nt=tile(nx,ny);
+      const decay=isRoad(nx,ny)?0.12:0.22;
+      const np=p-decay;
+      if(np>powerMap[i]+0.05){
+        powerMap[i]=np;
+        if(isRoad(nx,ny)||nt===T.R||nt===T.C||nt===T.I||nt===T.COAL||nt===T.WIND||nt===T.FIRE||nt===T.TOWER||nt===T.PARK)q.push([nx,ny,np]);
+      }
+    }
+  }
+}
+
+function calcWater(){
+  waterMap.fill(0);
+  const src=[];
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    if(tile(x,y)===T.TOWER||hasPipe(x,y))src.push([x,y]);
+  }
+  for(const[x,y]of src){
+    for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++){
+      const nx=x+dx,ny=y+dy;
+      if(!inB(nx,ny))continue;
+      const d=Math.abs(dx)+Math.abs(dy);
+      if(d>3)continue;
+      let reach=1-d*0.22;
+      if(hasPipe(x,y)&&hasPipe(nx,ny)&&dx*dy===0&&d<=1)reach=Math.max(reach,0.95);
+      const i=idx(nx,ny);
+      waterMap[i]=Math.max(waterMap[i],reach);
+    }
+  }
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    if(hasPipe(x,y)){
+      const i=idx(x,y);
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        const nx=x+dx,ny=y+dy;
+        if(!inB(nx,ny))continue;
+        const d=Math.hypot(dx,dy);
+        if(d>2.5)continue;
+        const j=idx(nx,ny);
+        waterMap[j]=Math.max(waterMap[j],0.75-d*0.2);
+      }
+    }
+  }
+}
+
+function calcLandPollute(){
+  landMap.fill(0.35);
+  polluteMap.fill(0);
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const i=idx(x,y);
+    let v=0.35;
+    if(tile(x,y)===T.WATER)v+=0.25;
+    for(const[dx,dy]of DIRS){
+      const nx=x+dx,ny=y+dy;
+      if(!inB(nx,ny))continue;
+      if(tile(nx,ny)===T.WATER)v+=0.08;
+      if(tile(nx,ny)===T.PARK)v+=0.12;
+      if(tile(nx,ny)===T.I)v-=0.06;
+    }
+  if(tile(x,y)===T.PARK)v+=0.2;
+    landMap[i]=Math.max(0.05,Math.min(1,v));
+  }
+  const pq=[];
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    if(tile(x,y)===T.I||tile(x,y)===T.COAL)pq.push([x,y,1]);
+  }
+  let pi=0;
+  while(pi<pq.length){
+    const[x,y,p]=pq[pi++];
+    const i=idx(x,y);
+    polluteMap[i]=Math.max(polluteMap[i],p);
+    if(p<0.08)continue;
+    for(const[dx,dy]of DIRS){
+      const nx=x+dx,ny=y+dy;
+      if(!inB(nx,ny))continue;
+      const np=p*0.82;
+      const j=idx(nx,ny);
+      if(np>polluteMap[j]+0.02)pq.push([nx,ny,np]);
+    }
+  }
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    if(tile(x,y)===T.PARK){
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        const nx=x+dx,ny=y+dy;
+        if(!inB(nx,ny))continue;
+        polluteMap[idx(nx,ny)]*=0.55;
+      }
+    }
+    landMap[idx(x,y)]-=polluteMap[idx(x,y)]*0.35;
+    landMap[idx(x,y)]=Math.max(0.05,landMap[idx(x,y)]);
+  }
+}
+
+function hasRoadAccess(x,y){
+  for(const[dx,dy]of DIRS)if(inB(x+dx,y+dy)&&isRoad(x+dx,y+dy))return true;
+  return false;
+}
+function powered(x,y){return powerMap[idx(x,y)]>0.35}
+function watered(x,y){return waterMap[idx(x,y)]>0.4}
+
+function simZones(){
+  const types=[T.R,T.C,T.I];
+  const demands=[state.demandR,state.demandC,state.demandI];
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const t=tile(x,y);
+    const ti=types.indexOf(t);
+    if(ti<0)continue;
+    if(!hasRoadAccess(x,y)||!powered(x,y)||!watered(x,y))continue;
+    let b=state.bld.find(bb=>bb.x===x&&bb.y===y);
+    const land=landMap[idx(x,y)];
+    if(!b){
+      if(demands[ti]>0.2&&rand(1)<0.02*simSpeed)b=state.bld[state.bld.push({x,y,type:t,lv:1,prog:0,on:true})-1];
+    }
+    if(b){
+      b.on=powered(x,y)&&watered(x,y);
+      if(b.on&&b.lv<3&&demands[ti]>0.25){
+        b.prog+=0.004*simSpeed*(0.5+land);
+        if(b.prog>=1){b.prog=0;b.lv++;if(b.lv>3)b.lv=3}
+      }
+    }
+  }
+}
+
+function updateDemand(){
+  const pop=state.bld.filter(b=>b.type===T.R&&b.on).reduce((s,b)=>s+b.lv*12,0);
+  const com=state.bld.filter(b=>b.type===T.C&&b.on).reduce((s,b)=>s+b.lv*10,0);
+  const ind=state.bld.filter(b=>b.type===T.I&&b.on).reduce((s,b)=>s+b.lv*8,0);
+  state.pop=pop;state.jobs=com+ind;
+  state.demandR=Math.max(0,Math.min(1,0.35+(com+ind)*0.002-pop*0.0015-state.taxR*0.02));
+  state.demandC=Math.max(0,Math.min(1,0.3+pop*0.0025-ind*0.001-state.taxC*0.018));
+  state.demandI=Math.max(0,Math.min(1,0.25+pop*0.0018-com*0.0008-state.taxI*0.015));
+  let hp=60;
+  if(state.pop>0)hp+=Math.min(25,(state.jobs/state.pop)*20);
+  hp-=state.taxR*0.3+state.taxC*0.2;
+  hp-=polluteMap.reduce((a,v)=>a+v,0)/GW/GH*8;
+  state.happy=Math.max(10,Math.min(99,hp));
+}
+
+function spawnCars(){
+  const target=Math.min(80,Math.floor(state.pop/4)+8);
+  while(state.cars.length<target){
+    const roads=[];
+    for(let y=0;y<GH;y++)for(let x=0;x<GW;x++)if(isRoad(x,y))roads.push([x,y]);
+    if(roads.length<2)break;
+    const a=roads[randi(0,roads.length-1)];
+    let b=a;
+    for(let i=0;i<20;i++){b=roads[randi(0,roads.length-1)];if(b[0]!==a[0]||b[1]!==a[1])break}
+    state.cars.push({x:a[0]+0.5,y:a[1]+0.5,tx:b[0]+0.5,ty:b[1]+0.5,path:pathRoad(a[0],a[1],b[0],b[1]),pi:0,col:`hsl(${randi(0,360)},70%,55%)`,wait:0});
+  }
+  if(state.cars.length>target)state.cars.length=target;
+}
+
+function pathRoad(sx,sy,ex,ey){
+  const key=(x,y)=>x+","+y;
+  const q=[[sx,sy]],prev=new Map();
+  prev.set(key(sx,sy),null);
+  while(q.length){
+    const[x,y]=q.shift();
+    if(x===ex&&y===ey)break;
+    for(const[dx,dy]of DIRS){
+      const nx=x+dx,ny=y+dy;
+      if(!inB(nx,ny)||!isRoad(nx,ny))continue;
+      const k=key(nx,ny);
+      if(prev.has(k))continue;
+      prev.set(k,[x,y]);
+      q.push([nx,ny]);
+    }
+  }
+  const path=[];
+  let cur=[ex,ey];
+  if(!prev.has(key(ex,ey)))return[[sx,sy],[ex,ey]];
+  while(cur){
+    path.push(cur);
+    cur=prev.get(key(cur[0],cur[1]));
+  }
+  return path.reverse();
+}
+
+function trafficDensity(x,y){
+  return state.cars.filter(c=>Math.abs(c.x-x)<0.6&&Math.abs(c.y-y)<0.6).length;
+}
+
+function updateCars(){
+  for(const c of state.cars){
+    const gx=c.x|0,gy=c.y|0;
+    const dens=trafficDensity(gx,gy);
+    const spd=0.035*simSpeed/(1+dens*0.35);
+    if(!c.path||c.path.length<2){c.path=pathRoad(gx,gy,randi(2,GW-3),randi(2,GH-3));c.pi=0}
+    const tgt=c.path[Math.min(c.pi+1,c.path.length-1)];
+    const dx=tgt[0]+0.5-c.x,dy=tgt[1]+0.5-c.y;
+    const d=Math.hypot(dx,dy);
+    if(d<spd){c.x=tgt[0]+0.5;c.y=tgt[1]+0.5;c.pi++;if(c.pi>=c.path.length-1){const roads=[];for(let y=0;y<GH;y++)for(let x=0;x<GW;x++)if(isRoad(x,y))roads.push([x,y]);const b=roads[randi(0,roads.length-1)];c.path=pathRoad(gx,gy,b[0],b[1]);c.pi=0}}
+    else{c.x+=dx/d*spd;c.y+=dy/d*spd}
+  }
+}
+
+function randomFire(){
+  const cands=state.bld.filter(b=>b.lv>=2&&b.on);
+  if(!cands.length)return;
+  const b=cands[randi(0,cands.length-1)];
+  if(state.fires.some(f=>f.x===b.x&&f.y===b.y))return;
+  state.fires.push({x:b.x,y:b.y,life:1,intensity:1});
+  showToast("建筑火灾！消防局正在调度…");
+  dispatchTruck(b.x,b.y);
+}
+
+function fireStationCover(x,y){
+  for(let y0=0;y0<GH;y0++)for(let x0=0;x0<GW;x0++){
+    if(tile(x0,y0)!==T.FIRE)continue;
+    if(Math.abs(x0-x)+Math.abs(y0-y)<=8)return true;
+  }
+  return false;
+}
+
+function dispatchTruck(fx,fy){
+  if(!fireStationCover(fx,fy))return;
+  let best=null,bd=1e9;
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    if(tile(x,y)!==T.FIRE)continue;
+    const d=Math.abs(x-fx)+Math.abs(y-fy);
+    if(d<bd){bd=d;best=[x,y]}
+  }
+  if(!best)return;
+  const path=pathRoad(best[0],best[1],fx,fy);
+  state.trucks.push({x:best[0]+0.5,y:best[1]+0.5,path,pi:0,blink:0,tx:fx,ty:fy});
+}
+
+function updateFires(){
+  for(const f of state.fires)f.intensity+=0.002*simSpeed;
+  for(const t of state.trucks){
+    t.blink+=0.2*simSpeed;
+    const spd=0.06*simSpeed;
+    const tgt=t.path[Math.min(t.pi+1,t.path.length-1)]||[t.tx,t.ty];
+    const dx=tgt[0]+0.5-t.x,dy=tgt[1]+0.5-t.y;
+    const d=Math.hypot(dx,dy);
+    if(d<spd){t.x=tgt[0]+0.5;t.y=tgt[1]+0.5;t.pi++}
+    else{t.x+=dx/d*spd;t.y+=dy/d*spd}
+    if(Math.hypot(t.x-t.tx-0.5,t.y-t.ty-0.5)<0.4){
+      const fi=state.fires.findIndex(f=>f.x===t.tx&&f.y===t.ty);
+      if(fi>=0)state.fires.splice(fi,1);
+    }
+  }
+  state.trucks=state.trucks.filter(t=>state.fires.some(f=>f.x===t.tx&&f.y===t.ty)||Math.hypot(t.x-t.tx,t.y-t.ty)<12);
+}
+
+function economyTick(){
+  if(tick%90!==0)return;
+  const inc=state.pop*state.taxR*0.35+state.jobs*0.15;
+  const maintain=state.bld.length*2+state.pipes.size*0.15+GW*GH*0.02;
+  const loanPay=state.loanDebt>0?Math.min(500,state.loanDebt*0.02):0;
+  state.money+=inc-maintain-loanPay;
+  state.loanDebt=Math.max(0,state.loanDebt-loanPay);
+  month++;
+}
+
+function showToast(msg){
+  toast.textContent=msg;
+  toast.style.display="block";
+  clearTimeout(showToast._t);
+  showToast._t=setTimeout(()=>{toast.style.display="none"},2800);
+}
+
+function resize(){
+  const r=canvas.parentElement.getBoundingClientRect();
+  canvas.width=Math.floor(r.width*dpr);
+  canvas.height=Math.floor(r.height*dpr);
+  canvas.style.width=r.width+"px";
+  canvas.style.height=r.height+"px";
+}
+const dpr=Math.min(2,window.devicePixelRatio||1);
+
+function worldToScreen(wx,wy){
+  return[(wx*CS+cam.x)*cam.scale+dpr*canvas.width/2,(wy*CS+cam.y)*cam.scale+dpr*canvas.height/2];
+}
+function screenToWorld(sx,sy){
+  const cx=dpr*canvas.width/2,cy=dpr*canvas.height/2;
+  return[(sx-cx)/cam.scale-cam.x,(sy-cy)/cam.scale-cam.y];
+}
+
+function draw(){
+  const w=canvas.width,h=canvas.height;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle="#121820";
+  ctx.fillRect(0,0,w,h);
+  ctx.save();
+  ctx.translate(w/2,h/2);
+  ctx.scale(cam.scale,cam.scale);
+  ctx.translate(cam.x,cam.y);
+  const underground=viewMode==="underground";
+  const heat=viewMode.startsWith("heat-");
+
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const px=x*CS,py=y*CS,i=idx(x,y);
+    const t=tile(x,y);
+    if(t===T.WATER){
+      ctx.fillStyle=`rgba(30,140,200,${0.75+Math.sin(tick*0.05+x*0.2)*0.05})`;
+    }else{
+      const g=state.terrain[i];
+      ctx.fillStyle=`rgb(${60*g|0},${110*g|0},${70*g|0})`;
+    }
+    ctx.fillRect(px,py,CS,CS);
+    if(heat){
+      let v=0;
+      if(viewMode==="heat-power")v=powerMap[i];
+      else if(viewMode==="heat-water")v=waterMap[i];
+      else if(viewMode==="heat-land")v=landMap[i];
+      else if(viewMode==="heat-pollute")v=polluteMap[i];
+      const hue=viewMode==="heat-pollute"?10:viewMode==="heat-land"?90:200;
+      ctx.fillStyle=`hsla(${hue},75%,${viewMode==="heat-pollute"?"45%":"50%"},${0.15+v*0.65})`;
+      ctx.fillRect(px,py,CS,CS);
+    }
+  }
+
+  if(underground||viewMode==="heat-water"){
+    ctx.lineCap="round";
+    for(const k of state.pipes){
+      const[x,y]=k.split(",").map(Number);
+      const px=x*CS+CS/2,py=y*CS+CS+4;
+      ctx.strokeStyle="rgba(40,200,255,0.85)";
+      ctx.lineWidth=5;
+      ctx.beginPath();
+      ctx.moveTo(px,py);
+      for(const[dx,dy]of DIRS){
+        const nx=x+dx,ny=y+dy;
+        if(hasPipe(nx,ny)){
+          ctx.lineTo(nx*CS+CS/2,ny*CS+CS+4);
+          ctx.moveTo(px,py);
+        }
+      }
+      ctx.stroke();
+      ctx.fillStyle="rgba(80,220,255,0.25)";
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        if(dx*dx+dy*dy>6)continue;
+        ctx.fillRect((x+dx)*CS,(y+dy)*CS,CS,CS);
+      }
+    }
+    for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+      if(tile(x,y)===T.TOWER){
+        ctx.fillStyle="rgba(0,200,255,0.35)";
+        ctx.beginPath();
+        ctx.arc(x*CS+CS/2,y*CS+CS/2,CS*1.2,0,Math.PI*2);
+        ctx.fill();
+      }
+    }
+  }
+
+  const dimSurf=underground?0.35:1;
+  ctx.globalAlpha=dimSurf;
+
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){
+    const t=tile(x,y);
+    const px=x*CS,py=y*CS;
+    if(t===T.R){ctx.fillStyle="rgba(76,175,80,0.45)";ctx.fillRect(px+2,py+2,CS-4,CS-4)}
+    if(t===T.C){ctx.fillStyle="rgba(33,150,243,0.45)";ctx.fillRect(px+2,py+2,CS-4,CS-4)}
+    if(t===T.I){ctx.fillStyle="rgba(255,179,0,0.45)";ctx.fillRect(px+2,py+2,CS-4,CS-4)}
+    if(t===T.PARK){ctx.fillStyle="#2e7d32";ctx.fillRect(px+3,py+3,CS-6,CS-6);ctx.fillStyle="#66bb6a";ctx.fillRect(px+8,py+8,8,8);ctx.fillRect(px+16,py+14,8,8)}
+    if(isRoad(x,y)){
+      const m=state.roadMask[idx(x,y)];
+      ctx.fillStyle=t===T.BRIDGE?"#6a7a88":"#3a424c";
+      ctx.fillRect(px,py,CS,CS);
+      ctx.strokeStyle="#2a2f36";ctx.lineWidth=3;
+      const cx=px+CS/2,cy=py+CS/2;
+      const drawSeg=(x1,y1,x2,y2)=>{ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()}
+      if(m&1)drawSeg(cx,cy,cx,cy-CS/2);
+      if(m&2)drawSeg(cx,cy,cx+CS/2,cy);
+      if(m&4)drawSeg(cx,cy,cx,cy+CS/2);
+      if(m&8)drawSeg(cx,cy,cx-CS/2,cy);
+      ctx.fillStyle="rgba(255,255,255,0.85)";
+      if(m===5||m===10){for(let i=-1;i<=1;i++)ctx.fillRect(cx-8+i*10,cy-2,6,4)}
+      if(m===3||m===12){for(let i=-1;i<=1;i++)ctx.fillRect(cx-2,cy-8+i*10,4,6)}
+    }
+    if(t===T.COAL){ctx.fillStyle="#37474f";ctx.fillRect(px+4,py+8,CS-8,CS-10);ctx.fillStyle="#90a4ae";ctx.fillRect(px+8,py+4,CS-16,6)}
+    if(t===T.WIND){ctx.fillStyle="#cfd8dc";ctx.fillRect(px+CS/2-2,py+6,4,CS-10);ctx.strokeStyle="#b0bec5";ctx.lineWidth=2;ctx.beginPath();ctx.arc(px+CS/2,py+8,10,0,Math.PI*2);ctx.stroke()}
+    if(t===T.TOWER){ctx.fillStyle="#eceff1";ctx.fillRect(px+10,py+6,8,CS-8);ctx.fillStyle="#29b6f6";ctx.beginPath();ctx.arc(px+14,py+8,6,0,Math.PI*2);ctx.fill()}
+    if(t===T.FIRE){ctx.fillStyle="#c62828";ctx.fillRect(px+4,py+10,CS-8,CS-12);ctx.fillStyle="#fff";ctx.fillRect(px+8,py+14,CS-16,4)}
+  }
+
+  for(const b of state.bld){
+    const px=b.x*CS,py=b.y*CS,h=(8+b.lv*7);
+    const col=b.type===T.R?"#81c784":b.type===T.C?"#64b5f6":"#ffd54f";
+    ctx.fillStyle=col;
+    ctx.fillRect(px+6,py+CS-h,CS-12,h);
+    ctx.fillStyle="rgba(0,0,0,0.25)";
+    ctx.fillRect(px+6,py+CS-4,CS-12,4);
+    for(let ly=0;ly<b.lv;ly++){
+      ctx.fillStyle="rgba(255,255,255,0.5)";
+      for(let wx=0;wx<2;wx++)ctx.fillRect(px+9+wx*9,py+CS-h+5+ly*9,4,5);
+    }
+    if(!b.on||!powered(b.x,b.y)||!watered(b.x,b.y)){
+      if(Math.sin(tick*0.3)>0){
+        ctx.fillStyle=powered(b.x,b.y)?"#29b6f6":"#ffc107";
+        ctx.font="12px sans-serif";
+        ctx.fillText(powered(b.x,b.y)?"💧":"⚡",px+CS/2-6,py+4);
+      }
+    }
+  }
+
+  for(const f of state.fires){
+    const a=0.5+Math.sin(tick*0.4)*0.3;
+    ctx.fillStyle=`rgba(255,87,34,${a})`;
+    ctx.beginPath();
+    ctx.arc(f.x*CS+CS/2,f.y*CS+CS/2-4,10+f.intensity*6,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  ctx.globalAlpha=1;
+
+  for(const c of state.cars){
+    ctx.fillStyle=c.col;
+    ctx.fillRect(c.x*CS-4,c.y*CS-3,8,6);
+    if(trafficDensity(c.x|0,c.y|0)>2){
+      ctx.fillStyle="rgba(255,193,7,0.8)";
+      ctx.font="9px sans-serif";
+      ctx.fillText("拥堵",c.x*CS-10,c.y*CS-8);
+    }
+  }
+  for(const t of state.trucks){
+    ctx.fillStyle=t.blink%1<0.5?"#e53935":"#1e88e5";
+    ctx.fillRect(t.x*CS-6,t.y*CS-4,12,8);
+    ctx.fillStyle="#fff";ctx.font="10px sans-serif";ctx.fillText("🚒",t.x*CS-6,t.y*CS-6);
+  }
+
+  if(hover.gx>=0){
+    ctx.strokeStyle="rgba(79,195,247,0.9)";
+    ctx.lineWidth=2;
+    ctx.strokeRect(hover.gx*CS+1,hover.gy*CS+1,CS-2,CS-2);
+  }
+
+  ctx.restore();
+
+  drawRCI();
+  updateStatsPanel();
+}
+
+function drawRCI(){
+  const w=canvas.width;
+  ctx.save();
+  ctx.setTransform(1,0,0,1,0,0);
+  const bx=16,by=56,bw=14,bh=90,gap=10;
+  const bars=[["R",state.demandR,"#4caf50"],["C",state.demandC,"#2196f3"],["I",state.demandI,"#ffb300"]];
+  ctx.fillStyle="rgba(36,48,68,0.9)";ctx.fillRect(bx-6,by-24,52,bh+36);ctx.strokeStyle="#3d4f66";ctx.strokeRect(bx-6,by-24,52,bh+36);
+  bars.forEach((b,i)=>{
+    const x=bx+i*(bw+gap);
+    ctx.fillStyle="#2a3a50";ctx.fillRect(x,by,bw,bh);
+    ctx.fillStyle=b[2];ctx.fillRect(x,by+bh*(1-b[1]),bw,bh*b[1]);
+    ctx.fillStyle="#e8f0fa";ctx.font="11px sans-serif";ctx.fillText(b[0],x+3,by-8);
+  });
+  ctx.restore();
+}
+
+function updateStatsPanel(){
+  const maint=state.bld.length*2+state.pipes.size*0.15;
+  const inc=state.pop*state.taxR*0.35+state.jobs*0.15;
+  statsEl.innerHTML=`
+    <h2>💰 国库</h2><b>$${state.money|0}</b>
+    <h2>👥 人口</h2><b>${state.pop}</b>
+    <h2>😊 幸福度</h2><b>${state.happy|0}%</b>
+    <h2>📅 季度</h2><b>第 ${((month/3)|0)+1} 季</b>
+    <h2>📈 月收入</h2><b>+$${inc|0}</b>
+    <h2>🔧 维护</h2><b>-$${maint|0}</b>`;
+  taxPanel.innerHTML=["R","C","I"].map((k,i)=>{
+    const key=["taxR","taxC","taxI"][i];
+    return `<p style="margin:4px 0 2px;font-size:11px;color:var(--muted)">${k} 区税率</p>
+      <div class="tax-row"><span>${k}</span><input type="range" min="0" max="20" value="${state[key]}" data-tax="${key}"/><span>${state[key]}%</span></div>`;
+  }).join("");
+  taxPanel.querySelectorAll("input[data-tax]").forEach(inp=>{
+    inp.oninput=e=>{
+      state[e.target.dataset.tax]=+e.target.value;
+      e.target.nextElementSibling.textContent=e.target.value+"%";
+    };
+  });
+}
+
+function applyTool(gx,gy){
+  if(!inB(gx,gy))return;
+  const t=tile(gx,gy);
+  if(tool==="bulldoze"){
+    if(t===T.WATER)return;
+    state.money-=COST.bulldoze;
+    setTile(gx,gy,T.GRASS);
+    state.pipes.delete(pipeKey(gx,gy));
+    state.bld=state.bld.filter(b=>!(b.x===gx&&b.y===gy));
+    return;
+  }
+  if(tool==="pipe"){
+    if(t===T.WATER)return;
+    if(hasPipe(gx,gy))return;
+    state.money-=COST.pipe;
+    addPipe(gx,gy);
+    return;
+  }
+  if(tool==="road"){
+    if(t===T.WATER)return;
+    state.money-=COST.road;
+    setTile(gx,gy,T.ROAD);
+    return;
+  }
+  if(tool==="bridge"){
+    if(t!==T.WATER&&t!==T.BRIDGE)return;
+    state.money-=COST.bridge;
+    setTile(gx,gy,T.BRIDGE);
+    return;
+  }
+  const map={R:T.R,C:T.C,I:T.I,coal:T.COAL,wind:T.WIND,tower:T.TOWER,fire:T.FIRE,park:T.PARK};
+  const nt=map[tool];
+  if(nt==null)return;
+  if(t===T.WATER)return;
+  if(t!==T.GRASS&&nt!==t){if(nt===T.R||nt===T.C||nt===T.I)setTile(gx,gy,nt);return}
+  const cost=COST[tool]||50;
+  if(state.money<cost){showToast("资金不足");return}
+  state.money-=cost;
+  setTile(gx,gy,nt);
+  if(nt===T.R||nt===T.C||nt===T.I)state.bld.push({x:gx,y:gy,type:nt,lv:1,prog:0,on:false});
+}
+
+function toolCostPreview(){
+  if(tool==="bulldoze")return COST.bulldoze;
+  if(tool==="pipe")return COST.pipe;
+  return COST[tool]||0;
+}
+
+function buildUI(){
+  TOOLS.forEach(t=>{
+    const b=document.createElement("button");
+    b.className="tool"+(t.id===tool?" active":"");
+    b.innerHTML=`<span class="ico">${t.ico}</span>${t.label}<small>$${t.cost}</small>`;
+    b.onclick=()=>{tool=t.id;document.querySelectorAll(".tool").forEach(x=>x.classList.remove("active"));b.classList.add("active")};
+    toolbar.appendChild(b);
+  });
+  const overlays=[
+    ["normal","地图"],["underground","地下供水管网"],["heat-power","电力覆盖"],["heat-water","供水覆盖"],
+    ["heat-land","地价分布"],["heat-pollute","工业污染"],
+  ];
+  overlays.forEach(([id,label])=>{
+    const b=document.createElement("button");
+    b.textContent=label;
+    b.className=viewMode===id?"active":"";
+    b.onclick=()=>{viewMode=id;overlayBtns.querySelectorAll("button").forEach(x=>x.classList.remove("active"));b.classList.add("active")};
+    overlayBtns.appendChild(b);
+  });
+  [{id:"pause",label:"⏸ 暂停",v:0},{id:"x1",label:"1x",v:1},{id:"x2",label:"2x",v:2},{id:"x4",label:"4x",v:4}].forEach(s=>{
+    const b=document.createElement("button");
+    b.textContent=s.label;
+    b.dataset.speed=s.v;
+    if(s.v===1)b.classList.add("on");
+    b.onclick=()=>{
+      simPaused=s.v===0;
+      simSpeed=s.v||simSpeed;
+      simBar.querySelectorAll("button").forEach(x=>x.classList.remove("on"));
+      b.classList.add("on");
+    };
+    simBar.appendChild(b);
+  });
+}
+
+function loop(){
+  tick++;
+  if(!simPaused){
+    calcPower();calcWater();calcLandPollute();
+    simZones();updateDemand();updateCars();updateFires();economyTick();
+    if(tick%400===0)spawnCars();
+    if(tick%1200===0&&rand(1)<0.35)randomFire();
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function pointerGrid(e){
+  const rect=canvas.getBoundingClientRect();
+  const sx=(e.clientX-rect.left)*dpr,sy=(e.clientY-rect.top)*dpr;
+  const[wxy,wyy]=screenToWorld(sx,sy);
+  return[wxy/CS|0,wyy/CS|0];
+}
+
+canvas.addEventListener("mousemove",e=>{
+  const[gx,gy]=pointerGrid(e);
+  hover={gx,gy};
+  if(dragging&&dragStart){
+    cam.x=camStart.x+(e.clientX-dragStart.x)/cam.scale;
+    cam.y=camStart.y+(e.clientY-dragStart.y)/cam.scale;
+  }
+  const rect=canvas.getBoundingClientRect();
+  previewTip.style.display="block";
+  previewTip.style.left=(e.clientX-rect.left+12)+"px";
+  previewTip.style.top=(e.clientY-rect.top-28)+"px";
+  previewTip.textContent=`(${gx},${gy}) · ${TN[tile(gx,gy)]||""} · 费用 $${toolCostPreview()}`;
+});
+canvas.addEventListener("mousedown",e=>{if(e.button===1||e.button===0&&e.shiftKey){dragging=true;dragStart={x:e.clientX,y:e.clientY};camStart={...cam}}else if(e.button===0){const[gx,gy]=pointerGrid(e);applyTool(gx,gy)}});
+window.addEventListener("mouseup",()=>{dragging=false});
+canvas.addEventListener("wheel",e=>{
+  e.preventDefault();
+  const rect=canvas.getBoundingClientRect();
+  const sx=(e.clientX-rect.left)*dpr,sy=(e.clientY-rect.top)*dpr;
+  const before=screenToWorld(sx,sy);
+  cam.scale*=e.deltaY<0?1.08:0.93;
+  cam.scale=Math.max(0.35,Math.min(3.5,cam.scale));
+  const after=screenToWorld(sx,sy);
+  cam.x+=before[0]-after[0];
+  cam.y+=before[1]-after[1];
+},{passive:false});
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
+
+document.getElementById("hudToggle").onclick=()=>document.getElementById("hud").classList.toggle("collapsed");
+document.getElementById("btnLoan").onclick=()=>{state.money+=25000;state.loanDebt+=25000;showToast("银行贷款已到账，记得偿还利息")};
+document.getElementById("btnFireTest").onclick=()=>randomFire();
+document.getElementById("btnSave").onclick=()=>{
+  const data={state:{money:state.money,taxR:state.taxR,taxC:state.taxC,taxI:state.taxI,tiles:[...state.tiles],pipes:[...state.pipes],bld:state.bld,loanDebt:state.loanDebt,month},cam};
+  localStorage.setItem(SAVE_KEY,JSON.stringify(data));
+  showToast("存档已写入浏览器");
+};
+document.getElementById("btnLoad").onclick=()=>{
+  const raw=localStorage.getItem(SAVE_KEY);
+  if(!raw){showToast("没有存档");return}
+  const data=JSON.parse(raw);
+  Object.assign(state,data.state);
+  state.tiles=new Uint8Array(data.state.tiles);
+  state.pipes=new Set(data.state.pipes);
+  state.pipeNodes=new Set();
+  for(const k of state.pipes)addPipe(...k.split(",").map(Number));
+  cam=Object.assign(cam,data.cam||{});
+  refreshAllRoadMasks();
+  showToast("读档成功");
+};
+document.getElementById("btnReset").onclick=()=>{
+  if(!confirm("确定重置地图？未保存进度将丢失"))return;
+  state.money=42000;state.loanDebt=0;state.bld=[];state.cars=[];state.fires=[];state.trucks=[];
+  state.pipes.clear();state.pipeNodes.clear();month=1;
+  initTerrain();placeStarterCity();spawnCars();
+};
+
+function init(){
+  initTerrain();
+  placeStarterCity();
+  buildUI();
+  resize();
+  window.addEventListener("resize",resize);
+  cam.x=-GW*CS/2;cam.y=-GH*CS/2;
+  spawnCars();
+  requestAnimationFrame(loop);
+}
+init();
+})();
+</script>
+</body>
+</html>

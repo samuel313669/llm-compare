@@ -1,0 +1,18 @@
+// @ts-check
+const { defineConfig } = require('@playwright/test');
+const path = require('path');
+
+module.exports = defineConfig({
+  testDir: './tests',
+  timeout: 60000,
+  use: {
+  baseURL: 'http://127.0.0.1:4173',
+    trace: 'on-first-retry',
+  },
+  webServer: {
+    command: 'npx --yes serve . -p 4173',
+    url: 'http://127.0.0.1:4173',
+    reuseExistingServer: true,
+    cwd: path.join(__dirname),
+  },
+});

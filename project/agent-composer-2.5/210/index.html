@@ -1,0 +1,1421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>雨夜快递 · Rainy Night Express Dispatch</title>
+  <style>
+    :root {
+      --bg: #060810;
+      --panel: rgba(12, 16, 28, 0.92);
+      --border: rgba(120, 160, 220, 0.18);
+      --text: #e8eef8;
+      --muted: #8b9ab8;
+      --accent: #ff4d6d;
+      --cyan: #3ee7f2;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+    #app { display: grid; grid-template-columns: 1fr 320px; height: 100vh; }
+    .map-wrap { position: relative; min-width: 0; background: #04060c; }
+    #map { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    #hud-top {
+      position: absolute; left: 12px; top: 12px; z-index: 5;
+      padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel); backdrop-filter: blur(8px);
+      pointer-events: none;
+    }
+    #hud-top h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.04em; }
+    #hud-top h1 em { color: var(--cyan); font-style: normal; }
+    #hud-top p { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    #island-alert {
+      position: absolute; left: 50%; top: 56px; transform: translateX(-50%);
+      z-index: 6; display: none; padding: 8px 16px; border-radius: 8px;
+      background: rgba(248, 113, 113, 0.2); border: 1px solid var(--err);
+      color: #fecaca; font-weight: 600; font-size: 12px;
+    }
+    #island-alert.show { display: block; }
+    aside#panel {
+      border-left: 1px solid var(--border); background: var(--panel);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    aside#panel header {
+      padding: 10px 12px; border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    }
+    aside#panel header .title { font-weight: 700; flex: 1 1 100%; margin-bottom: 4px; }
+    .btn {
+      background: rgba(0,0,0,0.4); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 5px 9px; font-size: 11px; cursor: pointer;
+    }
+    .btn:hover { background: rgba(62, 231, 242, 0.12); }
+    .btn.active { border-color: var(--cyan); color: var(--cyan); }
+    .btn.danger { border-color: var(--err); }
+    .btn.primary { border-color: var(--accent); background: rgba(255, 77, 109, 0.15); }
+    .scroll { flex: 1; overflow-y: auto; padding: 10px 12px; }
+    .stats-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;
+    }
+    .stat {
+      padding: 8px; border-radius: 8px; border: 1px solid var(--border);
+      background: rgba(0,0,0,0.25);
+    }
+    .stat label { font-size: 10px; color: var(--muted); display: block; }
+    .stat strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+    section.block { margin-bottom: 14px; }
+    section.block h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; }
+    .order-card, .courier-row {
+      padding: 8px; border-radius: 8px; border: 1px solid var(--border);
+      background: rgba(0,0,0,0.2); margin-bottom: 6px; font-size: 12px;
+    }
+    .order-card.urgent { border-color: var(--warn); box-shadow: 0 0 12px rgba(251, 191, 36, 0.15); }
+    .order-card .sla-ring {
+      width: 28px; height: 28px; border-radius: 50%; float: right;
+      border: 3px solid var(--ok); border-top-color: transparent;
+    }
+    .courier-row { cursor: pointer; display: flex; gap: 8px; align-items: center; }
+    .courier-row.selected { border-color: var(--cyan); }
+    .battery { height: 6px; border-radius: 3px; background: #1a2030; flex: 1; overflow: hidden; }
+    .battery i { display: block; height: 100%; background: linear-gradient(90deg, var(--ok), var(--cyan)); }
+    #track-panel {
+      padding: 10px 12px; border-top: 1px solid var(--border);
+      background: rgba(0,0,0,0.35); font-size: 11px; min-height: 88px;
+    }
+    #track-panel.empty { color: var(--muted); }
+    .toggle-row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+    .toggle-row label { font-size: 11px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div id="app" data-testid="app-root">
+    <div class="map-wrap">
+      <canvas id="map" data-testid="map-canvas"></canvas>
+      <div id="hud-top">
+        <h1>雨夜快递 <em>Rainy Night Express</em></h1>
+        <p>点击路段封路/解封 · 霓虹湿街实时调度</p>
+      </div>
+      <div id="island-alert" data-testid="island-alert">⚠ 部分区域已成孤岛，等待通路恢复</div>
+    </div>
+    <aside id="panel" data-testid="dispatch-panel">
+      <header data-testid="toolbar">
+        <div class="title">调度控制台</div>
+        <button type="button" class="btn" data-speed="0" data-testid="btn-pause">暂停</button>
+        <button type="button" class="btn active" data-speed="1" data-testid="btn-speed-1">1×</button>
+        <button type="button" class="btn" data-speed="2" data-testid="btn-speed-2">2×</button>
+        <button type="button" class="btn" data-speed="4" data-testid="btn-speed-4">4×</button>
+        <button type="button" class="btn danger" data-testid="btn-storm">暴雨压测</button>
+        <button type="button" class="btn" data-testid="btn-audio" title="雨夜音效">🔊</button>
+      </header>
+      <div class="scroll">
+        <div class="toggle-row">
+          <label><input type="checkbox" id="auto-dispatch" data-testid="auto-dispatch" checked /> 自动智能派单</label>
+        </div>
+        <div class="stats-grid" data-testid="stats-grid">
+          <div class="stat"><label>营业额</label><strong data-k="revenue">¥0</strong></div>
+          <div class="stat"><label>准时率</label><strong data-k="onTimeRate">100%</strong></div>
+          <div class="stat"><label>超时/退单</label><strong data-k="lateCount">0</strong></div>
+          <div class="stat"><label>在途订单</label><strong data-k="activeOrders">0</strong></div>
+          <div class="stat"><label>封路条数</label><strong data-k="closedEdges">0</strong></div>
+          <div class="stat"><label>重规划次数</label><strong data-k="replanCount">0</strong></div>
+        </div>
+        <section class="block">
+          <h3>待派 / 在途订单</h3>
+          <div id="order-list" data-testid="order-list"></div>
+        </section>
+        <section class="block">
+          <h3>骑手 fleet</h3>
+          <div id="courier-list" data-testid="courier-list"></div>
+        </section>
+      </div>
+      <div id="track-panel" class="empty" data-testid="track-panel">点击骑手查看路径与载单队列</div>
+    </aside>
+  </div>
+  <script>
+const RND = {
+  phase: 5,
+  WORLD_W: 1280,
+  WORLD_H: 880,
+  COURIER_MAX_LOAD: 3,
+  BATTERY_LOW: 0.22,
+  BATTERY_DRAIN_PER_M: 0.0028,
+  BATTERY_CHARGE_RATE: 0.35,
+  BASE_SPEED: 85,
+  ORDER_SLA_SEC: 420,
+  URGENT_SLA_SEC: 120,
+  SPAWN_INTERVAL_MS: 4200,
+  CLOSURE_RANDOM_INTERVAL_MS: 28000,
+};
+
+function dist(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.hypot(dx, dy);
+}
+
+function buildCityGraph() {
+  const cols = 7;
+  const rows = 5;
+  const padX = 80;
+  const padY = 70;
+  const stepX = (RND.WORLD_W - padX * 2) / (cols - 1);
+  const stepY = (RND.WORLD_H - padY * 2) / (rows - 1);
+  const nodes = [];
+  const nodeById = {};
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const wobble = (r + c) % 2 === 0 ? 8 : -6;
+      const id = `n_${r}_${c}`;
+      const x = padX + c * stepX + (r % 2) * 12;
+      const y = padY + r * stepY + wobble;
+      const kinds = [];
+      if (r === 2 && c === 3) kinds.push('hub');
+      if (r === 3 && c >= 1 && c <= 4) kinds.push('food');
+      if (r <= 1 && c <= 2) kinds.push('office');
+      if (r <= 1 && c >= 4) kinds.push('residential');
+      if ((r === 0 && c === 6) || (r === 4 && c === 0)) kinds.push('swap');
+      if (r === 1 && c === 5) kinds.push('bridge');
+      const n = { id, x, y, r, c, kinds, label: kinds[0] || '' };
+      nodes.push(n);
+      nodeById[id] = n;
+    }
+  }
+
+  const edges = [];
+  let edgeSeq = 0;
+  const link = (a, b, opts = {}) => {
+    const na = nodeById[a];
+    const nb = nodeById[b];
+    if (!na || !nb) return;
+    const length = dist(na, nb);
+    const isMain = opts.main ?? (na.c % 2 === 0);
+    const speed = opts.speed ?? (isMain ? 1.25 : 0.85);
+    const id = `e_${edgeSeq++}`;
+    const bridge = opts.bridge || false;
+    const alley = !isMain && !bridge;
+    edges.push({
+      id,
+      a,
+      b,
+      length,
+      speed,
+      bridge,
+      alley,
+      main: isMain,
+      closed: false,
+      closureReason: '',
+      congestion: 0.15 + Math.random() * 0.2,
+    });
+  };
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const id = `n_${r}_${c}`;
+      if (c < cols - 1) link(id, `n_${r}_${c + 1}`);
+      if (r < rows - 1) link(id, `n_${r + 1}_${c}`);
+    }
+  }
+  link('n_1_5', 'n_3_5', { bridge: true, main: true, speed: 1.1 });
+
+  const edgeById = Object.fromEntries(edges.map((e) => [e.id, e]));
+
+  const buildings = [];
+  for (const n of nodes) {
+    if (n.kinds.includes('food')) {
+      buildings.push({ x: n.x - 22, y: n.y - 38, w: 44, h: 32, hue: 330, type: '餐饮街' });
+    } else if (n.kinds.includes('office')) {
+      buildings.push({ x: n.x - 28, y: n.y - 52, w: 56, h: 48, hue: 210, type: '写字楼' });
+    } else if (n.kinds.includes('residential')) {
+      buildings.push({ x: n.x - 24, y: n.y - 36, w: 48, h: 30, hue: 280, type: '小区' });
+    } else if (n.kinds.includes('swap')) {
+      buildings.push({ x: n.x - 20, y: n.y - 28, w: 40, h: 24, hue: 165, type: '换电驿站' });
+    }
+  }
+
+  return { nodes, edges, nodeById, edgeById, buildings, cols, rows };
+}
+
+function neighbors(graph, nodeId, respectClosed = true) {
+  const out = [];
+  for (const e of graph.edges) {
+    if (respectClosed && e.closed) continue;
+    let next = null;
+    if (e.a === nodeId) next = e.b;
+    else if (e.b === nodeId) next = e.a;
+    if (next) out.push({ edge: e, nodeId: next });
+  }
+  return out;
+}
+
+function edgeEndpoints(graph, edgeId) {
+  const e = graph.edgeById[edgeId];
+  if (!e) return null;
+  return { a: graph.nodeById[e.a], b: graph.nodeById[e.b], edge: e };
+}
+
+function pickEdgeAt(graph, wx, wy, maxDist = 14) {
+  let best = null;
+  let bestD = maxDist;
+  for (const e of graph.edges) {
+    const na = graph.nodeById[e.a];
+    const nb = graph.nodeById[e.b];
+    const dx = nb.x - na.x;
+    const dy = nb.y - na.y;
+    const len2 = dx * dx + dy * dy;
+    const t = Math.max(0, Math.min(1, ((wx - na.x) * dx + (wy - na.y) * dy) / (len2 || 1)));
+    const px = na.x + t * dx;
+    const py = na.y + t * dy;
+    const d = Math.hypot(wx - px, wy - py);
+    if (d < bestD) {
+      bestD = d;
+      best = e;
+    }
+  }
+  return best;
+}
+
+function edgeWeight(graph, edge, congestionMul = 1) {
+  const cong = 1 + edge.congestion * 2 * congestionMul;
+  return (edge.length / edge.speed) * cong;
+}
+
+function heuristic(graph, aId, bId) {
+  const a = graph.nodeById[aId];
+  const b = graph.nodeById[bId];
+  return Math.hypot(a.x - b.x, a.y - b.y) / 1.2;
+}
+
+function reconstruct(came, endId) {
+  const path = [endId];
+  let cur = endId;
+  while (came.has(cur)) {
+    cur = came.get(cur).nodeId;
+    path.push(cur);
+  }
+  path.reverse();
+  return path;
+}
+
+function dijkstra(graph, startId, goalId) {
+  if (startId === goalId) return { path: [startId], cost: 0 };
+  const distMap = new Map([[startId, 0]]);
+  const came = new Map();
+  const open = [startId];
+  const seen = new Set();
+
+  while (open.length) {
+    open.sort((a, b) => (distMap.get(a) ?? Infinity) - (distMap.get(b) ?? Infinity));
+    const u = open.shift();
+    if (seen.has(u)) continue;
+    seen.add(u);
+    if (u === goalId) return { path: reconstruct(came, goalId), cost: distMap.get(goalId) };
+
+    for (const { edge, nodeId: v } of neighbors(graph, u, true)) {
+      const alt = (distMap.get(u) ?? Infinity) + edgeWeight(graph, edge);
+      if (alt < (distMap.get(v) ?? Infinity)) {
+        distMap.set(v, alt);
+        came.set(v, { nodeId: u, edgeId: edge.id });
+        open.push(v);
+      }
+    }
+  }
+  return { path: null, cost: Infinity };
+}
+
+function aStar(graph, startId, goalId) {
+  if (startId === goalId) return { path: [startId], cost: 0 };
+  const g = new Map([[startId, 0]]);
+  const f = new Map([[startId, heuristic(graph, startId, goalId)]]);
+  const came = new Map();
+  const open = new Set([startId]);
+  const closed = new Set();
+
+  while (open.size) {
+    let u = null;
+    let bestF = Infinity;
+    for (const id of open) {
+      const fv = f.get(id) ?? Infinity;
+      if (fv < bestF) {
+        bestF = fv;
+        u = id;
+      }
+    }
+    if (u === goalId) return { path: reconstruct(came, goalId), cost: g.get(goalId) };
+
+    open.delete(u);
+    closed.add(u);
+
+    for (const { edge, nodeId: v } of neighbors(graph, u, true)) {
+      if (closed.has(v)) continue;
+      const tentative = (g.get(u) ?? Infinity) + edgeWeight(graph, edge);
+      if (tentative < (g.get(v) ?? Infinity)) {
+        came.set(v, { nodeId: u, edgeId: edge.id });
+        g.set(v, tentative);
+        f.set(v, tentative + heuristic(graph, v, goalId));
+        open.add(v);
+      }
+    }
+  }
+  return { path: null, cost: Infinity };
+}
+
+function findPath(graph, startId, goalId, algo = 'astar') {
+  return algo === 'dijkstra' ? dijkstra(graph, startId, goalId) : aStar(graph, startId, goalId);
+}
+
+function pathToEdges(graph, nodePath) {
+  const edges = [];
+  for (let i = 0; i < nodePath.length - 1; i++) {
+    const a = nodePath[i];
+    const b = nodePath[i + 1];
+    const e = graph.edges.find(
+      (ed) => !ed.closed && ((ed.a === a && ed.b === b) || (ed.b === a && ed.a === b))
+    );
+    if (e) edges.push(e.id);
+  }
+  return edges;
+}
+
+function isReachable(graph, startId, goalId) {
+  const r = aStar(graph, startId, goalId);
+  return !!r.path;
+}
+
+function floodFrom(graph, startId, respectClosed = true) {
+  const vis = new Set([startId]);
+  const q = [startId];
+  while (q.length) {
+    const u = q.shift();
+    for (const { nodeId: v } of neighbors(graph, u, respectClosed)) {
+      if (!vis.has(v)) {
+        vis.add(v);
+        q.push(v);
+      }
+    }
+  }
+  return vis;
+}
+
+const AudioEngine = {
+  ctx: null,
+  rainNode: null,
+  enabled: true,
+
+  init() {
+    if (this.ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    this.ctx = new AC();
+  },
+
+  async resume() {
+    this.init();
+    if (this.ctx?.state === 'suspended') await this.ctx.resume();
+  },
+
+  toggle() {
+    this.enabled = !this.enabled;
+    if (!this.enabled) this.stopRain();
+    else this.startRain();
+    return this.enabled;
+  },
+
+  startRain() {
+    if (!this.enabled || !this.ctx || this.rainNode) return;
+    const ctx = this.ctx;
+    const bufferSize = 2 * ctx.sampleRate;
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * 0.08;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 800;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.04;
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+    this.rainNode = { src, gain };
+  },
+
+  stopRain() {
+    if (this.rainNode) {
+      try {
+        this.rainNode.src.stop();
+      } catch (_) {}
+      this.rainNode = null;
+    }
+  },
+
+  chime() {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(880, t);
+    o.frequency.exponentialRampToValueAtTime(1320, t + 0.08);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    o.connect(g);
+    g.connect(this.ctx.destination);
+    o.start(t);
+    o.stop(t + 0.3);
+  },
+
+  closureAlert() {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(220, t);
+    o.frequency.linearRampToValueAtTime(180, t + 0.2);
+    g.gain.setValueAtTime(0.15, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    o.connect(g);
+    g.connect(this.ctx.destination);
+    o.start(t);
+    o.stop(t + 0.4);
+  },
+};
+
+let orderSeq = 1;
+let courierHue = 0;
+
+function nodesByKind(graph, kind) {
+  return graph.nodes.filter((n) => n.kinds.includes(kind));
+}
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function createCouriers(graph, n = 5) {
+  const hub = pickRandom(nodesByKind(graph, 'hub').length ? nodesByKind(graph, 'hub') : graph.nodes);
+  const list = [];
+  for (let i = 0; i < n; i++) {
+    courierHue += 47;
+    list.push({
+      id: `c${i + 1}`,
+      name: `骑手 ${i + 1}`,
+      hue: courierHue % 360,
+      nodeId: hub.id,
+      edgeId: null,
+      edgeT: 0,
+      edgeForward: 1,
+      route: [],
+      routeIdx: 0,
+      pathNodes: [],
+      pathEdges: [],
+      state: 'idle',
+      load: [],
+      battery: 0.75 + Math.random() * 0.2,
+      speed: RND.BASE_SPEED * (0.92 + Math.random() * 0.12),
+      stranded: false,
+      charging: false,
+      distanceM: 0,
+      replans: 0,
+      targetOrderId: null,
+      goalNodeId: null,
+    });
+  }
+  return list;
+}
+
+function spawnOrder(graph, urgent = false) {
+  const foods = nodesByKind(graph, 'food');
+  const drops = [
+    ...nodesByKind(graph, 'residential'),
+    ...nodesByKind(graph, 'office'),
+    ...nodesByKind(graph, 'hub'),
+  ];
+  if (!foods.length || !drops.length) return null;
+  const pickup = pickRandom(foods);
+  let drop = pickRandom(drops);
+  if (drop.id === pickup.id) drop = pickRandom(drops);
+  const sla = urgent ? RND.URGENT_SLA_SEC : RND.ORDER_SLA_SEC;
+  const pay = urgent ? 18 + Math.random() * 12 : 8 + Math.random() * 14;
+  const tags = urgent ? ['急件'] : Math.random() > 0.5 ? ['餐品'] : ['日用品'];
+  return {
+    id: `o${orderSeq++}`,
+    pickupNode: pickup.id,
+    dropNode: drop.id,
+    tags,
+    pay: Math.round(pay * 10) / 10,
+    slaSec: sla,
+    createdAt: performance.now(),
+    deadline: performance.now() + sla * 1000,
+    status: 'pending',
+    courierId: null,
+    picked: false,
+  };
+}
+
+const SimState = {
+  graph: null,
+  couriers: [],
+  orders: [],
+  metrics: {
+    revenue: 0,
+    delivered: 0,
+    onTime: 0,
+    lateCount: 0,
+    replanCount: 0,
+    closedEdges: 0,
+  },
+  simSpeed: 1,
+  paused: false,
+  autoDispatch: true,
+  selectedCourierId: null,
+  islandNodes: new Set(),
+  lastSpawn: 0,
+  lastRandomClosure: 0,
+  harnessMode: false,
+  simTimeMs: 0,
+};
+
+function initSimulation() {
+  SimState.graph = buildCityGraph();
+  SimState.couriers = createCouriers(SimState.graph, 5);
+  SimState.orders = [];
+  for (let i = 0; i < 3; i++) {
+    const o = spawnOrder(SimState.graph);
+    if (o) SimState.orders.push(o);
+  }
+  SimState.metrics = {
+    revenue: 0,
+    delivered: 0,
+    onTime: 0,
+    lateCount: 0,
+    replanCount: 0,
+    closedEdges: 0,
+  };
+  SimState.lastSpawn = performance.now();
+  SimState.lastRandomClosure = performance.now();
+}
+
+function syncClosedCount() {
+  SimState.metrics.closedEdges = SimState.graph.edges.filter((e) => e.closed).length;
+}
+
+function setEdgeClosed(edgeId, closed, reason = '') {
+  const e = SimState.graph.edgeById[edgeId];
+  if (!e) return false;
+  const was = e.closed;
+  e.closed = closed;
+  e.closureReason = closed ? reason || 'manual' : '';
+  syncClosedCount();
+  if (closed !== was) {
+    if (closed) AudioEngine.closureAlert();
+    replanAllCouriers();
+    checkIslands();
+  }
+  return true;
+}
+
+function toggleEdge(edgeId) {
+  const e = SimState.graph.edgeById[edgeId];
+  if (!e) return;
+  setEdgeClosed(edgeId, !e.closed, e.closed ? '' : 'manual');
+}
+
+function courierNodeId(c) {
+  if (c.edgeId) {
+    const ep = edgeEndpoints(SimState.graph, c.edgeId);
+    if (!ep) return c.nodeId;
+    const towardB = c.edgeT >= 0.5;
+    return towardB ? ep.edge.b : ep.edge.a;
+  }
+  return c.nodeId;
+}
+
+function buildCourierPlan(courier, goalNodeId) {
+  const start = courierNodeId(courier);
+  const { path } = findPath(SimState.graph, start, goalNodeId, 'astar');
+  if (!path) {
+    courier.stranded = true;
+    return false;
+  }
+  courier.stranded = false;
+  courier.pathNodes = path;
+  courier.pathEdges = pathToEdges(SimState.graph, path);
+  courier.routeIdx = 0;
+  courier.goalNodeId = goalNodeId;
+  if (!courier.edgeId && courier.pathEdges.length) {
+    startLeg(courier, 0);
+  }
+  return true;
+}
+
+function startLeg(courier, legIdx) {
+  courier.routeIdx = legIdx;
+  const edgeId = courier.pathEdges[legIdx];
+  const edge = SimState.graph.edgeById[edgeId];
+  if (!edge) return;
+  const from = courier.pathNodes[legIdx];
+  const to = courier.pathNodes[legIdx + 1];
+  courier.edgeId = edgeId;
+  if (edge.a === from && edge.b === to) {
+    courier.edgeForward = 1;
+    courier.edgeT = 0;
+  } else {
+    courier.edgeForward = -1;
+    courier.edgeT = 1;
+  }
+}
+
+function replanCourier(courier) {
+  if (!courier.goalNodeId) return;
+  const ok = buildCourierPlan(courier, courier.goalNodeId);
+  if (ok) {
+    courier.replans += 1;
+    SimState.metrics.replanCount += 1;
+  }
+}
+
+function replanAllCouriers() {
+  for (const c of SimState.couriers) {
+    if (c.goalNodeId && c.state !== 'idle') replanCourier(c);
+  }
+}
+
+function checkIslands() {
+  const hub = nodesByKind(SimState.graph, 'hub')[0] || SimState.graph.nodes[0];
+  const reach = floodFrom(SimState.graph, hub.id, true);
+  SimState.islandNodes = new Set(SimState.graph.nodes.filter((n) => !reach.has(n.id)).map((n) => n.id));
+  const alert = document.getElementById('island-alert');
+  if (alert) alert.classList.toggle('show', SimState.islandNodes.size > 0);
+}
+
+function assignOrderToCourier(orderId, courierId) {
+  const order = SimState.orders.find((o) => o.id === orderId);
+  const courier = SimState.couriers.find((c) => c.id === courierId);
+  if (!order || !courier || order.status !== 'pending') return false;
+  if (courier.load.length >= RND.COURIER_MAX_LOAD) return false;
+  order.status = 'assigned';
+  order.courierId = courierId;
+  courier.load.push(order.id);
+  courier.targetOrderId = order.id;
+  courier.state = 'to_pickup';
+  buildCourierPlan(courier, order.pickupNode);
+  AudioEngine.chime();
+  return true;
+}
+
+function autoDispatchTick() {
+  if (!SimState.autoDispatch) return;
+  const pending = SimState.orders.filter((o) => o.status === 'pending');
+  for (const order of pending) {
+    let best = null;
+    let bestScore = Infinity;
+    for (const c of SimState.couriers) {
+      if (c.load.length >= RND.COURIER_MAX_LOAD || c.stranded) continue;
+      if (c.battery < RND.BATTERY_LOW && c.state !== 'to_swap') continue;
+      const start = courierNodeId(c);
+      const toPickup = findPath(SimState.graph, start, order.pickupNode).cost;
+      const score = toPickup + c.load.length * 120 + (1 - c.battery) * 80;
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    if (best) assignOrderToCourier(order.id, best.id);
+  }
+}
+
+function courierNeedsSwap(c) {
+  return c.battery < RND.BATTERY_LOW && c.state !== 'to_swap' && c.load.length === 0;
+}
+
+function advanceCourier(c, dt) {
+  if (c.charging) {
+    c.battery = Math.min(1, c.battery + RND.BATTERY_CHARGE_RATE * dt);
+    if (c.battery >= 0.98) {
+      c.charging = false;
+      c.state = 'idle';
+    }
+    return;
+  }
+
+  if (c.state === 'idle') {
+    if (courierNeedsSwap(c)) {
+      const swaps = nodesByKind(SimState.graph, 'swap');
+      if (swaps.length) {
+        c.state = 'to_swap';
+        c.goalNodeId = pickRandom(swaps).id;
+        buildCourierPlan(c, c.goalNodeId);
+      }
+    }
+    return;
+  }
+
+  if (!c.pathEdges.length && c.goalNodeId) {
+    buildCourierPlan(c, c.goalNodeId);
+    if (!c.pathEdges.length) return;
+  }
+
+  if (!c.edgeId && c.pathEdges.length) startLeg(c, c.routeIdx);
+
+  const edge = c.edgeId ? SimState.graph.edgeById[c.edgeId] : null;
+  if (!edge || edge.closed) {
+    replanCourier(c);
+    return;
+  }
+
+  const ep = edgeEndpoints(SimState.graph, c.edgeId);
+  if (!ep) return;
+  const segLen = edge.length;
+  const move = c.speed * edge.speed * dt;
+  c.distanceM += move;
+  c.battery = Math.max(0, c.battery - move * RND.BATTERY_DRAIN_PER_M);
+
+  const deltaT = move / (segLen || 1);
+  c.edgeT += c.edgeForward * deltaT;
+
+  const doneForward = c.edgeForward > 0 && c.edgeT >= 1;
+  const doneBackward = c.edgeForward < 0 && c.edgeT <= 0;
+  if (doneForward || doneBackward) {
+    const toNode = c.pathNodes[c.routeIdx + 1];
+    c.nodeId = toNode;
+    c.edgeId = null;
+    c.edgeT = 0;
+    const nextLeg = c.routeIdx + 1;
+    if (nextLeg < c.pathEdges.length) {
+      startLeg(c, nextLeg);
+    } else if (c.nodeId === c.goalNodeId) {
+      onCourierReachGoal(c);
+    }
+  }
+}
+
+function onCourierReachGoal(c) {
+  const order = SimState.orders.find((o) => o.id === c.targetOrderId);
+  if (c.state === 'to_pickup' && order) {
+    order.picked = true;
+    c.state = 'to_dropoff';
+    c.goalNodeId = order.dropNode;
+    buildCourierPlan(c, c.goalNodeId);
+    return;
+  }
+  if (c.state === 'to_dropoff' && order) {
+    const now = performance.now();
+    const onTime = now <= order.deadline;
+    if (onTime) SimState.metrics.onTime += 1;
+    else SimState.metrics.lateCount += 1;
+    SimState.metrics.delivered += 1;
+    SimState.metrics.revenue += order.pay;
+    order.status = 'delivered';
+    c.load = c.load.filter((id) => id !== order.id);
+    c.targetOrderId = null;
+    const next = c.load.find((id) => {
+      const o = SimState.orders.find((x) => x.id === id);
+      return o && o.status === 'assigned';
+    });
+    if (next) {
+      const o = SimState.orders.find((x) => x.id === next);
+      c.targetOrderId = o.id;
+      c.state = o.picked ? 'to_dropoff' : 'to_pickup';
+      c.goalNodeId = o.picked ? o.dropNode : o.pickupNode;
+      buildCourierPlan(c, c.goalNodeId);
+    } else {
+      c.state = 'idle';
+      c.goalNodeId = null;
+      c.pathEdges = [];
+    }
+    AudioEngine.chime();
+    return;
+  }
+  if (c.state === 'to_swap') {
+    c.charging = true;
+    c.state = 'charging';
+    c.goalNodeId = null;
+    c.pathEdges = [];
+  }
+}
+
+function updateOrders(now) {
+  for (const o of SimState.orders) {
+    if (o.status === 'pending' || o.status === 'assigned') {
+      if (now > o.deadline && o.status !== 'delivered') {
+        if (o.status === 'pending') {
+          o.status = 'cancelled';
+          SimState.metrics.lateCount += 1;
+        }
+      }
+    }
+  }
+}
+
+function randomClosureEvent() {
+  const open = SimState.graph.edges.filter((e) => !e.closed && e.main);
+  if (open.length < 3) return;
+  const reasons = ['积水断路', '施工围挡', '交通事故'];
+  const e = pickRandom(open);
+  setEdgeClosed(e.id, true, pickRandom(reasons));
+}
+
+function triggerStorm() {
+  const open = SimState.graph.edges.filter((e) => !e.closed);
+  const n = Math.min(4, Math.floor(open.length * 0.12));
+  for (let i = 0; i < n; i++) {
+    const e = pickRandom(open.filter((x) => !x.closed));
+    if (e) setEdgeClosed(e.id, true, '暴雨积水');
+  }
+  for (let i = 0; i < 6; i++) {
+    const o = spawnOrder(SimState.graph, Math.random() > 0.4);
+    if (o) SimState.orders.unshift(o);
+  }
+}
+
+function tickSimulation(rawDt, nowReal) {
+  if (SimState.paused || SimState.simSpeed === 0) return;
+  const dt = rawDt * SimState.simSpeed;
+  SimState.simTimeMs += dt * 1000;
+
+  for (const e of SimState.graph.edges) {
+    e.congestion += (Math.random() - 0.5) * 0.02 * dt;
+    e.congestion = Math.max(0.05, Math.min(0.95, e.congestion));
+  }
+
+  if (nowReal - SimState.lastSpawn > RND.SPAWN_INTERVAL_MS / SimState.simSpeed) {
+    SimState.lastSpawn = nowReal;
+    const o = spawnOrder(SimState.graph, Math.random() > 0.82);
+    if (o) SimState.orders.push(o);
+  }
+
+  if (
+    !SimState.harnessMode &&
+    nowReal - SimState.lastRandomClosure > RND.CLOSURE_RANDOM_INTERVAL_MS / SimState.simSpeed
+  ) {
+    SimState.lastRandomClosure = nowReal;
+    if (Math.random() > 0.35) randomClosureEvent();
+  }
+
+  autoDispatchTick();
+  for (const c of SimState.couriers) advanceCourier(c, dt);
+  updateOrders(nowReal);
+
+  if (SimState.orders.length > 48) SimState.orders = SimState.orders.slice(-48);
+}
+
+function getCourierPixel(c) {
+  if (c.edgeId) {
+    const ep = edgeEndpoints(SimState.graph, c.edgeId);
+    if (!ep) return { x: 0, y: 0 };
+    const t = Math.max(0, Math.min(1, c.edgeT));
+    return {
+      x: ep.a.x + (ep.b.x - ep.a.x) * t,
+      y: ep.a.y + (ep.b.y - ep.a.y) * t,
+    };
+  }
+  const n = SimState.graph.nodeById[c.nodeId];
+  return n ? { x: n.x, y: n.y } : { x: 0, y: 0 };
+}
+
+function getPublicState() {
+  const onTimeRate =
+    SimState.metrics.delivered === 0
+      ? 1
+      : SimState.metrics.onTime / SimState.metrics.delivered;
+  return {
+    phase: RND.phase,
+    ready: true,
+    simSpeed: SimState.simSpeed,
+    paused: SimState.paused,
+    autoDispatch: SimState.autoDispatch,
+    graph: {
+      nodeCount: SimState.graph.nodes.length,
+      edgeCount: SimState.graph.edges.length,
+      closedEdges: SimState.metrics.closedEdges,
+    },
+    metrics: {
+      ...SimState.metrics,
+      onTimeRate,
+      activeOrders: SimState.orders.filter((o) => o.status === 'assigned' || o.status === 'pending').length,
+    },
+    couriers: SimState.couriers.map((c) => ({
+      id: c.id,
+      state: c.state,
+      battery: c.battery,
+      load: [...c.load],
+      stranded: c.stranded,
+      replans: c.replans,
+      pathLen: c.pathEdges.length,
+    })),
+    orders: SimState.orders.slice(0, 12).map((o) => ({
+      id: o.id,
+      status: o.status,
+      tags: o.tags,
+      urgent: o.slaSec <= RND.URGENT_SLA_SEC,
+    })),
+    islandCount: SimState.islandNodes.size,
+    selectedCourierId: SimState.selectedCourierId,
+    fps: window.__RND__?.fps ?? 0,
+  };
+}
+
+const View = {
+  canvas: null,
+  ctx: null,
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+  rain: [],
+  time: 0,
+};
+
+function initRenderer(canvas) {
+  View.canvas = canvas;
+  View.ctx = canvas.getContext('2d');
+  fitCanvas();
+  View.rain = Array.from({ length: 140 }, () => ({
+    x: Math.random() * RND.WORLD_W,
+    y: Math.random() * RND.WORLD_H,
+    vy: 4 + Math.random() * 8,
+    len: 8 + Math.random() * 14,
+  }));
+  window.addEventListener('resize', fitCanvas);
+}
+
+function fitCanvas() {
+  const wrap = View.canvas.parentElement;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  View.canvas.width = w * dpr;
+  View.canvas.height = h * dpr;
+  View.canvas.style.width = `${w}px`;
+  View.canvas.style.height = `${h}px`;
+  View.scale = Math.min(w / RND.WORLD_W, h / RND.WORLD_H) * 0.96;
+  View.offsetX = (w - RND.WORLD_W * View.scale) / 2;
+  View.offsetY = (h - RND.WORLD_H * View.scale) / 2;
+  View.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function worldToScreen(x, y) {
+  return {
+    x: View.offsetX + x * View.scale,
+    y: View.offsetY + y * View.scale,
+  };
+}
+
+function screenToWorld(sx, sy) {
+  return {
+    x: (sx - View.offsetX) / View.scale,
+    y: (sy - View.offsetY) / View.scale,
+  };
+}
+
+function congestionColor(c) {
+  if (c < 0.35) return `rgb(52, 211, 153)`;
+  if (c < 0.65) return `rgb(251, 191, 36)`;
+  return `rgb(248, 113, 113)`;
+}
+
+function drawFrame(now) {
+  const ctx = View.ctx;
+  const wrap = View.canvas.parentElement;
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  View.time = now * 0.001;
+
+  ctx.save();
+  ctx.fillStyle = '#050810';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.save();
+  ctx.translate(View.offsetX, View.offsetY);
+  ctx.scale(View.scale, View.scale);
+
+  for (const b of SimState.graph.buildings) {
+    const g = ctx.createLinearGradient(b.x, b.y, b.x, b.y - b.h);
+    g.addColorStop(0, `hsla(${b.hue}, 45%, 18%, 0.95)`);
+    g.addColorStop(1, `hsla(${b.hue}, 70%, 42%, 0.85)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(b.x, b.y - b.h, b.w, b.h);
+    for (let win = 0; win < 6; win++) {
+      if (Math.random() > 0.55) {
+        ctx.fillStyle = `hsla(${b.hue + 40}, 90%, 65%, ${0.25 + Math.sin(View.time * 2 + win) * 0.1})`;
+        ctx.fillRect(b.x + 6 + (win % 3) * 12, b.y - b.h + 8 + Math.floor(win / 3) * 14, 5, 7);
+      }
+    }
+  }
+
+  for (const e of SimState.graph.edges) {
+    const a = SimState.graph.nodeById[e.a];
+    const b = SimState.graph.nodeById[e.b];
+    ctx.beginPath();
+    const wRoad = e.main ? 9 : 5;
+    if (e.closed) {
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.35)';
+      ctx.lineWidth = wRoad;
+      ctx.setLineDash([6, 6]);
+    } else {
+      ctx.strokeStyle = congestionColor(e.congestion);
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = wRoad;
+      ctx.setLineDash([]);
+    }
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = 'rgba(180, 210, 255, 0.12)';
+    ctx.lineWidth = wRoad + 4;
+    ctx.stroke();
+
+    if (e.closed) {
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const blink = Math.sin(View.time * 8) > 0;
+      ctx.fillStyle = blink ? '#fff' : '#ff3355';
+      ctx.fillRect(mx - 10, my - 6, 20, 12);
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx - 10, my - 6, 20, 12);
+      const wv = Math.sin(View.time * 5) * 3;
+      ctx.fillStyle = 'rgba(60, 140, 255, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(mx, my + 8 + wv, 14, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const sel = SimState.couriers.find((c) => c.id === SimState.selectedCourierId);
+  if (sel && sel.pathEdges.length) {
+    ctx.shadowColor = '#3ee7f2';
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = 'rgba(62, 231, 242, 0.85)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([]);
+    for (const eid of sel.pathEdges) {
+      const ep = edgeEndpoints(SimState.graph, eid);
+      if (!ep) continue;
+      ctx.beginPath();
+      ctx.moveTo(ep.a.x, ep.a.y);
+      ctx.lineTo(ep.b.x, ep.b.y);
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  for (const n of SimState.graph.nodes) {
+    if (SimState.islandNodes.has(n.id)) {
+      ctx.fillStyle = 'rgba(248, 113, 113, 0.5)';
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (n.kinds.includes('swap')) {
+      ctx.fillStyle = '#34d399';
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  for (const c of SimState.couriers) {
+    const p = getCourierPixel(c);
+    ctx.fillStyle = `hsl(${c.hue}, 85%, 58%)`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = c.id === SimState.selectedCourierId ? '#3ee7f2' : 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (c.stranded) {
+      ctx.fillStyle = '#f87171';
+      ctx.font = '10px sans-serif';
+      ctx.fillText('!', p.x - 2, p.y - 10);
+    }
+  }
+
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(180, 220, 255, 0.08)';
+  for (const drop of View.rain) {
+    drop.y += drop.vy;
+    drop.x += 0.6;
+    if (drop.y > h) {
+      drop.y = -10;
+      drop.x = Math.random() * w;
+    }
+    const sx = View.offsetX + (drop.x / RND.WORLD_W) * RND.WORLD_W * View.scale;
+    ctx.beginPath();
+    ctx.moveTo(sx, drop.y);
+    ctx.lineTo(sx + 2, drop.y + drop.len * View.scale * 0.08);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  const vig = ctx.createRadialGradient(w / 2, h / 2, h * 0.2, w / 2, h / 2, h * 0.75);
+  vig.addColorStop(0, 'transparent');
+  vig.addColorStop(1, 'rgba(0,0,0,0.45)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+function formatMoney(n) {
+  return `¥${n.toFixed(1)}`;
+}
+
+function slaProgress(order) {
+  const total = order.slaSec * 1000;
+  const left = Math.max(0, order.deadline - performance.now());
+  return left / total;
+}
+
+function refreshUI() {
+  const m = getPublicState().metrics;
+  document.querySelectorAll('[data-k]').forEach((el) => {
+    const k = el.dataset.k;
+    if (k === 'revenue') el.textContent = formatMoney(m.revenue);
+    else if (k === 'onTimeRate') el.textContent = `${Math.round(m.onTimeRate * 100)}%`;
+    else if (k === 'lateCount') el.textContent = String(m.lateCount);
+    else if (k === 'activeOrders') el.textContent = String(m.activeOrders);
+    else if (k === 'closedEdges') el.textContent = String(m.closedEdges);
+    else if (k === 'replanCount') el.textContent = String(m.replanCount);
+  });
+
+  const list = document.getElementById('order-list');
+  if (list) {
+    const orders = SimState.orders.filter((o) => o.status === 'pending' || o.status === 'assigned');
+    list.innerHTML = orders
+      .slice(0, 8)
+      .map((o) => {
+        const urgent = o.slaSec <= RND.URGENT_SLA_SEC || slaProgress(o) < 0.25;
+        const pct = Math.round(slaProgress(o) * 100);
+        const ringColor = pct > 40 ? 'var(--ok)' : pct > 15 ? 'var(--warn)' : 'var(--err)';
+        return `<div class="order-card${urgent ? ' urgent' : ''}" data-order-id="${o.id}">
+          <span class="sla-ring" style="border-color:${ringColor};transform:rotate(${360 * (1 - slaProgress(o))}deg)"></span>
+          <strong>${o.id}</strong> ${o.tags.join('·')} · ${formatMoney(o.pay)}
+          ${urgent ? '<span style="color:var(--warn)">即将超时</span>' : ''}
+          <div style="font-size:10px;color:var(--muted)">${o.status} · SLA ${pct}%</div>
+          ${
+            o.status === 'pending' && !SimState.autoDispatch
+              ? `<div style="margin-top:4px">${SimState.couriers
+                  .map(
+                    (c) =>
+                      `<button type="button" class="btn assign-btn" data-order="${o.id}" data-courier="${c.id}">${c.name}</button>`
+                  )
+                  .join(' ')}</div>`
+              : ''
+          }
+        </div>`;
+      })
+      .join('');
+  }
+
+  const clist = document.getElementById('courier-list');
+  if (clist) {
+    clist.innerHTML = SimState.couriers
+      .map((c) => {
+        const sel = c.id === SimState.selectedCourierId ? ' selected' : '';
+        return `<div class="courier-row${sel}" data-courier-id="${c.id}">
+          <span style="color:hsl(${c.hue},80%,60%)">●</span>
+          <span style="flex:1">${c.name}<br/><small>${c.state} · ${c.load.length}/${RND.COURIER_MAX_LOAD}单</small></span>
+          <div class="battery"><i style="width:${Math.round(c.battery * 100)}%"></i></div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  const track = document.getElementById('track-panel');
+  const sc = SimState.couriers.find((c) => c.id === SimState.selectedCourierId);
+  if (track) {
+    if (!sc) {
+      track.className = 'empty';
+      track.textContent = '点击骑手查看路径与载单队列';
+    } else {
+      track.className = '';
+      const orders = sc.load
+        .map((id) => SimState.orders.find((o) => o.id === id))
+        .filter(Boolean)
+        .map((o) => `${o.id}(${o.picked ? '送' : '取'})`)
+        .join(' → ');
+      track.innerHTML = `<strong>${sc.name}</strong> · 重规划 ${sc.replans} 次<br/>
+        路径边数 ${sc.pathEdges.length} · 电量 ${Math.round(sc.battery * 100)}%<br/>
+        载单队列：${orders || '（空）'}`;
+    }
+  }
+
+  document.querySelectorAll('[data-speed]').forEach((btn) => {
+    const sp = Number(btn.dataset.speed);
+    btn.classList.toggle('active', SimState.simSpeed === sp && !SimState.paused);
+  });
+  if (SimState.paused) {
+    document.querySelector('[data-speed="0"]')?.classList.add('active');
+  }
+}
+
+function bindUI(canvas) {
+  const auto = document.getElementById('auto-dispatch');
+  if (auto) {
+    auto.addEventListener('change', () => {
+      SimState.autoDispatch = auto.checked;
+    });
+  }
+
+  document.querySelector('[data-testid="toolbar"]')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.btn');
+    if (!btn) return;
+    if (btn.dataset.speed !== undefined) {
+      const sp = Number(btn.dataset.speed);
+      SimState.paused = sp === 0;
+      SimState.simSpeed = sp === 0 ? SimState.simSpeed || 1 : sp;
+      document.querySelectorAll('[data-speed]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+    if (btn.dataset.testid === 'btn-storm') triggerStorm();
+    if (btn.dataset.testid === 'btn-audio') {
+      AudioEngine.resume();
+      const on = AudioEngine.toggle();
+      btn.textContent = on ? '🔊' : '🔇';
+    }
+  });
+
+  canvas.addEventListener('click', (ev) => {
+    AudioEngine.resume();
+    const rect = canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const w = screenToWorld(sx, sy);
+    const edge = pickEdgeAt(SimState.graph, w.x, w.y);
+    if (edge) toggleEdge(edge.id);
+  });
+
+  document.getElementById('courier-list')?.addEventListener('click', (ev) => {
+    const row = ev.target.closest('[data-courier-id]');
+    if (!row) return;
+    SimState.selectedCourierId = row.dataset.courierId;
+    refreshUI();
+  });
+
+  document.getElementById('order-list')?.addEventListener('click', (ev) => {
+    const b = ev.target.closest('.assign-btn');
+    if (!b) return;
+    assignOrderToCourier(b.dataset.order, b.dataset.courier);
+    refreshUI();
+  });
+}
+
+function installDebugAPI() {
+  window.__RND__ = {
+    ready: false,
+    getState: () => getPublicState(),
+    findPath: (from, to, algo) => findPath(SimState.graph, from, to, algo),
+    closeEdge: (id, reason) => setEdgeClosed(id, true, reason || 'test'),
+    openEdge: (id) => setEdgeClosed(id, false),
+    toggleEdge: (id) => toggleEdge(id),
+    assignOrder: (oid, cid) => assignOrderToCourier(oid, cid),
+    selectCourier: (id) => {
+      SimState.selectedCourierId = id;
+    },
+    setSpeed: (s) => {
+      SimState.paused = s === 0;
+      SimState.simSpeed = s || 1;
+    },
+    setAutoDispatch: (v) => {
+      SimState.autoDispatch = v;
+      const el = document.getElementById('auto-dispatch');
+      if (el) el.checked = v;
+    },
+    triggerStorm: () => triggerStorm(),
+    addOrder: (urgent = false) => {
+      const o = spawnOrder(SimState.graph, urgent);
+      if (o) SimState.orders.push(o);
+      return o?.id || null;
+    },
+    tick: (ms) => {
+      SimState.harnessMode = true;
+      const steps = Math.max(1, Math.floor(ms / 16));
+      for (let i = 0; i < steps; i++) tickSimulation(0.016, performance.now());
+      SimState.harnessMode = false;
+      checkIslands();
+      return getPublicState();
+    },
+    runHarness: async (opts = {}) => {
+      SimState.harnessMode = true;
+      SimState.simSpeed = opts.speed || 8;
+      SimState.paused = false;
+      const timeoutMs = opts.timeoutMs || 45_000;
+      const start = performance.now();
+      const targetRevenue = opts.minRevenue || 0;
+      const targetReplans = opts.minReplans || 0;
+
+      if (opts.closeEdgeId) setEdgeClosed(opts.closeEdgeId, true, 'harness');
+      if (opts.spawn) {
+        for (let i = 0; i < opts.spawn; i++) {
+          const o = spawnOrder(SimState.graph, true);
+          if (o) SimState.orders.push(o);
+        }
+      }
+
+      while (performance.now() - start < timeoutMs) {
+        tickSimulation(0.05, performance.now());
+        autoDispatchTick();
+        if (targetRevenue && SimState.metrics.revenue >= targetRevenue) break;
+        if (targetReplans && SimState.metrics.replanCount >= targetReplans) break;
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      SimState.harnessMode = false;
+      return {
+        ...getPublicState(),
+        harnessMs: performance.now() - start,
+      };
+    },
+  };
+}
+
+let lastFrame = performance.now();
+let fps = 60;
+let frames = 0;
+let fpsAcc = 0;
+
+function loop(now) {
+  const rawDt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  frames += 1;
+  fpsAcc += rawDt;
+  if (fpsAcc >= 0.5) {
+    fps = Math.round(frames / fpsAcc);
+    frames = 0;
+    fpsAcc = 0;
+  }
+
+  tickSimulation(rawDt, now);
+  drawFrame(now);
+  refreshUI();
+
+  if (window.__RND__) window.__RND__.fps = fps;
+  requestAnimationFrame(loop);
+}
+
+function boot() {
+  initSimulation();
+  checkIslands();
+  const canvas = document.getElementById('map');
+  initRenderer(canvas);
+  bindUI(canvas);
+  installDebugAPI();
+  window.__RND__.ready = true;
+  AudioEngine.startRain();
+  requestAnimationFrame(loop);
+}
+
+boot();
+  </script>
+</body>
+</html>

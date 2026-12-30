@@ -1,0 +1,1514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PipeOps CI · CI/CD 流水线编排与 YAML 双向同步</title>
+  <style>
+    :root {
+      --bg: #070b12;
+      --bg-2: #0c1220;
+      --panel: #10182a;
+      --panel-2: #141e33;
+      --line: rgba(148, 163, 184, 0.16);
+      --text: #e8eefc;
+      --muted: #8b97b3;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --fail: #fb7185;
+      --warn: #fbbf24;
+      --run: #60a5fa;
+      --skip: #64748b;
+      --retry: #fb923c;
+      --manual: #f59e0b;
+      --mono: "Cascadia Code", "Sarasa Mono SC", Consolas, "Courier New", monospace;
+      --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --yaml-w: 352px;
+      --hist-w: 220px;
+      --log-h: 210px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--sans); }
+    button, input, select, textarea { font-family: inherit; }
+    button { cursor: pointer; }
+    #app { display: grid; grid-template-rows: 56px 1fr var(--log-h); height: 100%; }
+    header {
+      display: flex; align-items: center; gap: 12px; padding: 0 14px;
+      background: linear-gradient(180deg, #121a2e, #0c1322);
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; flex-direction: column; min-width: 168px; }
+    .brand strong { font-size: 15px; letter-spacing: 0.04em; }
+    .brand span { font-size: 11px; color: var(--muted); }
+    .pipe-name { font-family: var(--mono); font-size: 12px; color: var(--accent); background: rgba(56,189,248,.08); border: 1px solid rgba(56,189,248,.25); padding: 4px 8px; border-radius: 999px; }
+    .status-pill { font-size: 11px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+    .status-pill.run { color: #bfdbfe; border-color: rgba(96,165,250,.45); background: rgba(96,165,250,.12); }
+    .status-pill.ok { color: #bbf7d0; border-color: rgba(52,211,153,.45); background: rgba(52,211,153,.12); }
+    .status-pill.fail { color: #fecdd3; border-color: rgba(251,113,133,.45); background: rgba(251,113,133,.12); }
+    .status-pill.wait { color: #fde68a; border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.14); animation: pulse 1.2s ease-in-out infinite; }
+    .spacer { flex: 1; }
+    .faults { display: flex; gap: 6px; align-items: center; }
+    .faults label { font-size: 11px; color: var(--muted); margin-right: 4px; }
+    .chip {
+      border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--text);
+      border-radius: 999px; padding: 5px 10px; font-size: 12px;
+    }
+    .chip.active { border-color: rgba(56,189,248,.55); background: rgba(56,189,248,.14); color: #d7f3ff; }
+    .chip.danger.active { border-color: rgba(251,113,133,.6); background: rgba(251,113,133,.16); color: #fecdd3; }
+    .chip.warn.active { border-color: rgba(251,191,36,.6); background: rgba(251,191,36,.16); color: #fde68a; }
+    .btn {
+      border: 1px solid var(--line); background: #172238; color: var(--text);
+      border-radius: 8px; padding: 7px 12px; font-size: 12px;
+    }
+    .btn:hover { border-color: rgba(56,189,248,.5); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn.primary { background: #0ea5e9; border-color: #38bdf8; color: #041018; font-weight: 700; }
+    .btn.ok { background: #059669; border-color: #34d399; color: #ecfdf5; font-weight: 700; }
+    .btn.warn { background: #9a3412; border-color: #fb923c; color: #ffedd5; }
+    .workspace { display: grid; grid-template-columns: var(--yaml-w) 1fr var(--hist-w); min-height: 0; }
+    .yaml-pane, .hist-pane, .dag-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg-2); }
+    .yaml-pane { border-right: 1px solid var(--line); }
+    .hist-pane { border-left: 1px solid var(--line); }
+    .pane-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted);
+    }
+    .pane-head strong { color: var(--text); font-size: 12px; }
+    .editor { flex: 1; min-height: 0; display: grid; grid-template-columns: 42px 1fr; background: #080d18; }
+    .gutter {
+      overflow: hidden; padding: 8px 0; text-align: right; color: #4b5874;
+      font: 12.5px/20px var(--mono); background: #070b14; border-right: 1px solid var(--line); user-select: none;
+    }
+    .gutter div { padding-right: 8px; }
+    .gutter div.err { color: #fb7185; background: rgba(251,113,133,.12); }
+    .code-wrap { position: relative; min-width: 0; }
+    #highlight, #yaml {
+      position: absolute; inset: 0; margin: 0; border: 0; outline: none; resize: none;
+      font: 12.5px/20px var(--mono); padding: 8px 10px; tab-size: 2; white-space: pre; overflow: auto;
+    }
+    #highlight { color: #d6def0; pointer-events: none; }
+    #yaml { color: transparent; caret-color: #e8eefc; background: transparent; }
+    .tok-key { color: #7dd3fc; }
+    .tok-str { color: #86efac; }
+    .tok-num { color: #fcd34d; }
+    .tok-bool { color: #c4b5fd; }
+    .tok-cmt { color: #64748b; font-style: italic; }
+    .tok-punc { color: #94a3b8; }
+    .tok-dash { color: #f9a8d4; }
+    #yaml-error {
+      display: none; padding: 8px 10px; background: rgba(127,29,29,.45); color: #fecdd3;
+      border-top: 1px solid rgba(251,113,133,.35); font-size: 12px; line-height: 1.45; cursor: pointer;
+    }
+    #yaml-error.show { display: block; }
+    .dag-toolbar { display: flex; gap: 6px; flex-wrap: wrap; }
+    .dag-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; background:
+      radial-gradient(circle at 20% 0%, rgba(14,165,233,.08), transparent 40%),
+      linear-gradient(#0b1220, #090e18);
+    }
+    #dag-stage { position: relative; min-width: 100%; min-height: 100%; }
+    #dag-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+    .stage-col {
+      position: absolute; top: 12px; font-size: 11px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase;
+    }
+    .job-card {
+      position: absolute; width: 156px; min-height: 86px; padding: 8px 9px;
+      background: linear-gradient(180deg, #172238, #121a2c);
+      border: 1px solid var(--line); border-radius: 12px; cursor: pointer;
+      box-shadow: 0 8px 24px rgba(0,0,0,.25);
+    }
+    .job-card.selected { border-color: rgba(56,189,248,.7); box-shadow: 0 0 0 1px rgba(56,189,248,.35), 0 8px 24px rgba(0,0,0,.3); }
+    .job-card .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .job-card h3 { font-size: 13px; font-weight: 650; }
+    .job-card .meta { margin-top: 6px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .job-card .timer { font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 11px; color: #cbd5e1; }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--line); }
+    .st-QUEUED { color: #94a3b8; }
+    .st-RUNNING { color: #93c5fd; border-color: rgba(96,165,250,.5); }
+    .st-WAITING_MANUAL { color: #fde68a; border-color: rgba(245,158,11,.55); animation: pulse 1.1s ease-in-out infinite; }
+    .st-SUCCESS { color: #86efac; border-color: rgba(52,211,153,.5); }
+    .st-FAILED { color: #fda4af; border-color: rgba(251,113,133,.5); }
+    .st-SKIPPED { color: #94a3b8; border-style: dashed; }
+    .st-RETRYING { color: #fdba74; border-color: rgba(251,146,60,.55); }
+    .job-card.RUNNING { box-shadow: 0 0 0 1px rgba(96,165,250,.45), 0 0 22px rgba(59,130,246,.25); }
+    .job-card.WAITING_MANUAL { box-shadow: 0 0 0 1px rgba(245,158,11,.5), 0 0 22px rgba(245,158,11,.22); }
+    .job-card.SUCCESS { border-color: rgba(52,211,153,.4); }
+    .job-card.FAILED { border-color: rgba(251,113,133,.5); }
+    .job-card.SKIPPED { opacity: .62; border-style: dashed; }
+    .spin {
+      width: 12px; height: 12px; border-radius: 50%;
+      border: 2px solid rgba(147,197,253,.25); border-top-color: #60a5fa;
+      animation: spin .7s linear infinite; display: inline-block;
+    }
+    .hist-list { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    .hist-item {
+      border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px; cursor: pointer;
+    }
+    .hist-item.active { border-color: rgba(56,189,248,.5); }
+    .hist-item .top { display: flex; justify-content: space-between; font-size: 12px; }
+    .bars { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+    .bar-row { display: grid; grid-template-columns: 62px 1fr 36px; gap: 6px; align-items: center; font-size: 10px; color: var(--muted); }
+    .bar { height: 6px; background: #1e293b; border-radius: 99px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #0ea5e9, #34d399); }
+    .log-pane { border-top: 1px solid var(--line); background: #070b14; display: flex; flex-direction: column; min-height: 0; }
+    .log-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+    .log-head input {
+      flex: 1; background: #0d1524; border: 1px solid var(--line); color: var(--text);
+      border-radius: 8px; padding: 5px 8px; font-size: 12px;
+    }
+    #log-view {
+      flex: 1; overflow: auto; padding: 8px 12px; font: 12px/1.55 var(--mono); white-space: pre-wrap;
+    }
+    .lg-ts { color: #64748b; }
+    .lg-step { color: #22d3ee; }
+    .lg-pass { color: #4ade80; }
+    .lg-fail { color: #fb7185; }
+    .lg-warn { color: #fbbf24; }
+    .lg-info { color: #cbd5e1; }
+    .lg-dim { color: #64748b; }
+    .lg-bar { color: #38bdf8; }
+    .modal-back {
+      display: none; position: fixed; inset: 0; background: rgba(2,6,16,.62); z-index: 20;
+      align-items: center; justify-content: center;
+    }
+    .modal-back.show { display: flex; }
+    .modal {
+      width: min(520px, calc(100% - 32px)); background: #121a2c; border: 1px solid var(--line);
+      border-radius: 14px; padding: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.45);
+    }
+    .modal h2 { font-size: 15px; margin-bottom: 12px; }
+    .form { display: grid; grid-template-columns: 110px 1fr; gap: 8px 10px; align-items: center; font-size: 12px; }
+    .form input, .form select, .form textarea {
+      width: 100%; background: #0d1524; border: 1px solid var(--line); color: var(--text);
+      border-radius: 8px; padding: 6px 8px;
+    }
+    .form textarea { min-height: 84px; font-family: var(--mono); }
+    .needs-box { display: flex; flex-wrap: wrap; gap: 6px; }
+    .needs-box label { display: flex; gap: 4px; align-items: center; background: #0d1524; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+    #toast {
+      position: fixed; right: 16px; bottom: calc(var(--log-h) + 16px); z-index: 30;
+      display: none; background: #172238; border: 1px solid var(--line); padding: 10px 12px; border-radius: 10px; font-size: 12px;
+    }
+    #toast.show { display: block; }
+    #rollback-banner {
+      display: none; margin: 8px 10px 0; padding: 8px 10px; border-radius: 8px;
+      background: rgba(127,29,29,.4); border: 1px solid rgba(251,113,133,.4); color: #fecdd3; font-size: 12px;
+    }
+    #rollback-banner.show { display: block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { 50% { filter: brightness(1.25); } }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">
+        <strong>PipeOps CI</strong>
+        <span>YAML ↔ DAG 双向同步编排台</span>
+      </div>
+      <div class="pipe-name" id="pipe-name">pipeline</div>
+      <div class="status-pill" id="run-status">IDLE</div>
+      <div class="spacer"></div>
+      <div class="faults">
+        <label>故障演练</label>
+        <button class="chip active" data-fault="none">正常全绿通过</button>
+        <button class="chip danger" data-fault="unit_fail">注入单元测试失败</button>
+        <button class="chip warn" data-fault="canary_fail">注入灰度健康检查失败</button>
+      </div>
+      <button class="btn primary" id="btn-run">触发构建 Run Pipeline</button>
+      <button class="btn ok" id="btn-approve" disabled>批准上线</button>
+      <button class="btn warn" id="btn-retry" disabled>仅重跑失败 Retry Failed</button>
+    </header>
+    <div class="workspace">
+      <section class="yaml-pane">
+        <div class="pane-head">
+          <strong>.gitlab-ci.yml / workflow.yml</strong>
+          <span id="yaml-sync-state">已同步</span>
+        </div>
+        <div class="editor">
+          <div class="gutter" id="gutter"></div>
+          <div class="code-wrap">
+            <pre id="highlight"></pre>
+            <textarea id="yaml" spellcheck="false"></textarea>
+          </div>
+        </div>
+        <div id="yaml-error"></div>
+      </section>
+      <section class="dag-pane">
+        <div class="pane-head">
+          <strong>多阶段并行 DAG</strong>
+          <div class="dag-toolbar">
+            <button class="btn" id="btn-add-job">添加 Job</button>
+            <button class="btn" id="btn-edit-job" disabled>修改依赖 / 卡点 / 重试</button>
+            <button class="btn" id="btn-toggle-manual" disabled>切换人工卡点</button>
+            <button class="btn" id="btn-retry-plus" disabled>重试 +1</button>
+            <button class="btn" id="btn-retry-minus" disabled>重试 -1</button>
+          </div>
+        </div>
+        <div id="rollback-banner"></div>
+        <div class="dag-scroll" id="dag-scroll">
+          <div id="dag-stage">
+            <svg id="dag-svg"></svg>
+          </div>
+        </div>
+      </section>
+      <aside class="hist-pane">
+        <div class="pane-head"><strong>构建历史</strong><span>阶段耗时对比</span></div>
+        <div class="hist-list" id="hist-list"></div>
+      </aside>
+    </div>
+    <section class="log-pane">
+      <div class="log-head">
+        <strong id="log-title">实时日志</strong>
+        <input id="log-search" placeholder="按关键词过滤日志…" />
+        <button class="btn" id="btn-copy-log">复制全部日志</button>
+      </div>
+      <div id="log-view">选择任意 Job 卡片查看 ANSI 彩色流式日志。</div>
+    </section>
+  </div>
+
+  <div class="modal-back" id="modal">
+    <div class="modal">
+      <h2 id="modal-title">添加 Job</h2>
+      <div class="form">
+        <label>Job ID</label><input id="f-id" />
+        <label>Stage</label><select id="f-stage"></select>
+        <label>Needs</label><div class="needs-box" id="f-needs"></div>
+        <label>manual</label><select id="f-manual"><option value="false">false</option><option value="true">true</option></select>
+        <label>retry</label><input id="f-retry" type="number" min="0" max="5" value="0" />
+        <label>timeout</label><input id="f-timeout" type="number" min="1" value="60" />
+        <label>allow_failure</label><select id="f-allow"><option value="false">false</option><option value="true">true</option></select>
+        <label>script</label><textarea id="f-script" placeholder="每行一条命令"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="modal-cancel">取消</button>
+        <button class="btn primary" id="modal-save">保存并同步 YAML</button>
+      </div>
+    </div>
+  </div>
+  <div id="toast"></div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    const DEFAULT_YAML = `# PipeOps CI · 微服务发布流水线
+# 修改 needs / manual / retry 后右侧 DAG 会立即重绘
+pipeline: microservice-release
+stages:
+  - checkout
+  - test
+  - build
+  - deploy
+  - approve
+  - canary
+  - verify
+
+jobs:
+  checkout:
+    stage: checkout
+    timeout: 40
+    retry: 0
+    script:
+      - echo "Fetching $CI_COMMIT_SHA"
+      - git checkout -B "$CI_COMMIT_REF_NAME"
+      - echo "Workspace ready"
+
+  eslint:
+    stage: test
+    needs: [checkout]
+    timeout: 50
+    retry: 1
+    script:
+      - npm ci --prefer-offline
+      - npm run lint
+      - echo "ESLint completed"
+
+  unit_tests:
+    stage: test
+    needs: [checkout]
+    timeout: 90
+    retry: 2
+    script:
+      - npm ci --prefer-offline
+      - npm test -- --coverage
+      - echo "Unit tests finished"
+
+  security_scan:
+    stage: test
+    needs: [checkout]
+    timeout: 70
+    retry: 1
+    allow_failure: false
+    script:
+      - trivy fs --severity HIGH,CRITICAL .
+      - echo "Security scan finished"
+
+  build_docker:
+    stage: build
+    needs: [eslint, unit_tests, security_scan]
+    timeout: 80
+    retry: 1
+    script:
+      - docker build -t registry.local/checkout-svc:$CI_COMMIT_SHA .
+      - docker push registry.local/checkout-svc:$CI_COMMIT_SHA
+
+  deploy_staging:
+    stage: deploy
+    needs: [build_docker]
+    timeout: 60
+    retry: 1
+    script:
+      - kubectl apply -f k8s/staging.yaml
+      - kubectl rollout status deploy/checkout-svc -n staging
+
+  approve_prod:
+    stage: approve
+    needs: [deploy_staging]
+    manual: true
+    timeout: 0
+    retry: 0
+    script:
+      - echo "Production gate opened by release manager"
+      - echo "Approval recorded"
+
+  canary_rollout:
+    stage: canary
+    needs: [approve_prod]
+    timeout: 120
+    retry: 1
+    script:
+      - kubectl set image deploy/checkout-svc checkout-svc=registry.local/checkout-svc:$CI_COMMIT_SHA -n prod
+      - echo "Shift traffic 20% -> 50% -> 100%"
+      - curl -fsS https://checkout.prod/healthz
+
+  prod_verify:
+    stage: verify
+    needs: [canary_rollout]
+    timeout: 50
+    retry: 1
+    script:
+      - curl -fsS https://checkout.prod/healthz
+      - echo "SLO checks passed"
+`;
+
+    class YamlError extends Error {
+      constructor(message, line) {
+        super(message);
+        this.name = "YamlError";
+        this.line = line || 1;
+      }
+    }
+
+    function splitComment(line) {
+      let inS = false, inD = false, esc = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (esc) { esc = false; continue; }
+        if ((inS || inD) && c === "\\") { esc = true; continue; }
+        if (!inD && c === "'") inS = !inS;
+        else if (!inS && c === '"') inD = !inD;
+        else if (!inS && !inD && c === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+          return { code: line.slice(0, i).replace(/\s+$/, ""), comment: line.slice(i) };
+        }
+      }
+      return { code: line.replace(/\s+$/, ""), comment: "" };
+    }
+
+    function parseScalar(raw, line) {
+      const s = raw.trim();
+      if (!s) return "";
+      if (s === "true" || s === "True" || s === "TRUE") return true;
+      if (s === "false" || s === "False" || s === "FALSE") return false;
+      if (s === "null" || s === "~") return null;
+      if (/^-?\d+$/.test(s)) return parseInt(s, 10);
+      if (/^-?\d+\.\d+$/.test(s)) return parseFloat(s);
+      if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        return unquote(s, line);
+      }
+      if (s.startsWith("[") && s.endsWith("]")) return parseFlowList(s, line);
+      return s;
+    }
+
+    function unquote(s, line) {
+      const q = s[0];
+      let out = "";
+      for (let i = 1; i < s.length - 1; i++) {
+        const c = s[i];
+        if (c === "\\" && q === '"') {
+          const n = s[++i];
+          out += n === "n" ? "\n" : n === "t" ? "\t" : n;
+        } else out += c;
+      }
+      if (s[s.length - 1] !== q) throw new YamlError("未闭合的字符串", line);
+      return out;
+    }
+
+    function parseFlowList(s, line) {
+      const inner = s.slice(1, -1).trim();
+      if (!inner) return [];
+      const items = [];
+      let cur = "", inS = false, inD = false, depth = 0;
+      for (let i = 0; i < inner.length; i++) {
+        const c = inner[i];
+        if (!inD && c === "'" ) inS = !inS;
+        else if (!inS && c === '"') inD = !inD;
+        else if (!inS && !inD && c === "[") depth++;
+        else if (!inS && !inD && c === "]") depth--;
+        if (!inS && !inD && depth === 0 && c === ",") {
+          items.push(parseScalar(cur, line));
+          cur = "";
+        } else cur += c;
+      }
+      if (cur.trim()) items.push(parseScalar(cur, line));
+      return items;
+    }
+
+    function parseYaml(text) {
+      const src = String(text || "").replace(/^\uFEFF/, "");
+      const rawLines = src.split(/\r?\n/);
+      const lines = [];
+      for (let i = 0; i < rawLines.length; i++) {
+        const raw = rawLines[i];
+        if (/\t/.test(raw)) throw new YamlError("不允许使用 Tab 缩进，请改用空格", i + 1);
+        const { code, comment } = splitComment(raw);
+        if (!code.trim()) {
+          lines.push({ n: i + 1, indent: 0, text: "", blank: true, comment, raw });
+          continue;
+        }
+        const indent = code.match(/^ */)[0].length;
+        if (indent % 2 !== 0) throw new YamlError("缩进必须是 2 的倍数", i + 1);
+        lines.push({ n: i + 1, indent, text: code.trim(), blank: false, comment, raw });
+      }
+
+      let idx = 0;
+      function peek() {
+        while (idx < lines.length && lines[idx].blank) idx++;
+        return lines[idx] || null;
+      }
+      function parseBlock(minIndent) {
+        const first = peek();
+        if (!first) return null;
+        if (first.indent < minIndent) return null;
+        if (first.text.startsWith("- ") || first.text === "-") return parseList(first.indent);
+        return parseMap(first.indent);
+      }
+      function parseMap(indent) {
+        const obj = {};
+        const keyLines = {};
+        while (true) {
+          const ln = peek();
+          if (!ln || ln.indent < indent) break;
+          if (ln.indent > indent) throw new YamlError("意外的缩进", ln.n);
+          if (ln.text.startsWith("- ") || ln.text === "-") throw new YamlError("映射中不能直接出现列表项", ln.n);
+          const m = ln.text.match(/^([^:#]+):(.*)$/);
+          if (!m) throw new YamlError("无法解析的 YAML 行，期望 key: value", ln.n);
+          const key = m[1].trim();
+          const rest = m[2].trim();
+          if (!key) throw new YamlError("空键名", ln.n);
+          idx++;
+          keyLines[key] = ln.n;
+          if (rest) obj[key] = parseScalar(rest, ln.n);
+          else {
+            const nxt = peek();
+            if (nxt && nxt.indent > indent) obj[key] = parseBlock(indent + 2);
+            else obj[key] = null;
+          }
+        }
+        obj.__lines = keyLines;
+        return obj;
+      }
+      function parseList(indent) {
+        const arr = [];
+        while (true) {
+          const ln = peek();
+          if (!ln || ln.indent < indent) break;
+          if (ln.indent > indent) throw new YamlError("列表项缩进错误", ln.n);
+          if (!(ln.text.startsWith("- ") || ln.text === "-")) break;
+          const rest = ln.text === "-" ? "" : ln.text.slice(2).trim();
+          idx++;
+          if (!rest) {
+            const nxt = peek();
+            arr.push(nxt && nxt.indent > indent ? parseBlock(indent + 2) : null);
+          } else if (/^[A-Za-z_][A-Za-z0-9_-]*\s*:(\s|$)/.test(rest)) {
+            const fake = { [rest.split(":")[0].trim()]: parseScalar(rest.slice(rest.indexOf(":") + 1), ln.n) };
+            const nxt = peek();
+            if (nxt && nxt.indent > indent) Object.assign(fake, parseMap(nxt.indent));
+            arr.push(fake);
+          } else arr.push(parseScalar(rest, ln.n));
+        }
+        return arr;
+      }
+
+      const doc = parseBlock(0);
+      if (peek()) throw new YamlError("文档末尾存在无法归属的内容", peek().n);
+      return doc || {};
+    }
+
+    function stripMeta(value) {
+      if (Array.isArray(value)) return value.map(stripMeta);
+      if (value && typeof value === "object") {
+        const out = {};
+        for (const k of Object.keys(value)) {
+          if (k === "__lines") continue;
+          out[k] = stripMeta(value[k]);
+        }
+        return out;
+      }
+      return value;
+    }
+
+    function asList(v) {
+      if (v == null || v === "") return [];
+      if (Array.isArray(v)) return v.map(String);
+      return [String(v)];
+    }
+
+    function quoteYaml(v) {
+      if (typeof v === "boolean" || typeof v === "number") return String(v);
+      const s = String(v);
+      if (s === "" || /[:#\[\]{},&*?]|^\s|\s$|^(true|false|null|~|-?\d)/.test(s) || s.includes('"')) {
+        return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+      }
+      return s;
+    }
+
+    function modelFromDoc(doc, sourceText) {
+      const clean = stripMeta(doc);
+      const errors = [];
+      const lineOf = (pathLine) => pathLine || 1;
+      if (!clean || typeof clean !== "object") throw new YamlError("根节点必须是映射", 1);
+      const pipeline = clean.pipeline || clean.name;
+      if (!pipeline) errors.push({ line: 1, message: "缺少 pipeline 名称" });
+      const stages = asList(clean.stages);
+      if (!stages.length) errors.push({ line: (doc.__lines && doc.__lines.stages) || 1, message: "缺少 stages 列表" });
+      const jobsNode = clean.jobs;
+      if (!jobsNode || typeof jobsNode !== "object" || Array.isArray(jobsNode)) {
+        errors.push({ line: (doc.__lines && doc.__lines.jobs) || 1, message: "缺少 jobs 映射" });
+      }
+      const jobs = [];
+      const jobLines = {};
+      if (jobsNode && typeof jobsNode === "object") {
+        const srcJobs = doc.jobs && doc.jobs.__lines ? doc.jobs.__lines : {};
+        for (const id of Object.keys(jobsNode)) {
+          const j = jobsNode[id] || {};
+          const jdoc = doc.jobs && doc.jobs[id] ? doc.jobs[id] : {};
+          const line = srcJobs[id] || 1;
+          jobLines[id] = line;
+          if (!j.stage) errors.push({ line, message: `Job "${id}" 缺少 stage` });
+          else if (stages.length && !stages.includes(String(j.stage))) {
+            errors.push({ line: (jdoc.__lines && jdoc.__lines.stage) || line, message: `Job "${id}" 的 stage "${j.stage}" 未在 stages 中声明` });
+          }
+          const needs = asList(j.needs);
+          jobs.push({
+            id,
+            stage: String(j.stage || ""),
+            needs,
+            manual: !!j.manual,
+            retry: Number.isFinite(+j.retry) ? Math.max(0, +j.retry) : 0,
+            timeout: Number.isFinite(+j.timeout) ? Math.max(0, +j.timeout) : 60,
+            allow_failure: !!j.allow_failure,
+            script: asList(j.script),
+            line,
+            needsLine: (jdoc.__lines && jdoc.__lines.needs) || line
+          });
+        }
+      }
+      const ids = new Set(jobs.map((j) => j.id));
+      for (const job of jobs) {
+        for (const dep of job.needs) {
+          if (!ids.has(dep)) errors.push({ line: job.needsLine, message: `Job "${job.id}" 依赖了未知 Job "${dep}"` });
+          if (dep === job.id) errors.push({ line: job.needsLine, message: `Job "${job.id}" 不能依赖自身` });
+        }
+      }
+      const cycle = detectCycle(jobs);
+      if (cycle) {
+        const hit = jobs.find((j) => j.id === cycle[0]);
+        errors.push({ line: hit ? hit.needsLine : 1, message: "检测到循环依赖: " + cycle.join(" → ") });
+      }
+      return {
+        pipeline: String(pipeline || "unnamed"),
+        stages,
+        jobs,
+        errors,
+        sourceText: sourceText || "",
+        headerComments: extractHeaderComments(sourceText || "")
+      };
+    }
+
+    function extractHeaderComments(text) {
+      const out = [];
+      for (const line of String(text).split(/\r?\n/)) {
+        if (!line.trim()) { if (out.length) out.push(line); continue; }
+        if (line.trim().startsWith("#")) out.push(line);
+        else break;
+      }
+      return out;
+    }
+
+    function detectCycle(jobs) {
+      const map = new Map(jobs.map((j) => [j.id, j.needs || []]));
+      const state = new Map();
+      const stack = [];
+      function dfs(id) {
+        state.set(id, 1);
+        stack.push(id);
+        for (const dep of map.get(id) || []) {
+          if (!map.has(dep)) continue;
+          if (state.get(dep) === 1) {
+            const i = stack.indexOf(dep);
+            return stack.slice(i).concat(dep);
+          }
+          if (!state.get(dep)) {
+            const c = dfs(dep);
+            if (c) return c;
+          }
+        }
+        stack.pop();
+        state.set(id, 2);
+        return null;
+      }
+      for (const j of jobs) {
+        if (!state.get(j.id)) {
+          const c = dfs(j.id);
+          if (c) return c;
+        }
+      }
+      return null;
+    }
+
+    function serializePipeline(model) {
+      const lines = [];
+      const headers = model.headerComments && model.headerComments.length
+        ? model.headerComments
+        : ["# PipeOps CI pipeline"];
+      for (const h of headers) lines.push(h);
+      if (lines.length && lines[lines.length - 1] !== "") lines.push("");
+      lines.push("pipeline: " + quoteYaml(model.pipeline));
+      lines.push("stages:");
+      for (const s of model.stages) lines.push("  - " + quoteYaml(s));
+      lines.push("");
+      lines.push("jobs:");
+      for (const job of model.jobs) {
+        lines.push("  " + job.id + ":");
+        lines.push("    stage: " + quoteYaml(job.stage));
+        if (job.needs && job.needs.length) lines.push("    needs: [" + job.needs.join(", ") + "]");
+        if (job.manual) lines.push("    manual: true");
+        if (job.retry) lines.push("    retry: " + job.retry);
+        if (job.timeout) lines.push("    timeout: " + job.timeout);
+        if (job.allow_failure) lines.push("    allow_failure: true");
+        lines.push("    script:");
+        const script = job.script && job.script.length ? job.script : ['echo "' + job.id + '"'];
+        for (const cmd of script) lines.push("      - " + quoteYaml(cmd));
+        lines.push("");
+      }
+      return lines.join("\n").replace(/\n+$/, "\n");
+    }
+
+    function parsePipeline(text) {
+      const doc = parseYaml(text);
+      return modelFromDoc(doc, text);
+    }
+
+    function highlightYaml(text) {
+      return String(text).split(/\r?\n/).map((line) => {
+        const { code, comment } = splitComment(line);
+        let html = "";
+        if (code) {
+          const m = code.match(/^(\s*)(-\s+)?(.*)$/);
+          html += escapeHtml(m[1] || "");
+          if (m[2]) html += '<span class="tok-dash">' + escapeHtml(m[2]) + "</span>";
+          const rest = m[3] || "";
+          const kv = rest.match(/^([^:#]+):(.*)$/);
+          if (kv && !/^['"]/.test(rest)) {
+            html += '<span class="tok-key">' + escapeHtml(kv[1]) + '</span><span class="tok-punc">:</span>';
+            html += highlightValue(kv[2]);
+          } else html += highlightValue(rest);
+        }
+        if (comment) html += '<span class="tok-cmt">' + escapeHtml(comment) + "</span>";
+        return html || " ";
+      }).join("\n") + "\n";
+    }
+
+    function highlightValue(v) {
+      const s = v || "";
+      if (!s) return "";
+      return s.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\btrue\b|\bfalse\b|\bnull\b|-?\d+(?:\.\d+)?|[\[\],])/g, (tok) => {
+        if (tok === "true" || tok === "false" || tok === "null") return '<span class="tok-bool">' + tok + "</span>";
+        if (/^-?\d/.test(tok)) return '<span class="tok-num">' + tok + "</span>";
+        if (tok[0] === '"' || tok[0] === "'") return '<span class="tok-str">' + escapeHtml(tok) + "</span>";
+        if (tok === "[" || tok === "]" || tok === ",") return '<span class="tok-punc">' + tok + "</span>";
+        return escapeHtml(tok);
+      }).replace(/^(?!\s*<)([^<]+)/, (t) => '<span class="tok-str">' + escapeHtml(t) + "</span>");
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function layoutDag(model) {
+      const CARD_W = 156, CARD_H = 90, COL_W = 188, ROW_H = 110, PAD_X = 18, PAD_Y = 38;
+      const stages = model.stages.length ? model.stages : [...new Set(model.jobs.map((j) => j.stage))];
+      const cols = stages.map((stage, i) => ({
+        stage,
+        x: PAD_X + i * COL_W,
+        jobs: model.jobs.filter((j) => j.stage === stage)
+      }));
+      const nodes = {};
+      let maxRows = 1;
+      for (const col of cols) {
+        maxRows = Math.max(maxRows, col.jobs.length || 1);
+        col.jobs.forEach((job, row) => {
+          nodes[job.id] = {
+            id: job.id,
+            x: col.x,
+            y: PAD_Y + row * ROW_H,
+            w: CARD_W,
+            h: CARD_H,
+            stage: job.stage
+          };
+        });
+      }
+      const edges = [];
+      for (const job of model.jobs) {
+        for (const dep of job.needs) {
+          if (nodes[dep] && nodes[job.id]) edges.push({ from: dep, to: job.id });
+        }
+      }
+      return {
+        nodes,
+        edges,
+        cols,
+        width: PAD_X * 2 + Math.max(1, cols.length) * COL_W,
+        height: PAD_Y + maxRows * ROW_H + 24
+      };
+    }
+
+    function bezierPath(a, b) {
+      const x1 = a.x + a.w, y1 = a.y + a.h / 2;
+      const x2 = b.x, y2 = b.y + b.h / 2;
+      const dx = Math.max(36, (x2 - x1) * 0.5);
+      return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    }
+
+    function nowTs() {
+      const d = new Date();
+      return d.toTimeString().slice(0, 8);
+    }
+
+    function ansi(text) {
+      const esc = "\x1b[";
+      return {
+        step: esc + "36m" + text + esc + "0m",
+        pass: esc + "32m" + text + esc + "0m",
+        fail: esc + "31m" + text + esc + "0m",
+        warn: esc + "33m" + text + esc + "0m",
+        dim: esc + "90m" + text + esc + "0m",
+        info: text
+      };
+    }
+
+    function ansiToHtml(line) {
+      const parts = String(line).split(/\x1b\[([0-9;]*)m/);
+      let cls = "lg-info";
+      let html = "";
+      for (let i = 0; i < parts.length; i++) {
+        if (i % 2 === 1) {
+          const code = parts[i];
+          if (code === "0" || code === "") cls = "lg-info";
+          else if (code === "32") cls = "lg-pass";
+          else if (code === "31") cls = "lg-fail";
+          else if (code === "33") cls = "lg-warn";
+          else if (code === "36") cls = "lg-step";
+          else if (code === "90") cls = "lg-dim";
+          else if (code === "34") cls = "lg-bar";
+        } else if (parts[i]) html += '<span class="' + cls + '">' + escapeHtml(parts[i]) + "</span>";
+      }
+      return html;
+    }
+
+    function jobDurationMs(job) {
+      const base = { checkout: 1400, eslint: 2600, unit_tests: 3200, security_scan: 2800, build_docker: 2400, deploy_staging: 2000, approve_prod: 900, canary_rollout: 3600, prod_verify: 1600 };
+      return base[job.id] || (1200 + (job.script.length || 1) * 450);
+    }
+
+    function createRuntime(model) {
+      const jobs = {};
+      for (const j of model.jobs) {
+        jobs[j.id] = {
+          ...j,
+          status: "QUEUED",
+          attempt: 0,
+          startedAt: 0,
+          endedAt: 0,
+          elapsed: 0,
+          gateReleased: false,
+          logs: []
+        };
+      }
+      return {
+        model,
+        jobs,
+        status: "IDLE",
+        fault: "none",
+        buildId: 0,
+        startedAt: 0,
+        endedAt: 0,
+        rollback: false,
+        recovered: false
+      };
+    }
+
+    function depState(runtime, job) {
+      let waiting = false, blocked = false;
+      for (const depId of job.needs) {
+        const dep = runtime.jobs[depId];
+        if (!dep) { blocked = true; continue; }
+        if (dep.status === "SUCCESS") continue;
+        if (dep.status === "FAILED" && dep.allow_failure) continue;
+        if (dep.status === "FAILED" || dep.status === "SKIPPED") blocked = true;
+        else waiting = true;
+      }
+      if (blocked) return "blocked";
+      if (waiting) return "waiting";
+      return "ready";
+    }
+
+    function appendLog(job, line) {
+      job.logs.push("[" + nowTs() + "] " + line);
+    }
+
+    function progressBar(p) {
+      const n = Math.round(p * 16);
+      return "\x1b[34m" + "█".repeat(n) + "░".repeat(16 - n) + "\x1b[0m " + Math.round(p * 100) + "%";
+    }
+
+    async function runJob(runtime, job, hooks) {
+      const fault = runtime.fault;
+      const maxAttempts = 1 + (job.retry || 0);
+      while (job.attempt < maxAttempts) {
+        job.attempt += 1;
+        job.status = job.attempt > 1 ? "RETRYING" : "RUNNING";
+        hooks.onUpdate();
+        if (job.attempt > 1) {
+          appendLog(job, ansi("↻ retry " + (job.attempt - 1) + "/" + job.retry).warn);
+          await sleep(280);
+          job.status = "RUNNING";
+          hooks.onUpdate();
+        }
+        job.startedAt = job.startedAt || Date.now();
+        appendLog(job, ansi("▶ JOB " + job.id + "  attempt " + job.attempt + "/" + maxAttempts).step);
+        const steps = job.script.length ? job.script : ['echo "' + job.id + '"'];
+        const dur = jobDurationMs(job);
+        const slice = Math.max(180, Math.floor(dur / (steps.length + 2)));
+        let failed = false;
+        let failMsg = "";
+        for (let i = 0; i < steps.length; i++) {
+          if (runtime.abort) return;
+          appendLog(job, ansi("STEP " + (i + 1) + "/" + steps.length + "  $ " + steps[i]).step);
+          hooks.onLog(job.id);
+          await sleep(slice);
+          job.elapsed = Date.now() - job.startedAt;
+          hooks.onUpdate();
+          appendLog(job, progressBar((i + 1) / (steps.length + 1)));
+          if (job.id === "unit_tests" && fault === "unit_fail" && !runtime.recovered && i === steps.length - 1) {
+            failed = true;
+            failMsg = "AssertionError: expected 128 passed, got 3 failed (checkout.tax.spec)";
+          }
+          if (job.id === "canary_rollout" && fault === "canary_fail" && !runtime.recovered && i === steps.length - 1) {
+            failed = true;
+            failMsg = "canary health check failed: /healthz 503  p99=1840ms";
+          }
+          if (failed) break;
+          appendLog(job, ansi("PASS  " + steps[i]).pass);
+          hooks.onLog(job.id);
+        }
+        if (!failed && job.timeout && job.elapsed > job.timeout * 1000) {
+          failed = true;
+          failMsg = "Job timed out after " + job.timeout + "s";
+        }
+        if (!failed) {
+          appendLog(job, ansi("PASS  job " + job.id + " succeeded").pass);
+          job.status = "SUCCESS";
+          job.endedAt = Date.now();
+          job.elapsed = job.endedAt - job.startedAt;
+          hooks.onLog(job.id);
+          hooks.onUpdate();
+          return;
+        }
+        appendLog(job, ansi("FAIL  " + failMsg).fail);
+        if (job.id === "unit_tests") appendLog(job, ansi("WARN  3 tests failed, collecting junit.xml").warn);
+        if (job.id === "canary_rollout") {
+          runtime.rollback = true;
+          appendLog(job, ansi("WARN  auto_rollback triggered: restore previous ReplicaSet").warn);
+          appendLog(job, ansi("ALERT  canary abort, traffic shifted back to stable").fail);
+        }
+        hooks.onLog(job.id);
+        if (job.attempt < maxAttempts) {
+          job.status = "RETRYING";
+          hooks.onUpdate();
+          await sleep(360);
+          continue;
+        }
+        job.status = "FAILED";
+        job.endedAt = Date.now();
+        job.elapsed = job.endedAt - job.startedAt;
+        hooks.onUpdate();
+        return;
+      }
+    }
+
+    function skipBlocked(runtime) {
+      let changed = false;
+      for (const job of Object.values(runtime.jobs)) {
+        if (job.status !== "QUEUED") continue;
+        if (depState(runtime, job) === "blocked") {
+          job.status = "SKIPPED";
+          appendLog(job, ansi("SKIPPED  upstream failed, job not started").dim);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    async function executePipeline(runtime, hooks) {
+      runtime.status = "RUNNING";
+      runtime.startedAt = Date.now();
+      runtime.rollback = false;
+      hooks.onUpdate();
+      const inflight = new Map();
+      while (true) {
+        if (runtime.abort) {
+          runtime.status = "FAILED";
+          break;
+        }
+        skipBlocked(runtime);
+        const jobs = Object.values(runtime.jobs);
+        for (const job of jobs) {
+          if (job.status !== "QUEUED") continue;
+          if (depState(runtime, job) !== "ready") continue;
+          if (job.manual && !job.gateReleased) {
+            job.status = "WAITING_MANUAL";
+            job.startedAt = job.startedAt || Date.now();
+            appendLog(job, ansi("WAITING_MANUAL  生产发布门禁已暂停，等待人工批准上线").warn);
+            runtime.status = "WAITING_MANUAL";
+            hooks.onLog(job.id);
+            hooks.onUpdate();
+            continue;
+          }
+          const p = runJob(runtime, job, hooks).finally(() => inflight.delete(job.id));
+          inflight.set(job.id, p);
+        }
+        const waitingManual = jobs.some((j) => j.status === "WAITING_MANUAL");
+        const queued = jobs.some((j) => j.status === "QUEUED");
+        const running = jobs.some((j) => j.status === "RUNNING" || j.status === "RETRYING");
+        if (!queued && !running && !waitingManual && inflight.size === 0) break;
+        if (waitingManual && !running && inflight.size === 0) {
+          await sleep(120);
+          hooks.onUpdate();
+          continue;
+        }
+        await Promise.race([...(inflight.size ? inflight.values() : [sleep(80)]), sleep(80)]);
+        hooks.onUpdate();
+      }
+      skipBlocked(runtime);
+      const failed = Object.values(runtime.jobs).some((j) => j.status === "FAILED" && !j.allow_failure);
+      runtime.status = failed || runtime.rollback ? "FAILED" : "SUCCESS";
+      runtime.endedAt = Date.now();
+      hooks.onUpdate();
+    }
+
+    function resetForRetry(runtime) {
+      runtime.recovered = true;
+      runtime.rollback = false;
+      runtime.abort = false;
+      runtime.status = "RUNNING";
+      for (const job of Object.values(runtime.jobs)) {
+        if (job.status === "SUCCESS") continue;
+        job.status = "QUEUED";
+        job.attempt = 0;
+        job.startedAt = 0;
+        job.endedAt = 0;
+        job.gateReleased = false;
+        job.elapsed = 0;
+        appendLog(job, ansi("Retry Failed: 保留上游成功缓存，从该节点续跑").warn);
+      }
+    }
+
+    function stageDurations(runtime) {
+      const out = {};
+      for (const stage of runtime.model.stages) {
+        const js = Object.values(runtime.jobs).filter((j) => j.stage === stage);
+        out[stage] = js.reduce((m, j) => Math.max(m, j.elapsed || 0), 0);
+      }
+      return out;
+    }
+
+    function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+    function scheduleWaves(model) {
+      const remaining = new Map(model.jobs.map((j) => [j.id, new Set(j.needs)]));
+      const waves = [];
+      const done = new Set();
+      while (done.size < model.jobs.length) {
+        const wave = [];
+        for (const [id, deps] of remaining) {
+          if (done.has(id)) continue;
+          if ([...deps].every((d) => done.has(d))) wave.push(id);
+        }
+        if (!wave.length) break;
+        waves.push(wave);
+        wave.forEach((id) => done.add(id));
+      }
+      return waves;
+    }
+
+    const PipeOps = {
+      DEFAULT_YAML,
+      YamlError,
+      parseYaml,
+      parsePipeline,
+      serializePipeline,
+      detectCycle,
+      layoutDag,
+      highlightYaml,
+      scheduleWaves,
+      createRuntime,
+      executePipeline,
+      resetForRetry,
+      depState,
+      stageDurations
+    };
+
+    if (typeof globalThis !== "undefined") globalThis.PipeOps = PipeOps;
+    if (typeof document === "undefined" || !document.getElementById("yaml")) return;
+
+    const els = {
+      yaml: document.getElementById("yaml"),
+      highlight: document.getElementById("highlight"),
+      gutter: document.getElementById("gutter"),
+      error: document.getElementById("yaml-error"),
+      dagStage: document.getElementById("dag-stage"),
+      dagSvg: document.getElementById("dag-svg"),
+      hist: document.getElementById("hist-list"),
+      logView: document.getElementById("log-view"),
+      logTitle: document.getElementById("log-title"),
+      logSearch: document.getElementById("log-search"),
+      pipeName: document.getElementById("pipe-name"),
+      runStatus: document.getElementById("run-status"),
+      btnRun: document.getElementById("btn-run"),
+      btnApprove: document.getElementById("btn-approve"),
+      btnRetry: document.getElementById("btn-retry"),
+      btnAdd: document.getElementById("btn-add-job"),
+      btnEdit: document.getElementById("btn-edit-job"),
+      btnManual: document.getElementById("btn-toggle-manual"),
+      btnRetryPlus: document.getElementById("btn-retry-plus"),
+      btnRetryMinus: document.getElementById("btn-retry-minus"),
+      modal: document.getElementById("modal"),
+      toast: document.getElementById("toast"),
+      rollback: document.getElementById("rollback-banner"),
+      sync: document.getElementById("yaml-sync-state")
+    };
+
+    const state = {
+      yaml: DEFAULT_YAML,
+      model: null,
+      lastGood: null,
+      runtime: null,
+      selected: "unit_tests",
+      fault: "none",
+      history: [],
+      nextBuild: 101,
+      running: false,
+      parseTimer: 0,
+      modalMode: "add",
+      approveWaiters: []
+    };
+
+    function toast(msg) {
+      els.toast.textContent = msg;
+      els.toast.classList.add("show");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => els.toast.classList.remove("show"), 2200);
+    }
+
+    function setYaml(text, fromCanvas) {
+      state.yaml = text;
+      if (els.yaml.value !== text) els.yaml.value = text;
+      renderEditor();
+      applyYaml(fromCanvas);
+    }
+
+    function renderEditor() {
+      const text = els.yaml.value;
+      els.highlight.innerHTML = highlightYaml(text);
+      const n = text.split(/\r?\n/).length;
+      const errLine = state.model && state.model.errors && state.model.errors[0] ? state.model.errors[0].line : 0;
+      let g = "";
+      for (let i = 1; i <= n; i++) g += '<div class="' + (i === errLine ? "err" : "") + '">' + i + "</div>";
+      els.gutter.innerHTML = g;
+    }
+
+    function applyYaml() {
+      try {
+        const model = parsePipeline(els.yaml.value);
+        state.model = model;
+        if (model.errors.length) {
+          showError(model.errors[0]);
+          els.sync.textContent = "校验失败";
+          if (state.lastGood) renderDag(state.lastGood, true);
+          updateButtons();
+          return false;
+        }
+        hideError();
+        state.lastGood = model;
+        els.pipeName.textContent = model.pipeline;
+        els.sync.textContent = "已同步";
+        if (!state.running) {
+          state.runtime = createRuntime(model);
+          if (state.selected && !state.runtime.jobs[state.selected]) state.selected = model.jobs[0] && model.jobs[0].id;
+        } else {
+          for (const j of model.jobs) {
+            if (!state.runtime.jobs[j.id]) state.runtime.jobs[j.id] = { ...j, status: "QUEUED", attempt: 0, startedAt: 0, endedAt: 0, elapsed: 0, logs: [] };
+          }
+        }
+        renderDag(model, false);
+        updateButtons();
+        return true;
+      } catch (err) {
+        const line = err.line || 1;
+        state.model = { errors: [{ line, message: err.message }] };
+        showError({ line, message: err.message });
+        els.sync.textContent = "语法错误";
+        if (state.lastGood) renderDag(state.lastGood, true);
+        updateButtons();
+        return false;
+      }
+    }
+
+    function showError(err) {
+      els.error.classList.add("show");
+      els.error.textContent = "第 " + err.line + " 行: " + err.message;
+      els.error.onclick = () => {
+        const lines = els.yaml.value.split(/\r?\n/);
+        let pos = 0;
+        for (let i = 0; i < err.line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
+        els.yaml.focus();
+        els.yaml.setSelectionRange(pos, pos + (lines[err.line - 1] || "").length);
+      };
+      renderEditor();
+    }
+    function hideError() { els.error.classList.remove("show"); }
+
+    function jobView(id) {
+      if (state.runtime && state.runtime.jobs[id]) return state.runtime.jobs[id];
+      return (state.lastGood.jobs || []).find((j) => j.id === id);
+    }
+
+    function fitDag(layout) {
+      const wrap = document.getElementById("dag-scroll");
+      const sx = Math.max(0.55, (wrap.clientWidth - 8) / layout.width);
+      const sy = Math.max(0.55, (wrap.clientHeight - 8) / layout.height);
+      const scale = Math.min(1, sx, sy);
+      els.dagStage.style.transformOrigin = "top left";
+      els.dagStage.style.transform = "scale(" + scale + ")";
+      wrap.dataset.scale = String(scale);
+    }
+
+    function renderDag(model, stale) {
+      const layout = layoutDag(model);
+      els.dagStage.style.width = layout.width + "px";
+      els.dagStage.style.height = layout.height + "px";
+      els.dagSvg.setAttribute("viewBox", "0 0 " + layout.width + " " + layout.height);
+      fitDag(layout);
+      els.dagSvg.innerHTML = "";
+      [...els.dagStage.querySelectorAll(".job-card, .stage-col")].forEach((n) => n.remove());
+      for (const col of layout.cols) {
+        const label = document.createElement("div");
+        label.className = "stage-col";
+        label.style.left = col.x + "px";
+        label.textContent = col.stage;
+        els.dagStage.appendChild(label);
+      }
+      const colors = { SUCCESS: "#34d399", FAILED: "#fb7185", RUNNING: "#60a5fa", WAITING_MANUAL: "#f59e0b", SKIPPED: "#64748b", RETRYING: "#fb923c", QUEUED: "#38bdf8" };
+      for (const e of layout.edges) {
+        const a = layout.nodes[e.from], b = layout.nodes[e.to];
+        const src = jobView(e.from);
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", bezierPath(a, b));
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", colors[(src && src.status) || "QUEUED"] || "#38bdf8");
+        path.setAttribute("stroke-width", "2.2");
+        path.setAttribute("opacity", stale ? "0.35" : "0.9");
+        els.dagSvg.appendChild(path);
+      }
+      for (const job of model.jobs) {
+        const n = layout.nodes[job.id];
+        const view = jobView(job.id) || job;
+        const card = document.createElement("div");
+        card.className = "job-card " + (view.status || "QUEUED") + (state.selected === job.id ? " selected" : "");
+        card.style.left = n.x + "px";
+        card.style.top = n.y + "px";
+        const st = view.status || "QUEUED";
+        const icon = st === "RUNNING" || st === "RETRYING" ? '<span class="spin"></span>' : "";
+        const elapsed = view.elapsed ? (view.elapsed / 1000).toFixed(1) + "s" : (st === "RUNNING" || st === "RETRYING" || st === "WAITING_MANUAL") && view.startedAt ? ((Date.now() - view.startedAt) / 1000).toFixed(1) + "s" : "0.0s";
+        card.innerHTML =
+          '<div class="row"><h3>' + escapeHtml(job.id) + "</h3>" + icon + "</div>" +
+          '<div class="row" style="margin-top:6px"><span class="badge st-' + st + '">' + st + "</span><span class=\"timer\">" + elapsed + "</span></div>" +
+          '<div class="meta">retry ' + job.retry + (job.manual ? " · manual" : "") + (job.allow_failure ? " · allow_failure" : "") + "</div>";
+        card.onclick = () => {
+          state.selected = job.id;
+          renderDag(state.lastGood, false);
+          renderLogs();
+          updateButtons();
+        };
+        els.dagStage.appendChild(card);
+      }
+    }
+
+    function renderLogs() {
+      const job = state.runtime && state.runtime.jobs[state.selected];
+      els.logTitle.textContent = job ? ("日志 · " + job.id + " · " + job.status) : "实时日志";
+      if (!job) {
+        els.logView.textContent = "选择任意 Job 卡片查看 ANSI 彩色流式日志。";
+        return;
+      }
+      const q = els.logSearch.value.trim().toLowerCase();
+      const lines = job.logs.filter((ln) => !q || ln.toLowerCase().includes(q));
+      els.logView.innerHTML = lines.map((ln) => ansiToHtml(ln)).join("\n") || '<span class="lg-dim">暂无匹配日志</span>';
+      els.logView.scrollTop = els.logView.scrollHeight;
+    }
+
+    function renderHistory() {
+      if (!state.history.length) {
+        els.hist.innerHTML = '<div class="hist-item"><div class="top"><span>尚无构建</span></div></div>';
+        return;
+      }
+      const maxStage = {};
+      for (const h of state.history) {
+        for (const [k, v] of Object.entries(h.stages || {})) maxStage[k] = Math.max(maxStage[k] || 1, v);
+      }
+      els.hist.innerHTML = state.history.slice().reverse().map((h) => {
+        const bars = Object.entries(h.stages || {}).map(([k, v]) => {
+          const pct = Math.max(6, Math.round((v / (maxStage[k] || 1)) * 100));
+          return '<div class="bar-row"><span>' + escapeHtml(k) + '</span><div class="bar"><i style="width:' + pct + '%"></i></div><span>' + (v / 1000).toFixed(1) + "s</span></div>";
+        }).join("");
+        return '<div class="hist-item' + (state.runtime && state.runtime.buildId === h.id ? " active" : "") + '" data-id="' + h.id + '"><div class="top"><strong>#' + h.id + '</strong><span>' + h.status + '</span></div><div class="top" style="color:var(--muted);margin-top:4px"><span>' + h.faultLabel + '</span><span>' + ((h.duration || 0) / 1000).toFixed(1) + 's</span></div><div class="bars">' + bars + "</div></div>";
+      }).join("");
+    }
+
+    function updateButtons() {
+      const valid = state.lastGood && !(state.model && state.model.errors && state.model.errors.length);
+      els.btnRun.disabled = !valid || state.running;
+      const waiting = state.runtime && Object.values(state.runtime.jobs).some((j) => j.status === "WAITING_MANUAL");
+      els.btnApprove.disabled = !waiting;
+      const canRetry = !state.running && state.runtime && Object.values(state.runtime.jobs).some((j) => j.status === "FAILED" || j.status === "SKIPPED");
+      els.btnRetry.disabled = !canRetry;
+      const hasSel = !!(state.selected && state.lastGood && state.lastGood.jobs.some((j) => j.id === state.selected));
+      els.btnEdit.disabled = !hasSel || state.running;
+      els.btnManual.disabled = !hasSel || state.running;
+      els.btnRetryPlus.disabled = !hasSel || state.running;
+      els.btnRetryMinus.disabled = !hasSel || state.running;
+      const st = state.runtime ? state.runtime.status : "IDLE";
+      els.runStatus.textContent = st + (state.runtime && state.runtime.buildId ? " #" + state.runtime.buildId : "");
+      els.runStatus.className = "status-pill" + (st === "RUNNING" ? " run" : st === "SUCCESS" ? " ok" : st === "FAILED" ? " fail" : st === "WAITING_MANUAL" ? " wait" : "");
+      if (state.runtime && state.runtime.rollback) {
+        els.rollback.classList.add("show");
+        els.rollback.textContent = "auto_rollback：灰度健康检查失败，已自动回滚到上一稳定版本，并记录告警。可将故障开关切回正常后执行 Retry Failed。";
+      } else els.rollback.classList.remove("show");
+    }
+
+    function snapshotHistory() {
+      if (!state.runtime || !state.runtime.buildId) return;
+      const rec = {
+        id: state.runtime.buildId,
+        status: state.runtime.status,
+        fault: state.runtime.fault,
+        faultLabel: state.runtime.fault === "unit_fail" ? "单测失败演练" : state.runtime.fault === "canary_fail" ? "灰度失败演练" : "正常全绿",
+        duration: (state.runtime.endedAt || Date.now()) - state.runtime.startedAt,
+        stages: stageDurations(state.runtime)
+      };
+      const i = state.history.findIndex((h) => h.id === rec.id);
+      if (i >= 0) state.history[i] = rec;
+      else state.history.push(rec);
+      renderHistory();
+    }
+
+    function hooks() {
+      return {
+        onUpdate() {
+          if (state.lastGood) renderDag(state.lastGood, false);
+          updateButtons();
+          renderLogs();
+        },
+        onLog() { renderLogs(); }
+      };
+    }
+
+    async function startRun(isRetry) {
+      if (!isRetry && !applyYaml()) { toast("YAML 无效，无法触发构建"); return; }
+      const model = state.lastGood;
+      if (!isRetry) {
+        state.runtime = createRuntime(model);
+        state.runtime.buildId = state.nextBuild++;
+        state.runtime.fault = state.fault;
+        state.runtime.recovered = false;
+      } else {
+        if (!state.runtime) { toast("没有可重跑的失败构建"); return; }
+        resetForRetry(state.runtime);
+        state.runtime.fault = "none";
+        toast("已保留上游绿勾缓存，从失败节点续跑");
+      }
+      state.runtime.abort = false;
+      state.running = true;
+      updateButtons();
+      const tick = setInterval(() => { if (state.lastGood) renderDag(state.lastGood, false); }, 120);
+      try {
+        await executePipeline(state.runtime, hooks());
+      } finally {
+        clearInterval(tick);
+        state.running = false;
+        snapshotHistory();
+        updateButtons();
+        renderLogs();
+      }
+    }
+
+    function approveProd() {
+      if (!state.runtime) return;
+      const job = Object.values(state.runtime.jobs).find((j) => j.status === "WAITING_MANUAL");
+      if (!job) return;
+      job.gateReleased = true;
+      job.status = "QUEUED";
+      appendLog(job, ansi("APPROVED  发布经理已批准上线").pass);
+      if (state.runtime.status === "WAITING_MANUAL") state.runtime.status = "RUNNING";
+      updateButtons();
+    }
+
+    function currentModelClone() {
+      return JSON.parse(JSON.stringify({
+        pipeline: state.lastGood.pipeline,
+        stages: state.lastGood.stages,
+        jobs: state.lastGood.jobs,
+        headerComments: state.lastGood.headerComments
+      }));
+    }
+
+    function syncFromModel(model) {
+      const text = serializePipeline(model);
+      setYaml(text, true);
+    }
+
+    function openModal(mode) {
+      state.modalMode = mode;
+      const model = state.lastGood;
+      document.getElementById("modal-title").textContent = mode === "add" ? "添加 Job" : "修改 Job";
+      const stageSel = document.getElementById("f-stage");
+      stageSel.innerHTML = model.stages.map((s) => '<option value="' + escapeHtml(s) + '">' + escapeHtml(s) + "</option>").join("");
+      const job = mode === "edit" ? model.jobs.find((j) => j.id === state.selected) : null;
+      document.getElementById("f-id").value = job ? job.id : ("job_" + (model.jobs.length + 1));
+      document.getElementById("f-id").disabled = mode === "edit";
+      document.getElementById("f-stage").value = job ? job.stage : model.stages[model.stages.length - 1];
+      document.getElementById("f-manual").value = job && job.manual ? "true" : "false";
+      document.getElementById("f-retry").value = job ? job.retry : 0;
+      document.getElementById("f-timeout").value = job ? job.timeout : 60;
+      document.getElementById("f-allow").value = job && job.allow_failure ? "true" : "false";
+      document.getElementById("f-script").value = job ? job.script.join("\n") : 'echo "new job"';
+      const needsBox = document.getElementById("f-needs");
+      needsBox.innerHTML = model.jobs.filter((j) => !job || j.id !== job.id).map((j) => {
+        const checked = job && job.needs.includes(j.id) ? "checked" : "";
+        return '<label><input type="checkbox" value="' + escapeHtml(j.id) + '" ' + checked + "/>" + escapeHtml(j.id) + "</label>";
+      }).join("");
+      els.modal.classList.add("show");
+    }
+
+    function saveModal() {
+      const model = currentModelClone();
+      const id = document.getElementById("f-id").value.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(id)) { toast("Job ID 只能包含字母数字下划线"); return; }
+      const needs = [...document.querySelectorAll("#f-needs input:checked")].map((x) => x.value);
+      const payload = {
+        id,
+        stage: document.getElementById("f-stage").value,
+        needs,
+        manual: document.getElementById("f-manual").value === "true",
+        retry: Math.max(0, parseInt(document.getElementById("f-retry").value, 10) || 0),
+        timeout: Math.max(0, parseInt(document.getElementById("f-timeout").value, 10) || 0),
+        allow_failure: document.getElementById("f-allow").value === "true",
+        script: document.getElementById("f-script").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      };
+      if (state.modalMode === "add") {
+        if (model.jobs.some((j) => j.id === id)) { toast("Job ID 已存在"); return; }
+        model.jobs.push(payload);
+      } else {
+        const i = model.jobs.findIndex((j) => j.id === state.selected);
+        model.jobs[i] = { ...model.jobs[i], ...payload, id: model.jobs[i].id };
+      }
+      const cycle = detectCycle(model.jobs);
+      if (cycle) { toast("循环依赖: " + cycle.join(" → ")); return; }
+      els.modal.classList.remove("show");
+      state.selected = payload.id;
+      syncFromModel(model);
+      toast("YAML 已同步重写");
+    }
+
+    function mutateSelected(fn) {
+      if (!state.lastGood || !state.selected) return;
+      const model = currentModelClone();
+      const job = model.jobs.find((j) => j.id === state.selected);
+      if (!job) return;
+      fn(job);
+      syncFromModel(model);
+    }
+
+    els.yaml.value = DEFAULT_YAML;
+    els.yaml.addEventListener("input", () => {
+      renderEditor();
+      clearTimeout(state.parseTimer);
+      state.parseTimer = setTimeout(() => applyYaml(), 40);
+    });
+    els.yaml.addEventListener("scroll", () => {
+      els.highlight.scrollTop = els.yaml.scrollTop;
+      els.highlight.scrollLeft = els.yaml.scrollLeft;
+      els.gutter.scrollTop = els.yaml.scrollTop;
+    });
+    document.querySelectorAll("[data-fault]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-fault]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.fault = btn.getAttribute("data-fault");
+      });
+    });
+    els.btnRun.addEventListener("click", () => startRun(false));
+    els.btnRetry.addEventListener("click", () => startRun(true));
+    els.btnApprove.addEventListener("click", approveProd);
+    els.btnAdd.addEventListener("click", () => openModal("add"));
+    els.btnEdit.addEventListener("click", () => openModal("edit"));
+    els.btnManual.addEventListener("click", () => mutateSelected((j) => { j.manual = !j.manual; }));
+    els.btnRetryPlus.addEventListener("click", () => mutateSelected((j) => { j.retry = (j.retry || 0) + 1; }));
+    els.btnRetryMinus.addEventListener("click", () => mutateSelected((j) => { j.retry = Math.max(0, (j.retry || 0) - 1); }));
+    document.getElementById("modal-cancel").addEventListener("click", () => els.modal.classList.remove("show"));
+    document.getElementById("modal-save").addEventListener("click", saveModal);
+    document.getElementById("btn-copy-log").addEventListener("click", async () => {
+      const job = state.runtime && state.runtime.jobs[state.selected];
+      const text = job ? job.logs.join("\n") : "";
+      try { await navigator.clipboard.writeText(text); toast("日志已复制"); }
+      catch { toast("复制失败，请手动选择日志"); }
+    });
+    els.logSearch.addEventListener("input", renderLogs);
+    window.addEventListener("resize", () => { if (state.lastGood) renderDag(state.lastGood, false); });
+    els.hist.addEventListener("click", (e) => {
+      const item = e.target.closest(".hist-item");
+      if (!item) return;
+      [...els.hist.querySelectorAll(".hist-item")].forEach((n) => n.classList.remove("active"));
+      item.classList.add("active");
+    });
+
+    renderEditor();
+    applyYaml();
+    renderHistory();
+    renderLogs();
+  })();
+  </script>
+</body>
+</html>

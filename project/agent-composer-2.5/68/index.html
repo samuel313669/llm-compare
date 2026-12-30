@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>SilkMandala Studio · 对称万花筒与丝绸曼陀罗画板</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0a0f; touch-action: none; font-family: "Segoe UI", system-ui, sans-serif; }
+    #wrap { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    body.drawing .toolbar { opacity: 0.2; }
+    body.drawing .toolbar:hover, body.drawing .toolbar:focus-within { opacity: 1; }
+    body.hidden-ui .toolbar { opacity: 0 !important; pointer-events: none; }
+    .toolbar {
+      position: fixed; left: 12px; bottom: 12px; right: 12px; max-width: 520px;
+      display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+      background: rgba(12, 12, 20, 0.72); border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 14px; backdrop-filter: blur(12px); color: #e2e8f0;
+      transition: opacity 0.35s ease; z-index: 10;
+    }
+    .toolbar h1 { font-size: 13px; font-weight: 600; letter-spacing: 0.04em; opacity: 0.9; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    label { font-size: 11px; opacity: 0.75; display: flex; align-items: center; gap: 4px; }
+    input[type="range"] { width: 100px; accent-color: #a78bfa; }
+    select, button {
+      font-size: 11px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(255,255,255,0.06); color: #f1f5f9; padding: 6px 10px; cursor: pointer;
+    }
+    button:hover { background: rgba(167,139,250,0.25); }
+    button.primary { background: linear-gradient(135deg, #6366f1, #a855f7); border: none; }
+    .brush-btn.active { outline: 1px solid #c4b5fd; background: rgba(167,139,250,0.3); }
+    .hint { font-size: 10px; opacity: 0.45; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="view"></canvas>
+  </div>
+  <aside class="toolbar" id="toolbar" aria-label="工具栏">
+    <h1>SilkMandala Studio</h1>
+    <div class="row">
+      <label>对称折数 <input type="range" id="foldsRange" min="0" max="5" step="1" value="2" /></label>
+      <label><input type="checkbox" id="mirrorChk" checked /> 镜面 Mirror</label>
+      <label><input type="checkbox" id="guidesChk" /> 辅助线</label>
+    </div>
+    <div class="row" id="brushRow">
+      <button type="button" class="brush-btn active" data-brush="silk">流光丝绸</button>
+      <button type="button" class="brush-btn" data-brush="neon">霓虹光束</button>
+      <button type="button" class="brush-btn" data-brush="stardust">星尘粒子</button>
+      <button type="button" class="brush-btn" data-brush="ribbon">彩带万花筒</button>
+    </div>
+    <div class="row">
+      <select id="themeSel" title="主题色"></select>
+      <label><input type="checkbox" id="autoHueChk" /> 彩虹流转</label>
+      <label><input type="checkbox" id="slowSpinChk" /> 慢速自转</label>
+    </div>
+    <div class="row">
+      <button type="button" id="undoBtn" title="Ctrl+Z">撤销</button>
+      <button type="button" id="redoBtn" title="Ctrl+Y">重做</button>
+      <button type="button" id="clearBtn">清空</button>
+      <button type="button" id="autoDrawBtn" class="primary">Auto Draw Demo</button>
+      <button type="button" id="exportBtn">导出 PNG</button>
+    </div>
+    <p class="hint">绘画时工具条自动变淡 · 按 H 隐藏 UI · Ctrl+Z / Ctrl+Y</p>
+  </aside>
+  <script type="module">
+    import {
+      SYMMETRY_FOLDS,
+      symmetryCopies,
+      applySymmetryCopy,
+      quadraticSmoothSegment,
+      velocity,
+      THEMES,
+      hueRotateColor,
+    } from "./lib/engine.js";
+
+    const view = document.getElementById("view");
+    const ctx = view.getContext("2d", { alpha: false });
+    const paint = document.createElement("canvas");
+    const pctx = paint.getContext("2d", { alpha: true });
+
+    const undoStack = [];
+    const redoStack = [];
+    const MAX_HISTORY = 40;
+
+    const state = {
+      folds: 8,
+      mirror: true,
+      brush: "silk",
+      themeKey: "aurora",
+      autoHue: false,
+      slowSpin: false,
+      showGuides: false,
+      uiHidden: false,
+      spinAngle: 0,
+      hueShift: 0,
+      drawing: false,
+      last: null,
+      prev: null,
+      lastTime: 0,
+      copies: [],
+      demoRunning: false,
+    };
+
+    let dpr = 1;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const snap = document.createElement("canvas");
+      snap.width = paint.width;
+      snap.height = paint.height;
+      snap.getContext("2d").drawImage(paint, 0, 0);
+      view.width = Math.floor(w * dpr);
+      view.height = Math.floor(h * dpr);
+      paint.width = view.width;
+      paint.height = view.height;
+      pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      view.style.width = w + "px";
+      view.style.height = h + "px";
+      fillBackground();
+      pctx.drawImage(snap, 0, 0, snap.width, snap.height, 0, 0, paint.width, paint.height);
+      redraw();
+    }
+
+    function cx() { return view.width / (2 * dpr); }
+    function cy() { return view.height / (2 * dpr); }
+
+    function fillBackground() {
+      pctx.save();
+      pctx.setTransform(1, 0, 0, 1, 0, 0);
+      const g = pctx.createRadialGradient(paint.width / 2, paint.height / 2, 0, paint.width / 2, paint.height / 2, Math.max(paint.width, paint.height) / 2);
+      g.addColorStop(0, "#12121a");
+      g.addColorStop(1, "#050508");
+      pctx.fillStyle = g;
+      pctx.fillRect(0, 0, paint.width, paint.height);
+      pctx.restore();
+    }
+
+    function themeColors() {
+      const base = THEMES[state.themeKey].colors;
+      if (!state.autoHue) return base;
+      return base.map((c) => hueRotateColor(c, state.hueShift));
+    }
+
+    function pickColor(i = 0) {
+      const cols = themeColors();
+      return cols[i % cols.length];
+    }
+
+    function syncCopies() {
+      state.copies = symmetryCopies(state.folds, state.mirror);
+    }
+    syncCopies();
+
+    function pushUndo() {
+      redoStack.length = 0;
+      const shot = document.createElement("canvas");
+      shot.width = paint.width;
+      shot.height = paint.height;
+      shot.getContext("2d").drawImage(paint, 0, 0);
+      undoStack.push(shot);
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    }
+
+    function restoreFrom(canvas) {
+      pctx.clearRect(0, 0, paint.width, paint.height);
+      fillBackground();
+      pctx.drawImage(canvas, 0, 0);
+      redraw();
+    }
+
+    function undo() {
+      if (!undoStack.length) return;
+      const cur = document.createElement("canvas");
+      cur.width = paint.width;
+      cur.height = paint.height;
+      cur.getContext("2d").drawImage(paint, 0, 0);
+      redoStack.push(cur);
+      restoreFrom(undoStack.pop());
+    }
+
+    function redo() {
+      if (!redoStack.length) return;
+      const cur = document.createElement("canvas");
+      cur.width = paint.width;
+      cur.height = paint.height;
+      cur.getContext("2d").drawImage(paint, 0, 0);
+      undoStack.push(cur);
+      restoreFrom(redoStack.pop());
+    }
+
+    function clearCanvas() {
+      pushUndo();
+      fillBackground();
+      redraw();
+    }
+
+    function mapSym(x, y, copy) {
+      const p = applySymmetryCopy(x - cx(), y - cy(), copy);
+      return { x: p.dx + cx(), y: p.dy + cy() };
+    }
+
+    function symmetricStroke(drawOne) {
+      for (const copy of state.copies) {
+        pctx.save();
+        drawOne(pctx, copy, mapSym);
+        pctx.restore();
+      }
+    }
+
+    function lineMapped(c, copy, map, x0, y0, x1, y1) {
+      const a = map(x0, y0, copy);
+      const b = map(x1, y1, copy);
+      c.moveTo(a.x, a.y);
+      c.lineTo(b.x, b.y);
+    }
+
+    function drawSilkSegment(x0, y0, x1, y1, width, color) {
+      symmetricStroke((c, copy, map) => {
+        c.globalCompositeOperation = "lighter";
+        for (const o of [-2, 0, 2]) {
+          c.strokeStyle = color;
+          c.lineWidth = width * (o === 0 ? 1 : 0.45);
+          c.lineCap = "round";
+          c.beginPath();
+          lineMapped(c, copy, map, x0 + o * 0.3, y0 + o * 0.3, x1 + o * 0.3, y1 + o * 0.3);
+          c.stroke();
+        }
+        c.strokeStyle = "rgba(255,255,255,0.85)";
+        c.lineWidth = width * 0.35;
+        c.beginPath();
+        lineMapped(c, copy, map, x0, y0, x1, y1);
+        c.stroke();
+      });
+    }
+
+    function drawNeonSegment(x0, y0, x1, y1, width, color) {
+      symmetricStroke((c, copy, map) => {
+        c.globalCompositeOperation = "lighter";
+        c.shadowColor = color;
+        c.shadowBlur = width * 3;
+        c.strokeStyle = color;
+        c.lineWidth = width * 1.8;
+        c.lineCap = "round";
+        c.beginPath();
+        lineMapped(c, copy, map, x0, y0, x1, y1);
+        c.stroke();
+        c.shadowBlur = 0;
+        c.strokeStyle = "rgba(255,255,255,0.95)";
+        c.lineWidth = Math.max(1, width * 0.25);
+        c.beginPath();
+        lineMapped(c, copy, map, x0, y0, x1, y1);
+        c.stroke();
+      });
+    }
+
+    function drawStardust(x, y, color) {
+      symmetricStroke((c, copy, map) => {
+        c.globalCompositeOperation = "lighter";
+        for (let i = 0; i < 4; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.random() * 3;
+          const pt = map(x + Math.cos(a) * r, y + Math.sin(a) * r, copy);
+          const g = c.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, 4);
+          g.addColorStop(0, "rgba(255,255,255,0.9)");
+          g.addColorStop(1, color.length === 7 ? color + "00" : "rgba(255,255,255,0)");
+          c.fillStyle = g;
+          c.beginPath();
+          c.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+          c.fill();
+        }
+      });
+    }
+
+    function drawRibbonSegment(x0, y0, x1, y1, width, color) {
+      symmetricStroke((c, copy, map) => {
+        c.globalCompositeOperation = "lighter";
+        c.strokeStyle = color;
+        c.globalAlpha = 0.55;
+        c.lineWidth = width * 2.2;
+        c.lineCap = "round";
+        const a0 = map(x0, y0, copy);
+        const a1 = map(x1, y1, copy);
+        c.beginPath();
+        c.moveTo(a0.x, a0.y);
+        c.lineTo(a1.x, a1.y);
+        c.stroke();
+        c.globalAlpha = 1;
+      });
+    }
+
+    function renderSegment(x0, y0, x1, y1, dt) {
+      const v = velocity(x0, y0, x1, y1, dt);
+      const baseW = Math.max(1.5, 8 - v * 0.8);
+      const col = pickColor(Math.floor(Math.hypot(x1 - cx(), y1 - cy()) / 40));
+      switch (state.brush) {
+        case "neon":
+          drawNeonSegment(x0, y0, x1, y1, baseW, col);
+          break;
+        case "stardust":
+          drawSilkSegment(x0, y0, x1, y1, baseW * 0.6, col);
+          drawStardust(x1, y1, col);
+          break;
+        case "ribbon":
+          drawRibbonSegment(x0, y0, x1, y1, baseW, col);
+          break;
+        default:
+          drawSilkSegment(x0, y0, x1, y1, baseW, col);
+      }
+    }
+
+    function pointerPos(e) {
+      const rect = view.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: ((clientX - rect.left) / rect.width) * (view.width / dpr),
+        y: ((clientY - rect.top) / rect.height) * (view.height / dpr),
+      };
+    }
+
+    function onDown(e) {
+      if (state.demoRunning) return;
+      e.preventDefault();
+      if (!state.drawing) pushUndo();
+      const p = pointerPos(e);
+      state.drawing = true;
+      document.body.classList.add("drawing");
+      state.prev = p;
+      state.last = p;
+      state.lastTime = performance.now();
+    }
+
+    function onMove(e) {
+      if (!state.drawing) return;
+      e.preventDefault();
+      const p = pointerPos(e);
+      const now = performance.now();
+      const dt = now - state.lastTime;
+      if (state.prev && state.last) {
+        const seg = quadraticSmoothSegment(state.prev, state.last, p);
+        renderSegment(state.prev.x, state.prev.y, seg.endX, seg.endY, dt);
+        renderSegment(seg.cpX, seg.cpY, seg.endX, seg.endY, dt);
+      }
+      state.prev = state.last;
+      state.last = p;
+      state.lastTime = now;
+      redraw();
+    }
+
+    function onUp(e) {
+      if (!state.drawing) return;
+      e.preventDefault();
+      state.drawing = false;
+      document.body.classList.remove("drawing");
+      state.prev = null;
+      state.last = null;
+    }
+
+    function drawGuides() {
+      if (!state.showGuides) return;
+      const centerX = cx();
+      const centerY = cy();
+      const r = Math.max(centerX, centerY);
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,0.08)";
+      ctx.lineWidth = 1;
+      const step = (Math.PI * 2) / state.folds;
+      for (let i = 0; i < state.folds; i++) {
+        const a = i * step - Math.PI / 2;
+        ctx.beginPath();
+        ctx.moveTo(centerX, centerY);
+        ctx.lineTo(centerX + Math.cos(a) * r, centerY + Math.sin(a) * r);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function redraw() {
+      const w = view.width / dpr;
+      const h = view.height / dpr;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#050508";
+      ctx.fillRect(0, 0, view.width, view.height);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(cx(), cy());
+      if (state.slowSpin) ctx.rotate(state.spinAngle);
+      ctx.translate(-cx(), -cy());
+      ctx.drawImage(paint, 0, 0, paint.width, paint.height, 0, 0, w, h);
+      ctx.restore();
+      drawGuides();
+    }
+
+    function exportPng() {
+      const out = document.createElement("canvas");
+      out.width = paint.width;
+      out.height = paint.height;
+      const octx = out.getContext("2d");
+      octx.drawImage(paint, 0, 0);
+      const a = document.createElement("a");
+      a.download = `silk-mandala-${Date.now()}.png`;
+      a.href = out.toDataURL("image/png");
+      a.click();
+    }
+
+    async function drawMandalaDemo(intensity = 1) {
+      if (state.demoRunning) return;
+      state.demoRunning = true;
+      const saved = { brush: state.brush, folds: state.folds, mirror: state.mirror };
+      state.brush = intensity > 0.5 ? "silk" : "neon";
+      state.folds = intensity > 0.5 ? 12 : 8;
+      state.mirror = true;
+      syncCopies();
+      const centerX = cx();
+      const centerY = cy();
+      const maxR = Math.min(centerX, centerY) * (intensity > 0.5 ? 0.85 : 0.35);
+      const layers = intensity > 0.5 ? 5 : 2;
+      const ptsPer = intensity > 0.5 ? 120 : 40;
+      for (let layer = 0; layer < layers; layer++) {
+        const rBase = (maxR / layers) * (layer + 1);
+        let px = centerX + rBase;
+        let py = centerY;
+        let prev = { x: px, y: py };
+        let last = { x: px, y: py };
+        for (let i = 1; i <= ptsPer; i++) {
+          const t = (i / ptsPer) * Math.PI * 2 * (layer + 2);
+          const r = rBase * (0.6 + 0.4 * Math.sin(t * 3));
+          const x = centerX + Math.cos(t) * r;
+          const y = centerY + Math.sin(t) * r;
+          const p = { x, y };
+          const seg = quadraticSmoothSegment(prev, last, p);
+          renderSegment(prev.x, prev.y, seg.endX, seg.endY, 12);
+          renderSegment(seg.cpX, seg.cpY, seg.endX, seg.endY, 12);
+          prev = last;
+          last = p;
+          if (i % 8 === 0) {
+            redraw();
+            await new Promise((r) => requestAnimationFrame(r));
+          }
+        }
+      }
+      state.brush = saved.brush;
+      state.folds = saved.folds;
+      state.mirror = saved.mirror;
+      syncCopies();
+      redraw();
+      state.demoRunning = false;
+    }
+
+    function loop(t) {
+      if (state.autoHue) state.hueShift = (t * 0.02) % 360;
+      if (state.slowSpin) state.spinAngle += 0.00025;
+      if (state.autoHue || state.slowSpin) redraw();
+      requestAnimationFrame(loop);
+    }
+
+    const foldsRange = document.getElementById("foldsRange");
+    const themeSel = document.getElementById("themeSel");
+    Object.entries(THEMES).forEach(([key, t]) => {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = t.name;
+      themeSel.appendChild(opt);
+    });
+
+    foldsRange.addEventListener("input", () => {
+      state.folds = SYMMETRY_FOLDS[Number(foldsRange.value)];
+      syncCopies();
+      redraw();
+    });
+    document.getElementById("mirrorChk").addEventListener("change", (e) => {
+      state.mirror = e.target.checked;
+      syncCopies();
+      redraw();
+    });
+    document.getElementById("guidesChk").addEventListener("change", (e) => {
+      state.showGuides = e.target.checked;
+      redraw();
+    });
+    document.getElementById("autoHueChk").addEventListener("change", (e) => {
+      state.autoHue = e.target.checked;
+    });
+    document.getElementById("slowSpinChk").addEventListener("change", (e) => {
+      state.slowSpin = e.target.checked;
+    });
+    themeSel.addEventListener("change", () => {
+      state.themeKey = themeSel.value;
+    });
+    document.querySelectorAll(".brush-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".brush-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.brush = btn.dataset.brush;
+      });
+    });
+    document.getElementById("undoBtn").addEventListener("click", undo);
+    document.getElementById("redoBtn").addEventListener("click", redo);
+    document.getElementById("clearBtn").addEventListener("click", clearCanvas);
+    document.getElementById("exportBtn").addEventListener("click", exportPng);
+    document.getElementById("autoDrawBtn").addEventListener("click", () => {
+      pushUndo();
+      drawMandalaDemo(1);
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "h" || e.key === "H") {
+        state.uiHidden = !state.uiHidden;
+        document.body.classList.toggle("hidden-ui", state.uiHidden);
+      }
+      if (e.ctrlKey && e.key === "z") {
+        e.preventDefault();
+        undo();
+      }
+      if (e.ctrlKey && (e.key === "y" || (e.shiftKey && e.key === "z"))) {
+        e.preventDefault();
+        redo();
+      }
+    });
+
+    view.addEventListener("mousedown", onDown);
+    view.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    view.addEventListener("touchstart", onDown, { passive: false });
+    view.addEventListener("touchmove", onMove, { passive: false });
+    view.addEventListener("touchend", onUp);
+    window.addEventListener("resize", resize);
+
+    resize();
+    fillBackground();
+    redraw();
+    requestAnimationFrame(loop);
+    setTimeout(() => drawMandalaDemo(0.35), 400);
+  </script>
+</body>
+</html>

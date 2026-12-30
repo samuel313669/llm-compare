@@ -1,0 +1,6 @@
+// =====
+const METRICS = {  upm: 1000,  ascender: 760,  capHeight: 700,  xHeight: 510,  baseline: 0,  descender: -210,  overshoot: 15};
+const BUILTIN_KERN_DEFAULTS = {  AV: -65,  AT: -55,  To: -42,  Ta: -45,  PA: -52,  LT: -50,  Ro: -14,  ge: -8,  VA: -62,  TY: -32,  Ye: -26,  Yo: -26,  rg: -6,  fo: -12};
+// Compact point builder: [x, y, inX, inY, outX, outY, type]function pt(x, y, ix = 0, iy = 0, ox = 0, oy = 0, type = 'c') {  return { x, y, inX: ix, inY: iy, outX: ox, outY: oy, type };}
+// Elliptical ring helper (clockwise = true -> inner counter, false -> outer CCW)function ringContour(cx, cy, rx, ry, clockwise = false, k = 0.562) {  const kx = +(rx * k).toFixed(1);  const ky = +(ry * k).toFixed(1);  if (!clockwise) {    // CCW in Y-up: bottom -> right -> top -> left    return {      closed: true,      points: [        pt(cx, cy - ry, -kx, 0, kx, 0, 's'),        pt(cx + rx, cy, 0, -ky, 0, ky, 's'),        pt(cx, cy + ry, kx, 0, -kx, 0, 's'),        pt(cx - rx, cy, 0, ky, 0, -ky, 's')      ]    };  } else {    // CW in Y-up: bottom -> left -> top -> right    return {      closed: true,      points: [        pt(cx, cy - ry, kx, 0, -kx, 0, 's'),        pt(cx - rx, cy, 0, -ky, 0, ky, 's'),        pt(cx, cy + ry, -kx, 0, kx, 0, 's'),        pt(cx + rx, cy, 0, ky, 0, -ky, 's')      ]    };  }}
+

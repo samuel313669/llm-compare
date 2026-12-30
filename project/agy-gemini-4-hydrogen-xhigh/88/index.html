@@ -1,0 +1,2809 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cornell Box Path Tracer — WebGL 蒙特卡洛全局光照路径追踪渲染器</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0b0d12;
+      --bg-panel: rgba(16, 19, 27, 0.92);
+      --bg-surface: rgba(25, 30, 42, 0.88);
+      --bg-surface-hover: rgba(36, 43, 60, 0.95);
+      --border-subtle: rgba(148, 163, 184, 0.26);
+      --border-strong: rgba(148, 163, 184, 0.48);
+      --text-primary: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-strong: #0ea5e9;
+      --accent-warm: #f59e0b;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --danger: #f87171;
+      --focus-ring: #7dd3fc;
+      --panel-width: 344px;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 7px;
+      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      position: relative;
+      display: flex;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    .viewport-area {
+      position: relative;
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 100%;
+      background: radial-gradient(circle at 50% 45%, #161a24 0%, #090b10 100%);
+      display: flex;
+      align-items: stretch;
+      justify-content: stretch;
+    }
+
+    #pt-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #pt-canvas:active {
+      cursor: grabbing;
+    }
+
+    /* Top-left HUD */
+    .hud-overlay {
+      position: absolute;
+      inset-block-start: 14px;
+      inset-inline-start: 14px;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: min(460px, calc(100% - 72px));
+      pointer-events: none;
+    }
+
+    .hud-card {
+      pointer-events: auto;
+      background: rgba(13, 16, 24, 0.82);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 10px 14px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    .hud-header {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .app-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      color: var(--text-primary);
+    }
+
+    .backend-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #bae6fd;
+    }
+
+    .backend-badge.is-fallback {
+      background: rgba(251, 191, 36, 0.16);
+      border-color: rgba(251, 191, 36, 0.55);
+      color: #fde68a;
+    }
+
+    .hud-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, auto));
+      gap: 10px 14px;
+      align-items: center;
+    }
+
+    .metric-item {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+
+    .metric-value {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .status-icon {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+      flex-shrink: 0;
+    }
+
+    .status-pill[data-state="accumulating"] .status-icon {
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+      animation: pulse-dot 1.4s ease-in-out infinite;
+    }
+
+    .status-pill[data-state="paused"] .status-icon {
+      background: var(--warning);
+      border-radius: 2px;
+      box-shadow: none;
+      animation: none;
+    }
+
+    .status-pill[data-state="converged"] .status-icon {
+      background: var(--success);
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+      animation: none;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.8); }
+    }
+
+    .fallback-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      background: rgba(66, 32, 6, 0.9);
+      border: 1px solid rgba(251, 191, 36, 0.65);
+      border-radius: var(--radius-md);
+      padding: 8px 12px;
+      font-size: 12px;
+      color: #fef3c7;
+      pointer-events: auto;
+    }
+
+    .fallback-banner[hidden] {
+      display: none;
+    }
+
+    /* Bottom-left Quick Hint & Quick Actions */
+    .viewport-footer {
+      position: absolute;
+      inset-block-end: 14px;
+      inset-inline-start: 14px;
+      inset-inline-end: 14px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+    }
+
+    .hint-chip {
+      pointer-events: auto;
+      background: rgba(13, 16, 24, 0.78);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    /* Collapse / Expand Toggle Button */
+    .panel-toggle-btn {
+      position: absolute;
+      inset-block-start: 14px;
+      inset-inline-end: 14px;
+      z-index: 25;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(16, 20, 30, 0.88);
+      backdrop-filter: blur(12px);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      transition: background-color 0.18s ease, border-color 0.18s ease;
+    }
+
+    .panel-toggle-btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--accent);
+    }
+
+    /* Right Collapsible Render Console */
+    .control-sidebar {
+      position: relative;
+      z-index: 20;
+      width: var(--panel-width);
+      flex: 0 0 var(--panel-width);
+      height: 100%;
+      background: var(--bg-panel);
+      backdrop-filter: blur(16px);
+      border-inline-start: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                  flex-basis 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                  transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+      overflow: hidden;
+    }
+
+    .app-shell.is-panel-collapsed .control-sidebar {
+      width: 0;
+      flex-basis: 0;
+      border-inline-start-color: transparent;
+    }
+
+    .sidebar-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 60px 12px 16px;
+      border-block-end: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .sidebar-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sidebar-scroll {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 12px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+    }
+
+    .control-group {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 11px 12px;
+      margin: 0;
+    }
+
+    .group-heading {
+      margin: 0 0 10px 0;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #93c5fd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .seg-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 5px;
+    }
+
+    .chip-btn {
+      appearance: none;
+      border: 1px solid var(--border-subtle);
+      background: rgba(15, 23, 42, 0.72);
+      color: var(--text-secondary);
+      border-radius: var(--radius-sm);
+      padding: 7px 6px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .chip-btn:hover {
+      background: rgba(30, 41, 59, 0.95);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .chip-btn[aria-pressed="true"] {
+      background: rgba(14, 165, 233, 0.22);
+      border-color: var(--accent);
+      color: #e0f2fe;
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+
+    .slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 10px;
+    }
+
+    .slider-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .slider-label-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+
+    .slider-label-line label {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .slider-readout {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      font-weight: 600;
+      color: #bae6fd;
+      background: rgba(15, 23, 42, 0.7);
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    /* Native range slider styled per Modern Web Guidance */
+    input[type="range"] {
+      --slider-track-size: 0.375rem;
+      --slider-thumb-size: 1rem;
+      --slider-track-radius: 999px;
+      --slider-thumb-radius: 50%;
+      --slider-track-color: rgba(148, 163, 184, 0.34);
+      --slider-fill-color: var(--accent);
+      --slider-thumb-color: #f8fafc;
+      --slider-direction: to right;
+      --attr-min: 0;
+      --attr-max: 100;
+      --control-value: 50;
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) /
+        (var(--attr-max) - var(--attr-min)) * 100%
+      );
+
+      appearance: none;
+      inline-size: 100%;
+      block-size: 1.75rem;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: linear-gradient(
+        var(--slider-direction),
+        var(--slider-fill-color) var(--slider-progress),
+        var(--slider-track-color) var(--slider-progress)
+      );
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+      border: 2px solid var(--accent-strong);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    }
+
+    input[type="range"]::-moz-range-track {
+      block-size: var(--slider-track-size);
+      border: 0;
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-track-color);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      block-size: var(--slider-track-size);
+      border-radius: var(--slider-track-radius);
+      background: var(--slider-fill-color);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      inline-size: var(--slider-thumb-size);
+      block-size: var(--slider-thumb-size);
+      border: 2px solid var(--accent-strong);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--slider-thumb-color);
+    }
+
+    input[type="range"]:focus-visible,
+    button:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .inline-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    .mini-btn {
+      flex: 1 1 0;
+      appearance: none;
+      border: 1px solid var(--border-subtle);
+      background: rgba(15, 23, 42, 0.65);
+      color: var(--text-secondary);
+      border-radius: var(--radius-sm);
+      padding: 5px 8px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .mini-btn:hover {
+      background: rgba(30, 41, 59, 0.95);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .sidebar-actions {
+      padding: 12px 14px 14px;
+      border-block-start: 1px solid var(--border-subtle);
+      background: rgba(13, 16, 24, 0.95);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .action-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .btn-secondary,
+    .btn-primary {
+      appearance: none;
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-secondary {
+      border: 1px solid var(--border-strong);
+      background: rgba(30, 41, 59, 0.78);
+      color: var(--text-primary);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(51, 65, 85, 0.92);
+      border-color: var(--accent);
+    }
+
+    .btn-secondary[aria-pressed="true"] {
+      background: rgba(245, 158, 11, 0.22);
+      border-color: var(--accent-warm);
+      color: #fde68a;
+    }
+
+    .btn-primary {
+      border: 1px solid #38bdf8;
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      color: #ffffff;
+      width: 100%;
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #0ea5e9, #0284c7);
+    }
+
+    .btn-primary:active,
+    .btn-secondary:active {
+      transform: scale(0.985);
+    }
+
+    .sub-caption {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    @media (max-width: 820px) {
+      .control-sidebar {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-end: 0;
+        width: min(340px, 88vw);
+        flex-basis: auto;
+        box-shadow: -12px 0 36px rgba(0, 0, 0, 0.65);
+      }
+
+      .app-shell.is-panel-collapsed .control-sidebar {
+        width: min(340px, 88vw);
+        transform: translateX(102%);
+      }
+
+      .hud-metrics {
+        grid-template-columns: repeat(2, minmax(0, auto));
+      }
+
+      .viewport-footer {
+        display: none;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .hud-card,
+      .control-sidebar,
+      .control-group,
+      .chip-btn,
+      .btn-primary,
+      .btn-secondary,
+      .panel-toggle-btn {
+        border: 1px solid ButtonText;
+        background: Canvas;
+        color: CanvasText;
+      }
+      .chip-btn[aria-pressed="true"] {
+        border: 2px solid Highlight;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .control-sidebar,
+      .status-icon {
+        transition: none;
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <main class="viewport-area" aria-label="蒙特卡洛路径追踪画布视图">
+      <canvas id="pt-canvas" aria-label="Cornell Box 蒙特卡洛实时路径追踪渲染画面"></canvas>
+
+      <header class="hud-overlay">
+        <div class="hud-card">
+          <div class="hud-header">
+            <h1 class="app-title">Cornell Box 蒙特卡洛路径追踪</h1>
+            <span class="backend-badge" id="backend-badge">检测 WebGL 中...</span>
+          </div>
+          <div class="hud-metrics">
+            <div class="metric-item">
+              <span class="metric-label">累计采样 SPP</span>
+              <span class="metric-value" id="hud-spp">0</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">渲染分辨率</span>
+              <span class="metric-value" id="hud-res">0×0</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">帧率 FPS</span>
+              <span class="metric-value" id="hud-fps">0.0</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">累积状态</span>
+              <span class="status-pill" id="hud-status" data-state="accumulating">
+                <span class="status-icon" aria-hidden="true"></span>
+                <span id="hud-status-text">渐进累积</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="fallback-banner" id="fallback-banner" role="status" hidden>
+          <span aria-hidden="true">⚠</span>
+          <span id="fallback-banner-text"></span>
+        </div>
+      </header>
+
+      <div class="viewport-footer">
+        <div class="hint-chip">左键拖拽 360° 环绕观察 · 滚轮缩放 · 修改参数自动重置并重新收敛</div>
+      </div>
+
+      <button type="button" class="panel-toggle-btn" id="panel-toggle-btn" aria-expanded="true" aria-controls="control-sidebar">
+        <span id="panel-toggle-label">收起控制台</span>
+      </button>
+    </main>
+
+    <aside class="control-sidebar" id="control-sidebar" aria-label="路径追踪渲染控制台">
+      <div class="sidebar-header">
+        <h2 class="sidebar-title">渲染控制台</h2>
+      </div>
+
+      <div class="sidebar-scroll">
+        <section class="control-group" aria-labelledby="heading-presets">
+          <h3 class="group-heading" id="heading-presets">场景材质预设</h3>
+          <div class="preset-grid" role="group" aria-label="场景材质预设选择">
+            <button type="button" class="chip-btn" data-preset="0" aria-pressed="true">经典康奈尔盒</button>
+            <button type="button" class="chip-btn" data-preset="1" aria-pressed="false">镜面万花球</button>
+            <button type="button" class="chip-btn" data-preset="2" aria-pressed="false">日落金辉</button>
+          </div>
+        </section>
+
+        <section class="control-group" aria-labelledby="heading-kernel">
+          <h3 class="group-heading" id="heading-kernel">路径追踪与色调映射</h3>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-bounces">最大弹射深度 (Bounces)</label>
+              <span class="slider-readout" id="val-bounces">6</span>
+            </div>
+            <input type="range" id="ctrl-bounces" min="2" max="8" step="1" value="6">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-exposure">曝光度 (ACES Exposure)</label>
+              <span class="slider-readout" id="val-exposure">1.15</span>
+            </div>
+            <input type="range" id="ctrl-exposure" min="0.40" max="2.50" step="0.05" value="1.15">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label id="denoise-label">边缘保持降噪 (Denoise)</label>
+            </div>
+            <div class="seg-grid-3" role="group" aria-labelledby="denoise-label">
+              <button type="button" class="chip-btn" data-denoise="0" aria-pressed="false">纯采样</button>
+              <button type="button" class="chip-btn" data-denoise="1" aria-pressed="true">自适应</button>
+              <button type="button" class="chip-btn" data-denoise="2" aria-pressed="false">强降噪</button>
+            </div>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label id="scale-label">内部渲染倍率 (Scale)</label>
+            </div>
+            <div class="seg-grid-3" role="group" aria-labelledby="scale-label">
+              <button type="button" class="chip-btn" data-scale="0.5" aria-pressed="false">0.5×</button>
+              <button type="button" class="chip-btn" data-scale="0.75" aria-pressed="true">0.75×</button>
+              <button type="button" class="chip-btn" data-scale="1.0" aria-pressed="false">1.0×</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="control-group" aria-labelledby="heading-light">
+          <h3 class="group-heading" id="heading-light">天花板矩形面光源</h3>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-light-power">面光源亮度 (Intensity)</label>
+              <span class="slider-readout" id="val-light-power">15.0</span>
+            </div>
+            <input type="range" id="ctrl-light-power" min="2.0" max="32.0" step="0.5" value="15.0">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-light-temp">光源色温 (Kelvin)</label>
+              <span class="slider-readout" id="val-light-temp">4100 K</span>
+            </div>
+            <input type="range" id="ctrl-light-temp" min="2400" max="7500" step="100" value="4100">
+          </div>
+        </section>
+
+        <section class="control-group" aria-labelledby="heading-materials">
+          <h3 class="group-heading" id="heading-materials">物理材质与主球体位置</h3>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-ior">玻璃折射率 (IOR)</label>
+              <span class="slider-readout" id="val-ior">1.52</span>
+            </div>
+            <input type="range" id="ctrl-ior" min="1.00" max="2.40" step="0.02" value="1.52">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-roughness">金属粗糙度 (Roughness)</label>
+              <span class="slider-readout" id="val-roughness">0.05</span>
+            </div>
+            <input type="range" id="ctrl-roughness" min="0.00" max="0.65" step="0.01" value="0.05">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-sphere-x">主玻璃球左右位置 (X)</label>
+              <span class="slider-readout" id="val-sphere-x">-0.08</span>
+            </div>
+            <input type="range" id="ctrl-sphere-x" min="-0.58" max="0.58" step="0.02" value="-0.08">
+            <div class="inline-actions">
+              <button type="button" class="mini-btn" data-sphere-pos="-0.48">移至左侧</button>
+              <button type="button" class="mini-btn" data-sphere-pos="0.00">居中</button>
+              <button type="button" class="mini-btn" data-sphere-pos="0.48">移至右侧</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="control-group" aria-labelledby="heading-dof">
+          <h3 class="group-heading" id="heading-dof">薄透镜景深 (Depth of Field)</h3>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-aperture">光圈半径 (Aperture)</label>
+              <span class="slider-readout" id="val-aperture">0.014</span>
+            </div>
+            <input type="range" id="ctrl-aperture" min="0.000" max="0.080" step="0.002" value="0.014">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-label-line">
+              <label for="ctrl-focus">对焦距离 (Focus Dist)</label>
+              <span class="slider-readout" id="val-focus">2.98</span>
+            </div>
+            <input type="range" id="ctrl-focus" min="1.20" max="5.00" step="0.02" value="2.98">
+            <div class="inline-actions">
+              <button type="button" class="mini-btn" id="btn-autofocus-glass">对焦主玻璃球</button>
+              <button type="button" class="mini-btn" id="btn-autofocus-metal">对焦金属球</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="sidebar-actions">
+        <div class="action-row">
+          <button type="button" class="btn-secondary" id="btn-pause" aria-pressed="false">暂停累积</button>
+          <button type="button" class="btn-secondary" id="btn-reset-cam">重置视角</button>
+        </div>
+        <button type="button" class="btn-primary" id="btn-export-png">导出高清渲染 PNG</button>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const PI = 3.14159265359;
+      const canvas = document.getElementById("pt-canvas");
+      const appShell = document.getElementById("app-shell");
+      const panelToggleBtn = document.getElementById("panel-toggle-btn");
+      const panelToggleLabel = document.getElementById("panel-toggle-label");
+      const backendBadge = document.getElementById("backend-badge");
+      const fallbackBanner = document.getElementById("fallback-banner");
+      const fallbackBannerText = document.getElementById("fallback-banner-text");
+
+      const hudSpp = document.getElementById("hud-spp");
+      const hudRes = document.getElementById("hud-res");
+      const hudFps = document.getElementById("hud-fps");
+      const hudStatus = document.getElementById("hud-status");
+      const hudStatusText = document.getElementById("hud-status-text");
+
+      // Preset definitions
+      const PRESETS = [
+        {
+          id: 0,
+          name: "经典康奈尔盒",
+          lightPower: 15.0,
+          lightTemp: 4100,
+          ior: 1.52,
+          roughness: 0.05,
+          exposure: 1.15,
+          sphereX: -0.08
+        },
+        {
+          id: 1,
+          name: "镜面万花球",
+          lightPower: 17.5,
+          lightTemp: 5600,
+          ior: 1.78,
+          roughness: 0.01,
+          exposure: 1.10,
+          sphereX: 0.00
+        },
+        {
+          id: 2,
+          name: "日落金辉",
+          lightPower: 18.0,
+          lightTemp: 2700,
+          ior: 1.58,
+          roughness: 0.14,
+          exposure: 1.25,
+          sphereX: -0.10
+        }
+      ];
+
+      // Application state
+      const state = {
+        preset: 0,
+        maxBounces: 6,
+        exposure: 1.15,
+        denoiseMode: 1, // 0: off, 1: auto (fades smoothly with SPP), 2: strong
+        renderScale: 0.75,
+        lightPower: 15.0,
+        lightTemp: 4100,
+        ior: 1.52,
+        roughness: 0.05,
+        sphereX: -0.08,
+        aperture: 0.014,
+        focusDist: 2.98,
+        paused: false,
+        frame: 0,
+        // Orbit camera around target
+        camTheta: 0.0,
+        camPhi: 0.04,
+        camRadius: 3.36,
+        camTarget: [0.0, 0.98, 0.0],
+        width: 1,
+        height: 1
+      };
+
+      // Expose controlled diagnostic hook for automated testing without modifying behavior
+      window.__ptDebug = {
+        getState: () => ({
+          frame: state.frame,
+          preset: state.preset,
+          maxBounces: state.maxBounces,
+          exposure: state.exposure,
+          denoiseMode: state.denoiseMode,
+          renderScale: state.renderScale,
+          lightPower: state.lightPower,
+          lightTemp: state.lightTemp,
+          ior: state.ior,
+          roughness: state.roughness,
+          sphereX: state.sphereX,
+          aperture: state.aperture,
+          focusDist: state.focusDist,
+          paused: state.paused,
+          camTheta: state.camTheta,
+          camPhi: state.camPhi,
+          camRadius: state.camRadius,
+          width: state.width,
+          height: state.height,
+          backend: backendInfo ? backendInfo.label : "unknown"
+        })
+      };
+
+      // Color temperature (Kelvin) -> normalized linear RGB
+      function kelvinToLinearRGB(kelvin) {
+        const temp = Math.max(1000, Math.min(12000, kelvin)) / 100.0;
+        let r, g, b;
+        if (temp <= 66.0) {
+          r = 255.0;
+          g = 99.4708025861 * Math.log(temp) - 161.1195681661;
+          b = temp <= 19.0 ? 0.0 : 138.5177312231 * Math.log(temp - 10.0) - 305.0447927307;
+        } else {
+          r = 329.698727446 * Math.pow(temp - 60.0, -0.1332047592);
+          g = 288.1221695283 * Math.pow(temp - 60.0, -0.0755148492);
+          b = 255.0;
+        }
+        const clamp01 = (v) => Math.max(0.0, Math.min(1.0, v / 255.0));
+        // Convert sRGB approx to linear
+        const sr = Math.pow(clamp01(r), 2.2);
+        const sg = Math.pow(clamp01(g), 2.2);
+        const sb = Math.pow(clamp01(b), 2.2);
+        const lum = Math.max(1e-4, 0.2126 * sr + 0.7152 * sg + 0.0722 * sb);
+        return [sr / lum, sg / lum, sb / lum];
+      }
+
+      // Compute camera eye position from spherical coordinates with intelligent constraints
+      // so camera stays clear of the floor, ceiling, and interior object volumes.
+      function computeCameraVectors() {
+        const [tx, ty, tz] = state.camTarget;
+        const cosPhi = Math.cos(state.camPhi);
+        const sinPhi = Math.sin(state.camPhi);
+        const sinTheta = Math.sin(state.camTheta);
+        const cosTheta = Math.cos(state.camTheta);
+
+        let ex = tx + state.camRadius * cosPhi * sinTheta;
+        let ey = ty + state.camRadius * sinPhi;
+        let ez = tz + state.camRadius * cosPhi * cosTheta;
+
+        // Keep camera safely above the box floor plane and avoid grazing ceiling slab
+        if (ey < 0.16) {
+          ey = 0.16;
+        }
+        if (Math.max(Math.abs(ex), Math.abs(ez)) < 1.25 && ey > 1.88) {
+          ey = 1.88;
+        }
+
+        const fx = tx - ex, fy = ty - ey, fz = tz - ez;
+        const fLen = Math.hypot(fx, fy, fz) || 1.0;
+        return {
+          pos: [ex, ey, ez],
+          target: [tx, ty, tz],
+          forward: [fx / fLen, fy / fLen, fz / fLen]
+        };
+      }
+
+      function computeAutoFocusDist(targetObjPos) {
+        const cam = computeCameraVectors();
+        const dx = targetObjPos[0] - cam.pos[0];
+        const dy = targetObjPos[1] - cam.pos[1];
+        const dz = targetObjPos[2] - cam.pos[2];
+        const planeDist = dx * cam.forward[0] + dy * cam.forward[1] + dz * cam.forward[2];
+        return Math.max(1.20, Math.min(5.00, planeDist));
+      }
+
+      // =========================================================================
+      // GLSL Shaders (WebGL2 ES 3.00 + WebGL1 ES 1.00 Fallback)
+      // =========================================================================
+
+      const SHARED_SCENE_GLSL = /* glsl */ `
+        #define EPS 0.0012
+        #define INF_T 1e20
+        #define MAT_DIFFUSE 0
+        #define MAT_METAL   1
+        #define MAT_GLASS   2
+        #define MAT_LIGHT   3
+
+        struct HitInfo {
+          float t;
+          vec3 pos;
+          vec3 normal;
+          vec3 albedo;
+          vec3 absorption;
+          float roughness;
+          float ior;
+          int matType;
+          bool frontFace;
+        };
+
+        void createONB(vec3 n, out vec3 t, out vec3 b) {
+          float s = n.z >= 0.0 ? 1.0 : -1.0;
+          float a = -1.0 / (s + n.z);
+          float c = n.x * n.y * a;
+          t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
+          b = vec3(c, s + n.y * n.y * a, -n.y);
+        }
+
+        vec3 safeInvDir(vec3 d) {
+          return vec3(
+            abs(d.x) > 1e-7 ? 1.0 / d.x : (d.x >= 0.0 ? 1e7 : -1e7),
+            abs(d.y) > 1e-7 ? 1.0 / d.y : (d.y >= 0.0 ? 1e7 : -1e7),
+            abs(d.z) > 1e-7 ? 1.0 / d.z : (d.z >= 0.0 ? 1e7 : -1e7)
+          );
+        }
+
+        // Rotated oriented box intersection (rotated around Y axis)
+        bool intersectRotatedBox(
+          vec3 ro, vec3 rd,
+          vec3 center, vec3 halfExt, float cosY, float sinY,
+          float maxT, out float outT, out vec3 outNormal, out bool outFront
+        ) {
+          vec3 rel = ro - center;
+          vec3 lro = vec3(cosY * rel.x + sinY * rel.z, rel.y, -sinY * rel.x + cosY * rel.z);
+          vec3 lrd = vec3(cosY * rd.x  + sinY * rd.z,  rd.y,  -sinY * rd.x  + cosY * rd.z);
+          vec3 invD = safeInvDir(lrd);
+          vec3 t0 = (-halfExt - lro) * invD;
+          vec3 t1 = ( halfExt - lro) * invD;
+          vec3 ts = min(t0, t1);
+          vec3 tb = max(t0, t1);
+          float tMin = max(max(ts.x, ts.y), ts.z);
+          float tMax = min(min(tb.x, tb.y), tb.z);
+
+          if (tMax > max(tMin, EPS)) {
+            float tHit = (tMin > EPS) ? tMin : tMax;
+            if (tHit > EPS && tHit < maxT) {
+              vec3 ln = vec3(0.0);
+              if (tMin > EPS) {
+                if (ts.x >= ts.y && ts.x >= ts.z) ln = vec3(lrd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+                else if (ts.y >= ts.z)            ln = vec3(0.0, lrd.y > 0.0 ? -1.0 : 1.0, 0.0);
+                else                              ln = vec3(0.0, 0.0, lrd.z > 0.0 ? -1.0 : 1.0);
+                outFront = true;
+              } else {
+                if (tb.x <= tb.y && tb.x <= tb.z) ln = vec3(lrd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+                else if (tb.y <= tb.z)            ln = vec3(0.0, lrd.y > 0.0 ? -1.0 : 1.0, 0.0);
+                else                              ln = vec3(0.0, 0.0, lrd.z > 0.0 ? -1.0 : 1.0);
+                outFront = false;
+              }
+              outNormal = normalize(vec3(cosY * ln.x - sinY * ln.z, ln.y, sinY * ln.x + cosY * ln.z));
+              outT = tHit;
+              return true;
+            }
+          }
+          return false;
+        }
+
+        bool intersectSphere(
+          vec3 ro, vec3 rd, vec3 center, float radius, float maxT,
+          out float outT, out vec3 outNormal, out bool outFront
+        ) {
+          vec3 oc = ro - center;
+          float b = dot(oc, rd);
+          float c = dot(oc, oc) - radius * radius;
+          float disc = b * b - c;
+          if (disc > 0.0) {
+            float s = sqrt(disc);
+            float t = -b - s;
+            if (t <= EPS) t = -b + s;
+            if (t > EPS && t < maxT) {
+              vec3 pos = ro + rd * t;
+              vec3 outN = (pos - center) / radius;
+              outFront = dot(rd, outN) < 0.0;
+              outNormal = outFront ? outN : -outN;
+              outT = t;
+              return true;
+            }
+          }
+          return false;
+        }
+
+        bool intersectScene(vec3 ro, vec3 rd, out HitInfo hit) {
+          hit.t = INF_T;
+          hit.pos = vec3(0.0);
+          hit.normal = vec3(0.0, 1.0, 0.0);
+          hit.albedo = vec3(0.7);
+          hit.absorption = vec3(0.0);
+          hit.roughness = 0.0;
+          hit.ior = 1.5;
+          hit.matType = MAT_DIFFUSE;
+          hit.frontFace = true;
+
+          // 1. Inward-facing enclosed Cornell Box [-1, 1] x [0, 2] x [-1, 1]
+          // tFar gives the interior surface hit for both inside rays and outside cutaway view!
+          {
+            vec3 invD = safeInvDir(rd);
+            vec3 t0 = (vec3(-1.0, 0.0, -1.0) - ro) * invD;
+            vec3 t1 = (vec3( 1.0, 2.0,  1.0) - ro) * invD;
+            vec3 ts = min(t0, t1);
+            vec3 tb = max(t0, t1);
+            float tNear = max(max(ts.x, ts.y), ts.z);
+            float tFar  = min(min(tb.x, tb.y), tb.z);
+
+            if (tFar > max(tNear, EPS) && tFar > EPS && tFar < hit.t) {
+              hit.t = tFar;
+              hit.pos = ro + rd * tFar;
+              hit.frontFace = true;
+              hit.absorption = vec3(0.0);
+
+              // Identify which interior wall face was exited
+              if (tb.x <= tb.y && tb.x <= tb.z) {
+                if (rd.x < 0.0) {
+                  // Left Wall (-X)
+                  hit.normal = vec3(1.0, 0.0, 0.0);
+                  if (uPreset == 1) {
+                    hit.albedo = vec3(0.92, 0.36, 0.44);
+                    hit.matType = MAT_METAL;
+                    hit.roughness = 0.035;
+                  } else if (uPreset == 2) {
+                    hit.albedo = vec3(0.84, 0.24, 0.12);
+                    hit.matType = MAT_DIFFUSE;
+                  } else {
+                    hit.albedo = vec3(0.76, 0.11, 0.09);
+                    hit.matType = MAT_DIFFUSE;
+                  }
+                } else {
+                  // Right Wall (+X)
+                  hit.normal = vec3(-1.0, 0.0, 0.0);
+                  if (uPreset == 1) {
+                    hit.albedo = vec3(0.32, 0.88, 0.72);
+                    hit.matType = MAT_METAL;
+                    hit.roughness = 0.035;
+                  } else if (uPreset == 2) {
+                    hit.albedo = vec3(0.09, 0.36, 0.46);
+                    hit.matType = MAT_DIFFUSE;
+                  } else {
+                    hit.albedo = vec3(0.11, 0.68, 0.16);
+                    hit.matType = MAT_DIFFUSE;
+                  }
+                }
+              } else if (tb.y <= tb.z) {
+                if (rd.y < 0.0) {
+                  // Floor (Y = 0)
+                  hit.normal = vec3(0.0, 1.0, 0.0);
+                  hit.matType = MAT_DIFFUSE;
+                  if (uPreset == 1) {
+                    float cx = floor((hit.pos.x + 1.0) * 3.0);
+                    float cz = floor((hit.pos.z + 1.0) * 3.0);
+                    float checker = mod(cx + cz, 2.0);
+                    hit.albedo = mix(vec3(0.16, 0.18, 0.23), vec3(0.72, 0.74, 0.78), checker);
+                  } else if (uPreset == 2) {
+                    hit.albedo = vec3(0.76, 0.66, 0.54);
+                  } else {
+                    hit.albedo = vec3(0.73, 0.72, 0.70);
+                  }
+                } else {
+                  // Ceiling (Y = 2) + Area Light panel
+                  hit.normal = vec3(0.0, -1.0, 0.0);
+                  if (abs(hit.pos.x) <= 0.36 && abs(hit.pos.z) <= 0.36) {
+                    hit.matType = MAT_LIGHT;
+                    hit.albedo = uLightColor * uLightPower;
+                  } else {
+                    hit.matType = MAT_DIFFUSE;
+                    hit.albedo = (uPreset == 2) ? vec3(0.76, 0.68, 0.58)
+                               : (uPreset == 1) ? vec3(0.62, 0.65, 0.70)
+                               : vec3(0.73, 0.72, 0.70);
+                  }
+                }
+              } else {
+                // Front (+Z) and Back (-Z) walls
+                bool isBackWall = rd.z < 0.0;
+                hit.normal = vec3(0.0, 0.0, isBackWall ? 1.0 : -1.0);
+                if (uPreset == 1) {
+                  hit.matType = MAT_DIFFUSE;
+                  hit.albedo = isBackWall ? vec3(0.32, 0.36, 0.46) : vec3(0.11, 0.13, 0.18);
+                } else if (uPreset == 2) {
+                  hit.matType = MAT_DIFFUSE;
+                  hit.albedo = isBackWall ? vec3(0.76, 0.67, 0.56) : vec3(0.16, 0.13, 0.12);
+                } else {
+                  hit.matType = MAT_DIFFUSE;
+                  hit.albedo = isBackWall ? vec3(0.73, 0.72, 0.70) : vec3(0.14, 0.15, 0.18);
+                }
+              }
+            }
+          }
+
+          // 2. Rotated Matte / Brushed Cuboid (back-left)
+          {
+            float bt;
+            vec3 bn;
+            bool bf;
+            // cos(25 deg) = 0.9063078, sin(25 deg) = 0.4226183
+            if (intersectRotatedBox(
+              ro, rd, vec3(-0.46, 0.44, -0.36), vec3(0.26, 0.44, 0.26),
+              0.9063078, 0.4226183, hit.t, bt, bn, bf
+            )) {
+              hit.t = bt;
+              hit.pos = ro + rd * bt;
+              hit.normal = bn;
+              hit.frontFace = bf;
+              hit.absorption = vec3(0.0);
+              if (uPreset == 1) {
+                hit.matType = MAT_METAL;
+                hit.albedo = vec3(0.84, 0.87, 0.93);
+                hit.roughness = 0.09;
+              } else if (uPreset == 2) {
+                hit.matType = MAT_DIFFUSE;
+                hit.albedo = vec3(0.82, 0.74, 0.64);
+              } else {
+                hit.matType = MAT_DIFFUSE;
+                hit.albedo = vec3(0.78, 0.77, 0.75);
+              }
+            }
+          }
+
+          // 3. Conductor Metal Sphere (back-right)
+          {
+            float st;
+            vec3 sn;
+            bool sf;
+            if (intersectSphere(ro, rd, vec3(0.46, 0.35, -0.34), 0.35, hit.t, st, sn, sf)) {
+              hit.t = st;
+              hit.pos = ro + rd * st;
+              hit.normal = sn;
+              hit.frontFace = sf;
+              hit.matType = MAT_METAL;
+              hit.roughness = uMetalRoughness;
+              hit.absorption = vec3(0.0);
+              if (uPreset == 2) {
+                hit.albedo = vec3(0.96, 0.64, 0.42); // Rose-bronze
+              } else if (uPreset == 1) {
+                hit.albedo = vec3(0.96, 0.97, 0.99); // Chrome mirror
+              } else {
+                hit.albedo = vec3(0.95, 0.82, 0.52); // Classic warm gold-brass conductor
+              }
+            }
+          }
+
+          // 4. Primary Hero Dielectric Glass Sphere (foreground, movable X)
+          {
+            float gt;
+            vec3 gn;
+            bool gf;
+            if (intersectSphere(ro, rd, vec3(uMainSphereX, 0.34, 0.36), 0.34, hit.t, gt, gn, gf)) {
+              hit.t = gt;
+              hit.pos = ro + rd * gt;
+              hit.normal = gn;
+              hit.frontFace = gf;
+              hit.matType = MAT_GLASS;
+              hit.albedo = vec3(1.0);
+              hit.ior = uGlassIor;
+              if (uPreset == 2) {
+                hit.absorption = vec3(0.06, 0.25, 0.72); // Honey amber sunset glass
+              } else if (uPreset == 1) {
+                hit.absorption = vec3(0.015, 0.02, 0.03); // Diamond crystal
+              } else {
+                hit.absorption = vec3(0.02, 0.008, 0.004); // Crown optical glass
+              }
+            }
+          }
+
+          // 5. Accent Polished Sphere sitting atop the rotated cuboid
+          {
+            float at;
+            vec3 an;
+            bool af;
+            if (intersectSphere(ro, rd, vec3(-0.46, 1.05, -0.36), 0.17, hit.t, at, an, af)) {
+              hit.t = at;
+              hit.pos = ro + rd * at;
+              hit.normal = an;
+              hit.frontFace = af;
+              hit.absorption = vec3(0.0);
+              if (uPreset == 1) {
+                hit.matType = MAT_METAL;
+                hit.albedo = vec3(0.76, 0.68, 0.98);
+                hit.roughness = max(0.02, uMetalRoughness * 0.4);
+              } else if (uPreset == 2) {
+                hit.matType = MAT_METAL;
+                hit.albedo = vec3(0.95, 0.50, 0.32);
+                hit.roughness = max(0.03, uMetalRoughness * 0.5);
+              } else {
+                hit.matType = MAT_METAL;
+                hit.albedo = vec3(0.90, 0.93, 0.97); // Mirror silver accent orb
+                hit.roughness = max(0.01, uMetalRoughness * 0.35);
+              }
+            }
+          }
+
+          return hit.t < INF_T;
+        }
+
+        // Fast occlusion check against interior scene geometry for NEE shadow rays.
+        // Note: Wall slabs are never between an interior point and the ceiling area light.
+        bool isOccluded(vec3 ro, vec3 rd, float maxDist) {
+          float t;
+          vec3 n;
+          bool f;
+          if (intersectRotatedBox(
+            ro, rd, vec3(-0.46, 0.44, -0.36), vec3(0.26, 0.44, 0.26),
+            0.9063078, 0.4226183, maxDist, t, n, f
+          )) return true;
+          if (intersectSphere(ro, rd, vec3(0.46, 0.35, -0.34), 0.35, maxDist, t, n, f)) return true;
+          if (intersectSphere(ro, rd, vec3(-0.46, 1.05, -0.36), 0.17, maxDist, t, n, f)) return true;
+          // For IOR ~ 1.0, glass is optically transparent; otherwise refractive shadow + caustics via BSDF
+          if (uGlassIor > 1.02) {
+            if (intersectSphere(ro, rd, vec3(uMainSphereX, 0.34, 0.36), 0.34, maxDist, t, n, f)) return true;
+          }
+          return false;
+        }
+
+        // GGX microfacet helpers
+        float ggxD(float NdotH, float alpha) {
+          float a2 = alpha * alpha;
+          float d = (NdotH * NdotH) * (a2 - 1.0) + 1.0;
+          return a2 / max(3.14159265359 * d * d, 1e-6);
+        }
+
+        float ggxG1(float NdotX, float alpha) {
+          float a2 = alpha * alpha;
+          return (2.0 * NdotX) / max(NdotX + sqrt(a2 + (1.0 - a2) * NdotX * NdotX), 1e-5);
+        }
+
+        float ggxG(float NdotV, float NdotL, float alpha) {
+          return ggxG1(NdotV, alpha) * ggxG1(NdotL, alpha);
+        }
+
+        vec3 fresnelSchlickVec(float cosTheta, vec3 F0) {
+          return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+        }
+      `;
+
+      // WebGL2 Path Tracer Fragment Shader (GLSL ES 3.00)
+      const PT_VERT_GL2 = /* glsl */ `#version 300 es
+        precision highp float;
+        in vec2 aPos;
+        void main() {
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+
+      const PT_FRAG_GL2 = /* glsl */ `#version 300 es
+        precision highp float;
+        precision highp int;
+
+        uniform sampler2D uAccumTex;
+        uniform vec2 uResolution;
+        uniform int uFrame;
+        uniform int uMaxBounces;
+        uniform int uPreset;
+        uniform vec3 uCamPos;
+        uniform vec3 uCamTarget;
+        uniform float uFov;
+        uniform float uAperture;
+        uniform float uFocusDist;
+        uniform vec3 uLightColor;
+        uniform float uLightPower;
+        uniform float uGlassIor;
+        uniform float uMetalRoughness;
+        uniform float uMainSphereX;
+        uniform int uIsRgba8;
+
+        layout(location = 0) out vec4 outColor;
+        layout(location = 1) out vec4 outGBuffer;
+
+        uint rngState;
+
+        uint pcgHash(uint v) {
+          uint state = v * 747796405u + 2891336453u;
+          uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+          return (word >> 22u) ^ word;
+        }
+
+        void initRng(uvec2 pixel, uint frame) {
+          uint seed = pixel.x * 1973u + pixel.y * 9277u + frame * 26699u;
+          rngState = pcgHash(seed);
+          rngState = pcgHash(rngState ^ (pixel.y * 31337u + frame * 1013904223u));
+          rngState = pcgHash(rngState + 0x9e3779b9u);
+        }
+
+        float rand01() {
+          rngState = pcgHash(rngState);
+          return float(rngState >> 8u) * (1.0 / 16777216.0);
+        }
+
+        vec2 sampleConcentricDisk(float u1, float u2) {
+          float r = sqrt(u1);
+          float angle = 6.28318530718 * u2;
+          return vec2(r * cos(angle), r * sin(angle));
+        }
+
+        ${SHARED_SCENE_GLSL}
+
+        vec3 sampleCosineHemisphere(vec3 n, float u1, float u2, out float pdf) {
+          float r = sqrt(u1);
+          float phi = 6.28318530718 * u2;
+          float x = r * cos(phi);
+          float y = r * sin(phi);
+          float z = sqrt(max(0.0, 1.0 - u1));
+          vec3 t, b;
+          createONB(n, t, b);
+          vec3 dir = normalize(t * x + b * y + n * z);
+          pdf = max(z, 1e-6) / 3.14159265359;
+          return dir;
+        }
+
+        vec3 evalDirectLightNEE(HitInfo hit, vec3 V, float alpha, bool isRoughMetal, vec2 lightRand) {
+          // Sample point on ceiling area light [-0.36, 0.36]^2 at y = 1.999
+          float lx = (lightRand.x * 2.0 - 1.0) * 0.36;
+          float lz = (lightRand.y * 2.0 - 1.0) * 0.36;
+          vec3 lightPos = vec3(lx, 1.999, lz);
+          float lightArea = 0.72 * 0.72;
+          vec3 lightNormal = vec3(0.0, -1.0, 0.0);
+
+          vec3 toLight = lightPos - hit.pos;
+          float dist2 = dot(toLight, toLight);
+          float dist = sqrt(dist2);
+          vec3 L = toLight / max(dist, 1e-6);
+
+          float NdotL = dot(hit.normal, L);
+          float cosLight = dot(lightNormal, -L);
+          if (NdotL <= 0.0 || cosLight <= 0.0) return vec3(0.0);
+
+          if (isOccluded(hit.pos + hit.normal * EPS, L, dist - 2.0 * EPS)) {
+            return vec3(0.0);
+          }
+
+          float pdfLight = dist2 / max(lightArea * cosLight, 1e-6);
+          vec3 emission = uLightColor * uLightPower;
+
+          if (!isRoughMetal) {
+            float pdfBsdf = NdotL / 3.14159265359;
+            float wLight = (pdfLight * pdfLight) / max(pdfLight * pdfLight + pdfBsdf * pdfBsdf, 1e-8);
+            return (hit.albedo / 3.14159265359) * emission * (NdotL / pdfLight) * wLight;
+          } else {
+            vec3 H = normalize(V + L);
+            float NdotH = max(dot(hit.normal, H), 1e-5);
+            float VdotH = max(dot(V, H), 1e-5);
+            float NdotV = max(dot(hit.normal, V), 1e-5);
+            float D = ggxD(NdotH, alpha);
+            float G = ggxG(NdotV, NdotL, alpha);
+            vec3 F = fresnelSchlickVec(VdotH, hit.albedo);
+            vec3 brdf = (F * G * D) / max(4.0 * NdotV * NdotL, 1e-5);
+            float pdfBsdf = (D * NdotH) / max(4.0 * VdotH, 1e-5);
+            float wLight = (pdfLight * pdfLight) / max(pdfLight * pdfLight + pdfBsdf * pdfBsdf, 1e-8);
+            return brdf * emission * (NdotL / pdfLight) * wLight;
+          }
+        }
+
+        void main() {
+          uvec2 pixel = uvec2(gl_FragCoord.xy);
+          initRng(pixel, uint(uFrame));
+
+          // Cranley-Patterson shifted R2 low-discrepancy sequence for fast early convergence
+          uint h0 = pcgHash(pixel.x * 1973u + pixel.y * 9277u + 1337u);
+          uint h1 = pcgHash(h0 ^ 0x9e3779b9u);
+          vec2 r2Base = vec2(float(h0 >> 8u), float(h1 >> 8u)) * (1.0 / 16777216.0);
+          vec2 r2Shift = float(uFrame) * vec2(0.7548776662, 0.5698402909);
+          vec2 r2AA = fract(r2Base + r2Shift);
+          vec2 r2Light = fract(r2Base.yx + vec2(0.314159, 0.718281) + r2Shift);
+
+          // Camera setup with sub-pixel anti-aliasing jitter & thin-lens depth of field
+          vec3 forward = normalize(uCamTarget - uCamPos);
+          vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+          vec3 up = cross(right, forward);
+
+          vec2 jitter = r2AA - 0.5;
+          vec2 uv = (gl_FragCoord.xy + jitter) / uResolution;
+          vec2 ndc = uv * 2.0 - 1.0;
+          float aspect = uResolution.x / max(uResolution.y, 1.0);
+          float halfH = tan(radians(uFov) * 0.5);
+          float halfW = halfH * aspect;
+
+          vec3 pinholeDir = normalize(forward + ndc.x * halfW * right + ndc.y * halfH * up);
+          vec3 ro = uCamPos;
+          vec3 rd = pinholeDir;
+
+          if (uAperture > 0.0001) {
+            vec2 disk = sampleConcentricDisk(rand01(), rand01()) * uAperture;
+            vec3 lensOffset = right * disk.x + up * disk.y;
+            float tFocus = uFocusDist / max(dot(pinholeDir, forward), 1e-4);
+            vec3 focusPoint = uCamPos + pinholeDir * tFocus;
+            ro = uCamPos + lensOffset;
+            rd = normalize(focusPoint - ro);
+          }
+
+          vec3 radiance = vec3(0.0);
+          vec3 throughput = vec3(1.0);
+          bool prevWasSpecular = true;
+          float prevBsdfPdf = 1.0;
+          int diffuseBounces = 0;
+
+          vec3 firstNormal = vec3(0.0, 0.0, 1.0);
+          float firstDist = 20.0;
+          bool firstIsSpec = false;
+
+          for (int stepIdx = 0; stepIdx < 10; stepIdx++) {
+            if (diffuseBounces >= uMaxBounces || stepIdx >= uMaxBounces + 2) break;
+
+            HitInfo hit;
+            if (!intersectScene(ro, rd, hit)) {
+              vec3 bg = vec3(0.012, 0.015, 0.022) + vec3(0.008, 0.010, 0.016) * max(0.0, rd.y);
+              radiance += throughput * bg;
+              break;
+            }
+
+            if (stepIdx == 0) {
+              firstNormal = hit.normal;
+              firstDist = hit.t;
+              firstIsSpec = (hit.matType == MAT_GLASS) || (hit.matType == MAT_METAL && hit.roughness < 0.14);
+            }
+
+            // Volume absorption inside dielectric glass
+            if (!hit.frontFace) {
+              throughput *= exp(-hit.absorption * hit.t);
+            }
+
+            // Hitting area light
+            if (hit.matType == MAT_LIGHT) {
+              if (prevWasSpecular) {
+                radiance += throughput * hit.albedo;
+              } else {
+                float lightArea = 0.72 * 0.72;
+                float cosLight = max(dot(hit.normal, -rd), 1e-5);
+                float pdfLight = (hit.t * hit.t) / (lightArea * cosLight);
+                float wBsdf = (prevBsdfPdf * prevBsdfPdf) / max(prevBsdfPdf * prevBsdfPdf + pdfLight * pdfLight, 1e-8);
+                radiance += throughput * hit.albedo * wBsdf;
+              }
+              break;
+            }
+
+            if (hit.matType == MAT_DIFFUSE) {
+              vec2 lRand = (diffuseBounces == 0) ? r2Light : vec2(rand01(), rand01());
+              radiance += throughput * evalDirectLightNEE(hit, -rd, 1.0, false, lRand);
+
+              float pdf;
+              vec3 wi = sampleCosineHemisphere(hit.normal, rand01(), rand01(), pdf);
+              throughput *= hit.albedo;
+              ro = hit.pos + hit.normal * EPS;
+              rd = wi;
+              prevWasSpecular = false;
+              prevBsdfPdf = pdf;
+              diffuseBounces += 1;
+            } else if (hit.matType == MAT_METAL) {
+              vec3 V = -rd;
+              if (hit.roughness < 0.015) {
+                float NdotV = max(dot(hit.normal, V), 0.0);
+                vec3 F = fresnelSchlickVec(NdotV, hit.albedo);
+                throughput *= F;
+                ro = hit.pos + hit.normal * EPS;
+                rd = normalize(reflect(rd, hit.normal));
+                prevWasSpecular = true;
+                prevBsdfPdf = 1.0;
+                if (stepIdx >= uMaxBounces) diffuseBounces += 1;
+              } else {
+                float alpha = clamp(hit.roughness * hit.roughness, 0.0005, 0.8);
+                if (hit.roughness >= 0.08) {
+                  vec2 lRand = (diffuseBounces == 0) ? r2Light : vec2(rand01(), rand01());
+                  radiance += throughput * evalDirectLightNEE(hit, V, alpha, true, lRand);
+                }
+
+                float u1 = rand01();
+                float u2 = rand01();
+                float phi = 6.28318530718 * u1;
+                float cosTheta = sqrt((1.0 - u2) / (1.0 + (alpha * alpha - 1.0) * u2));
+                float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+                vec3 t, b;
+                createONB(hit.normal, t, b);
+                vec3 H = normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + hit.normal * cosTheta);
+                vec3 L = reflect(-V, H);
+                float NdotL = dot(hit.normal, L);
+                if (NdotL <= 0.0) break;
+
+                float NdotV = max(dot(hit.normal, V), 1e-4);
+                float NdotH = max(dot(hit.normal, H), 1e-4);
+                float VdotH = max(dot(V, H), 1e-4);
+                vec3 F = fresnelSchlickVec(VdotH, hit.albedo);
+                float G = ggxG(NdotV, NdotL, alpha);
+                float D = ggxD(NdotH, alpha);
+                vec3 weight = (F * G * VdotH) / max(NdotV * NdotH, 1e-4);
+
+                throughput *= min(weight, vec3(4.0));
+                ro = hit.pos + hit.normal * EPS;
+                rd = normalize(L);
+                prevWasSpecular = hit.roughness < 0.08;
+                prevBsdfPdf = (D * NdotH) / max(4.0 * VdotH, 1e-5);
+                if (!prevWasSpecular || stepIdx >= uMaxBounces) diffuseBounces += 1;
+              }
+            } else {
+              // Dielectric Glass: Snell refraction + Schlick Fresnel + Total Internal Reflection
+              float eta = hit.frontFace ? (1.0 / hit.ior) : hit.ior;
+              float cosTheta = min(dot(-rd, hit.normal), 1.0);
+              float sin2Theta = max(0.0, 1.0 - cosTheta * cosTheta);
+              bool cannotRefract = (eta * eta * sin2Theta) > 1.0;
+
+              float r0 = (1.0 - hit.ior) / (1.0 + hit.ior);
+              r0 = r0 * r0;
+              float schlick = r0 + (1.0 - r0) * pow(1.0 - cosTheta, 5.0);
+
+              vec3 outDir;
+              vec3 offsetN;
+              if (cannotRefract || schlick > rand01()) {
+                outDir = reflect(rd, hit.normal);
+                offsetN = hit.normal;
+              } else {
+                outDir = refract(rd, hit.normal, eta);
+                if (dot(outDir, outDir) < 1e-6) {
+                  outDir = reflect(rd, hit.normal);
+                  offsetN = hit.normal;
+                } else {
+                  offsetN = -hit.normal;
+                }
+              }
+
+              ro = hit.pos + offsetN * EPS;
+              rd = normalize(outDir);
+              prevWasSpecular = true;
+              prevBsdfPdf = 1.0;
+              if (stepIdx >= uMaxBounces + 2) diffuseBounces += 1;
+            }
+
+            // Russian Roulette path termination after 3 diffuse bounces or 5 steps
+            if (diffuseBounces >= 3 || stepIdx >= 5) {
+              float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.96);
+              if (rand01() > p) break;
+              throughput /= p;
+            }
+          }
+
+          if (any(isnan(radiance)) || any(isinf(radiance))) {
+            radiance = vec3(0.0);
+          }
+          radiance = clamp(radiance, vec3(0.0), vec3(45.0));
+
+          if (uIsRgba8 == 1) {
+            vec3 compressed = radiance / (1.0 + radiance);
+            if (uFrame == 0) {
+              outColor = vec4(compressed, 1.0);
+            } else {
+              vec3 prev = texelFetch(uAccumTex, ivec2(gl_FragCoord.xy), 0).rgb;
+              float w = 1.0 / min(float(uFrame + 1), 160.0);
+              vec3 blended = mix(prev, compressed, w) + (rand01() - 0.5) / 255.0;
+              outColor = vec4(clamp(blended, 0.0, 1.0), 1.0);
+            }
+          } else {
+            if (uFrame == 0) {
+              outColor = vec4(radiance, 1.0);
+            } else {
+              vec3 prev = texelFetch(uAccumTex, ivec2(gl_FragCoord.xy), 0).rgb;
+              float w = 1.0 / float(uFrame + 1);
+              outColor = vec4(mix(prev, radiance, w), 1.0);
+            }
+          }
+
+          // Encode specular surface marker as 0.0 in alpha, diffuse depth in [0.04, 1.0]
+          outGBuffer = vec4(firstNormal * 0.5 + 0.5, firstIsSpec ? 0.0 : clamp(firstDist / 16.0, 0.04, 1.0));
+        }
+      `;
+
+      // WebGL2 Display Shader (Edge-Aware Joint Bilateral Denoise + ACES Filmic + Gamma 1/2.2)
+      const DISP_VERT_GL2 = /* glsl */ `#version 300 es
+        precision highp float;
+        in vec2 aPos;
+        out vec2 vUv;
+        void main() {
+          vUv = aPos * 0.5 + 0.5;
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+
+      const DISP_FRAG_GL2 = /* glsl */ `#version 300 es
+        precision highp float;
+
+        uniform sampler2D uAccumTex;
+        uniform sampler2D uGBufferTex;
+        uniform vec2 uTexSize;
+        uniform float uExposure;
+        uniform int uFrame;
+        uniform int uDenoiseMode;
+        uniform int uIsRgba8;
+
+        in vec2 vUv;
+        out vec4 fragColor;
+
+        vec3 fetchLinear(ivec2 coord) {
+          ivec2 c = clamp(coord, ivec2(0), ivec2(uTexSize) - ivec2(1));
+          vec3 v = texelFetch(uAccumTex, c, 0).rgb;
+          if (uIsRgba8 == 1) {
+            return v / max(1.0 - v, vec3(0.015));
+          }
+          return v;
+        }
+
+        vec3 acesFilmic(vec3 x) {
+          const float a = 2.51;
+          const float b = 0.03;
+          const float c = 2.43;
+          const float d = 0.59;
+          const float e = 0.14;
+          return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+        }
+
+        void main() {
+          ivec2 px = ivec2(vUv * uTexSize);
+          vec3 centerCol = fetchLinear(px);
+
+          float denoiseBlend = 0.0;
+          if (uDenoiseMode == 2) {
+            denoiseBlend = 1.0;
+          } else if (uDenoiseMode == 1) {
+            denoiseBlend = clamp(1.0 - float(uFrame) / 48.0, 0.0, 1.0);
+          }
+
+          vec3 color = centerCol;
+          if (denoiseBlend > 0.01) {
+            vec4 gCenter = texelFetch(uGBufferTex, clamp(px, ivec2(0), ivec2(uTexSize) - ivec2(1)), 0);
+            float dCenter = gCenter.a;
+
+            // Preserve sharp refractions & mirror highlights while lightly polishing low-SPP grain
+            if (dCenter < 0.02) {
+              denoiseBlend *= 0.35;
+            }
+
+            if (denoiseBlend > 0.01) {
+              vec3 nCenter = normalize(gCenter.rgb * 2.0 - 1.0);
+              float lCenter = dot(centerCol, vec3(0.2126, 0.7152, 0.0722));
+
+              vec3 sumCol = centerCol;
+              float sumW = 1.0;
+              float invSigma2 = mix(1.4, 16.0, clamp(float(uFrame) / 28.0, 0.0, 1.0));
+              int stepPx = (uFrame < 6) ? 3 : ((uFrame < 16) ? 2 : 1);
+
+              for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                  if (dx == 0 && dy == 0) continue;
+                  ivec2 spx = clamp(px + ivec2(dx * stepPx, dy * stepPx), ivec2(0), ivec2(uTexSize) - ivec2(1));
+                  vec3 sc = fetchLinear(spx);
+                  vec4 gs = texelFetch(uGBufferTex, spx, 0);
+                  if (gs.a < 0.02 && dCenter >= 0.02) continue;
+                  vec3 sn = normalize(gs.rgb * 2.0 - 1.0);
+                  float sd = gs.a;
+
+                  float nd = max(0.0, dot(nCenter, sn));
+                  float nd2 = nd * nd;
+                  float wNorm = nd2 * nd2 * nd2 * nd2;
+                  float dd = abs(dCenter - sd) * 32.0;
+                  float wDepth = 1.0 / (1.0 + dd * dd);
+                  float lDiff = abs(lCenter - dot(sc, vec3(0.2126, 0.7152, 0.0722))) / (lCenter + 0.18);
+                  float wLuma = 1.0 / (1.0 + lDiff * lDiff * invSigma2);
+                  float wSpatial = (dx != 0 && dy != 0) ? 0.65 : 0.85;
+
+                  float w = wSpatial * wNorm * wDepth * wLuma;
+                  sumCol += sc * w;
+                  sumW += w;
+                }
+              }
+              vec3 denoised = sumCol / sumW;
+              color = mix(centerCol, denoised, denoiseBlend);
+            }
+          }
+
+          color *= uExposure;
+          color = acesFilmic(color);
+          color = pow(color, vec3(1.0 / 2.2));
+          fragColor = vec4(color, 1.0);
+        }
+      `;
+
+      // WebGL1 Fallback Shaders (GLSL ES 1.00 - supports Float/HalfFloat or RGBA8)
+      const PT_VERT_GL1 = /* glsl */ `
+        attribute vec2 aPos;
+        varying vec2 vUv;
+        void main() {
+          vUv = aPos * 0.5 + 0.5;
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+
+      const PT_FRAG_GL1 = /* glsl */ `
+        precision highp float;
+
+        uniform sampler2D uAccumTex;
+        uniform vec2 uResolution;
+        uniform int uFrame;
+        uniform int uMaxBounces;
+        uniform int uPreset;
+        uniform vec3 uCamPos;
+        uniform vec3 uCamTarget;
+        uniform float uFov;
+        uniform float uAperture;
+        uniform float uFocusDist;
+        uniform vec3 uLightColor;
+        uniform float uLightPower;
+        uniform float uGlassIor;
+        uniform float uMetalRoughness;
+        uniform float uMainSphereX;
+        uniform int uIsRgba8;
+
+        varying vec2 vUv;
+
+        vec3 rngState3;
+
+        // Trig-free float PRNG (hash without sin) to eliminate GPU banding artifacts
+        float rand01() {
+          rngState3 = fract(rngState3 * vec3(0.1031, 0.1030, 0.0973));
+          rngState3 += dot(rngState3, rngState3.yxz + 33.33);
+          return fract((rngState3.x + rngState3.y) * rngState3.z);
+        }
+
+        void initRng1(vec2 pixel, float frame) {
+          rngState3 = vec3(pixel * 0.7131 + frame * 13.37, frame * 0.6180339 + pixel.x * 0.0173 + pixel.y * 0.0291);
+          rand01();
+          rand01();
+        }
+
+        vec2 sampleConcentricDisk(float u1, float u2) {
+          float r = sqrt(u1);
+          float angle = 6.28318530718 * u2;
+          return vec2(r * cos(angle), r * sin(angle));
+        }
+
+        ${SHARED_SCENE_GLSL}
+
+        vec3 sampleCosineHemisphere(vec3 n, float u1, float u2, out float pdf) {
+          float r = sqrt(u1);
+          float phi = 6.28318530718 * u2;
+          float x = r * cos(phi);
+          float y = r * sin(phi);
+          float z = sqrt(max(0.0, 1.0 - u1));
+          vec3 t, b;
+          createONB(n, t, b);
+          vec3 dir = normalize(t * x + b * y + n * z);
+          pdf = max(z, 1e-6) / 3.14159265359;
+          return dir;
+        }
+
+        vec3 evalDirectLightNEE(HitInfo hit, vec3 V, float alpha, bool isRoughMetal, vec2 lightRand) {
+          float lx = (lightRand.x * 2.0 - 1.0) * 0.36;
+          float lz = (lightRand.y * 2.0 - 1.0) * 0.36;
+          vec3 lightPos = vec3(lx, 1.999, lz);
+          float lightArea = 0.72 * 0.72;
+          vec3 lightNormal = vec3(0.0, -1.0, 0.0);
+
+          vec3 toLight = lightPos - hit.pos;
+          float dist2 = dot(toLight, toLight);
+          float dist = sqrt(dist2);
+          vec3 L = toLight / max(dist, 1e-6);
+
+          float NdotL = dot(hit.normal, L);
+          float cosLight = dot(lightNormal, -L);
+          if (NdotL <= 0.0 || cosLight <= 0.0) return vec3(0.0);
+
+          if (isOccluded(hit.pos + hit.normal * EPS, L, dist - 2.0 * EPS)) {
+            return vec3(0.0);
+          }
+
+          float pdfLight = dist2 / max(lightArea * cosLight, 1e-6);
+          vec3 emission = uLightColor * uLightPower;
+
+          if (!isRoughMetal) {
+            float pdfBsdf = NdotL / 3.14159265359;
+            float wLight = (pdfLight * pdfLight) / max(pdfLight * pdfLight + pdfBsdf * pdfBsdf, 1e-8);
+            return (hit.albedo / 3.14159265359) * emission * (NdotL / pdfLight) * wLight;
+          } else {
+            vec3 H = normalize(V + L);
+            float NdotH = max(dot(hit.normal, H), 1e-5);
+            float VdotH = max(dot(V, H), 1e-5);
+            float NdotV = max(dot(hit.normal, V), 1e-5);
+            float D = ggxD(NdotH, alpha);
+            float G = ggxG(NdotV, NdotL, alpha);
+            vec3 F = fresnelSchlickVec(VdotH, hit.albedo);
+            vec3 brdf = (F * G * D) / max(4.0 * NdotV * NdotL, 1e-5);
+            float pdfBsdf = (D * NdotH) / max(4.0 * VdotH, 1e-5);
+            float wLight = (pdfLight * pdfLight) / max(pdfLight * pdfLight + pdfBsdf * pdfBsdf, 1e-8);
+            return brdf * emission * (NdotL / pdfLight) * wLight;
+          }
+        }
+
+        void main() {
+          initRng1(gl_FragCoord.xy, float(uFrame));
+          vec2 basePhase = fract(gl_FragCoord.xy * vec2(0.1731, 0.2917));
+          vec2 r2Shift = float(uFrame) * vec2(0.7548776662, 0.5698402909);
+          vec2 r2AA = fract(basePhase + r2Shift);
+          vec2 r2Light = fract(basePhase.yx + vec2(0.314159, 0.718281) + r2Shift);
+
+          vec3 forward = normalize(uCamTarget - uCamPos);
+          vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+          vec3 up = cross(right, forward);
+
+          vec2 jitter = r2AA - 0.5;
+          vec2 uv = (gl_FragCoord.xy + jitter) / uResolution;
+          vec2 ndc = uv * 2.0 - 1.0;
+          float aspect = uResolution.x / max(uResolution.y, 1.0);
+          float halfH = tan(radians(uFov) * 0.5);
+          float halfW = halfH * aspect;
+
+          vec3 pinholeDir = normalize(forward + ndc.x * halfW * right + ndc.y * halfH * up);
+          vec3 ro = uCamPos;
+          vec3 rd = pinholeDir;
+
+          if (uAperture > 0.0001) {
+            vec2 disk = sampleConcentricDisk(rand01(), rand01()) * uAperture;
+            vec3 lensOffset = right * disk.x + up * disk.y;
+            float tFocus = uFocusDist / max(dot(pinholeDir, forward), 1e-4);
+            vec3 focusPoint = uCamPos + pinholeDir * tFocus;
+            ro = uCamPos + lensOffset;
+            rd = normalize(focusPoint - ro);
+          }
+
+          vec3 radiance = vec3(0.0);
+          vec3 throughput = vec3(1.0);
+          bool prevWasSpecular = true;
+          float prevBsdfPdf = 1.0;
+          int diffuseBounces = 0;
+
+          for (int stepIdx = 0; stepIdx < 10; stepIdx++) {
+            if (diffuseBounces >= uMaxBounces || stepIdx >= uMaxBounces + 2) break;
+
+            HitInfo hit;
+            if (!intersectScene(ro, rd, hit)) {
+              vec3 bg = vec3(0.012, 0.015, 0.022) + vec3(0.008, 0.010, 0.016) * max(0.0, rd.y);
+              radiance += throughput * bg;
+              break;
+            }
+
+            if (!hit.frontFace) {
+              throughput *= exp(-hit.absorption * hit.t);
+            }
+
+            if (hit.matType == MAT_LIGHT) {
+              if (prevWasSpecular) {
+                radiance += throughput * hit.albedo;
+              } else {
+                float lightArea = 0.72 * 0.72;
+                float cosLight = max(dot(hit.normal, -rd), 1e-5);
+                float pdfLight = (hit.t * hit.t) / (lightArea * cosLight);
+                float wBsdf = (prevBsdfPdf * prevBsdfPdf) / max(prevBsdfPdf * prevBsdfPdf + pdfLight * pdfLight, 1e-8);
+                radiance += throughput * hit.albedo * wBsdf;
+              }
+              break;
+            }
+
+            if (hit.matType == MAT_DIFFUSE) {
+              vec2 lRand = (diffuseBounces == 0) ? r2Light : vec2(rand01(), rand01());
+              radiance += throughput * evalDirectLightNEE(hit, -rd, 1.0, false, lRand);
+              float pdf;
+              vec3 wi = sampleCosineHemisphere(hit.normal, rand01(), rand01(), pdf);
+              throughput *= hit.albedo;
+              ro = hit.pos + hit.normal * EPS;
+              rd = wi;
+              prevWasSpecular = false;
+              prevBsdfPdf = pdf;
+              diffuseBounces += 1;
+            } else if (hit.matType == MAT_METAL) {
+              vec3 V = -rd;
+              if (hit.roughness < 0.015) {
+                float NdotV = max(dot(hit.normal, V), 0.0);
+                throughput *= fresnelSchlickVec(NdotV, hit.albedo);
+                ro = hit.pos + hit.normal * EPS;
+                rd = normalize(reflect(rd, hit.normal));
+                prevWasSpecular = true;
+                prevBsdfPdf = 1.0;
+                if (stepIdx >= uMaxBounces) diffuseBounces += 1;
+              } else {
+                float alpha = clamp(hit.roughness * hit.roughness, 0.0005, 0.8);
+                if (hit.roughness >= 0.08) {
+                  vec2 lRand = (diffuseBounces == 0) ? r2Light : vec2(rand01(), rand01());
+                  radiance += throughput * evalDirectLightNEE(hit, V, alpha, true, lRand);
+                }
+                float u1 = rand01();
+                float u2 = rand01();
+                float phi = 6.28318530718 * u1;
+                float cosTheta = sqrt((1.0 - u2) / (1.0 + (alpha * alpha - 1.0) * u2));
+                float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+                vec3 t, b;
+                createONB(hit.normal, t, b);
+                vec3 H = normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + hit.normal * cosTheta);
+                vec3 L = reflect(-V, H);
+                float NdotL = dot(hit.normal, L);
+                if (NdotL <= 0.0) break;
+
+                float NdotV = max(dot(hit.normal, V), 1e-4);
+                float NdotH = max(dot(hit.normal, H), 1e-4);
+                float VdotH = max(dot(V, H), 1e-4);
+                vec3 F = fresnelSchlickVec(VdotH, hit.albedo);
+                float G = ggxG(NdotV, NdotL, alpha);
+                float D = ggxD(NdotH, alpha);
+                vec3 weight = (F * G * VdotH) / max(NdotV * NdotH, 1e-4);
+
+                throughput *= min(weight, vec3(4.0));
+                ro = hit.pos + hit.normal * EPS;
+                rd = normalize(L);
+                prevWasSpecular = hit.roughness < 0.08;
+                prevBsdfPdf = (D * NdotH) / max(4.0 * VdotH, 1e-5);
+                if (!prevWasSpecular || stepIdx >= uMaxBounces) diffuseBounces += 1;
+              }
+            } else {
+              float eta = hit.frontFace ? (1.0 / hit.ior) : hit.ior;
+              float cosTheta = min(dot(-rd, hit.normal), 1.0);
+              float sin2Theta = max(0.0, 1.0 - cosTheta * cosTheta);
+              bool cannotRefract = (eta * eta * sin2Theta) > 1.0;
+              float r0 = (1.0 - hit.ior) / (1.0 + hit.ior);
+              r0 = r0 * r0;
+              float schlick = r0 + (1.0 - r0) * pow(1.0 - cosTheta, 5.0);
+
+              vec3 outDir;
+              vec3 offsetN;
+              if (cannotRefract || schlick > rand01()) {
+                outDir = reflect(rd, hit.normal);
+                offsetN = hit.normal;
+              } else {
+                outDir = refract(rd, hit.normal, eta);
+                if (dot(outDir, outDir) < 1e-6) {
+                  outDir = reflect(rd, hit.normal);
+                  offsetN = hit.normal;
+                } else {
+                  offsetN = -hit.normal;
+                }
+              }
+              ro = hit.pos + offsetN * EPS;
+              rd = normalize(outDir);
+              prevWasSpecular = true;
+              prevBsdfPdf = 1.0;
+              if (stepIdx >= uMaxBounces + 2) diffuseBounces += 1;
+            }
+
+            if (diffuseBounces >= 3 || stepIdx >= 5) {
+              float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.96);
+              if (rand01() > p) break;
+              throughput /= p;
+            }
+          }
+
+          radiance = clamp(radiance, vec3(0.0), vec3(45.0));
+
+          if (uIsRgba8 == 1) {
+            vec3 compressed = radiance / (1.0 + radiance);
+            if (uFrame == 0) {
+              gl_FragColor = vec4(compressed, 1.0);
+            } else {
+              vec3 prev = texture2D(uAccumTex, vUv).rgb;
+              float w = 1.0 / min(float(uFrame + 1), 160.0);
+              vec3 blended = mix(prev, compressed, w) + (rand01() - 0.5) / 255.0;
+              gl_FragColor = vec4(clamp(blended, 0.0, 1.0), 1.0);
+            }
+          } else {
+            if (uFrame == 0) {
+              gl_FragColor = vec4(radiance, 1.0);
+            } else {
+              vec3 prev = texture2D(uAccumTex, vUv).rgb;
+              float w = 1.0 / float(uFrame + 1);
+              gl_FragColor = vec4(mix(prev, radiance, w), 1.0);
+            }
+          }
+        }
+      `;
+
+      const DISP_FRAG_GL1 = /* glsl */ `
+        precision highp float;
+        uniform sampler2D uAccumTex;
+        uniform vec2 uTexSize;
+        uniform float uExposure;
+        uniform int uFrame;
+        uniform int uDenoiseMode;
+        uniform int uIsRgba8;
+        varying vec2 vUv;
+
+        vec3 fetchLinear1(vec2 uv) {
+          vec3 v = texture2D(uAccumTex, clamp(uv, 0.0, 1.0)).rgb;
+          if (uIsRgba8 == 1) {
+            return v / max(1.0 - v, vec3(0.015));
+          }
+          return v;
+        }
+
+        vec3 acesFilmic(vec3 x) {
+          const float a = 2.51;
+          const float b = 0.03;
+          const float c = 2.43;
+          const float d = 0.59;
+          const float e = 0.14;
+          return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+        }
+
+        void main() {
+          vec3 centerCol = fetchLinear1(vUv);
+          float denoiseBlend = 0.0;
+          if (uDenoiseMode == 2) denoiseBlend = 1.0;
+          else if (uDenoiseMode == 1) denoiseBlend = clamp(1.0 - float(uFrame) / 44.0, 0.0, 1.0);
+
+          vec3 color = centerCol;
+          if (denoiseBlend > 0.01) {
+            vec2 texel = 1.0 / max(uTexSize, vec2(1.0));
+            float stepPx = (uFrame < 12) ? 2.0 : 1.0;
+            float lCenter = dot(centerCol, vec3(0.2126, 0.7152, 0.0722));
+            vec3 sumCol = centerCol;
+            float sumW = 1.0;
+            for (int dy = -1; dy <= 1; dy++) {
+              for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                vec3 sc = fetchLinear1(vUv + vec2(float(dx), float(dy)) * texel * stepPx);
+                float lDiff = abs(lCenter - dot(sc, vec3(0.2126, 0.7152, 0.0722))) / (lCenter + 0.14);
+                float wSpatial = (dx != 0 && dy != 0) ? 0.55 : 0.80;
+                float w = wSpatial / (1.0 + lDiff * lDiff * 12.0);
+                sumCol += sc * w;
+                sumW += w;
+              }
+            }
+            color = mix(centerCol, sumCol / sumW, denoiseBlend);
+          }
+
+          color *= uExposure;
+          color = acesFilmic(color);
+          color = pow(color, vec3(1.0 / 2.2));
+          gl_FragColor = vec4(color, 1.0);
+        }
+      `;
+
+      // =========================================================================
+      // WebGL2 / WebGL1 Pipeline Initialization + Graceful Fallback
+      // =========================================================================
+      let gl = null;
+      let backendInfo = null;
+      let ptProgram = null;
+      let dispProgram = null;
+      let quadVbo = null;
+      let vao = null;
+      let fbos = [null, null];
+      let accumTextures = [null, null];
+      let gBufferTex = null;
+      let pingPong = 0;
+      let isSoftwareRenderer = false;
+
+      function compileShader(context, type, src) {
+        const shader = context.createShader(type);
+        context.shaderSource(shader, src);
+        context.compileShader(shader);
+        if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
+          const log = context.getShaderInfoLog(shader);
+          context.deleteShader(shader);
+          throw new Error("Shader compile error: " + log);
+        }
+        return shader;
+      }
+
+      function createProgram(context, vertSrc, fragSrc) {
+        const vs = compileShader(context, context.VERTEX_SHADER, vertSrc);
+        const fs = compileShader(context, context.FRAGMENT_SHADER, fragSrc);
+        const prog = context.createProgram();
+        context.attachShader(prog, vs);
+        context.attachShader(prog, fs);
+        context.linkProgram(prog);
+        context.deleteShader(vs);
+        context.deleteShader(fs);
+        if (!context.getProgramParameter(prog, context.LINK_STATUS)) {
+          const log = context.getProgramInfoLog(prog);
+          context.deleteProgram(prog);
+          throw new Error("Program link error: " + log);
+        }
+        return prog;
+      }
+
+      function testFboFormat(context, isWebGL2, internalFmt, format, type) {
+        const tex = context.createTexture();
+        context.bindTexture(context.TEXTURE_2D, tex);
+        context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MIN_FILTER, context.NEAREST);
+        context.texParameteri(context.TEXTURE_2D, context.TEXTURE_MAG_FILTER, context.NEAREST);
+        context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE);
+        context.texParameteri(context.TEXTURE_2D, context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE);
+        context.texImage2D(context.TEXTURE_2D, 0, internalFmt, 4, 4, 0, format, type, null);
+
+        const fb = context.createFramebuffer();
+        context.bindFramebuffer(context.FRAMEBUFFER, fb);
+        context.framebufferTexture2D(context.FRAMEBUFFER, context.COLOR_ATTACHMENT0, context.TEXTURE_2D, tex, 0);
+        const status = context.checkFramebufferStatus(context.FRAMEBUFFER);
+
+        context.bindFramebuffer(context.FRAMEBUFFER, null);
+        context.bindTexture(context.TEXTURE_2D, null);
+        context.deleteFramebuffer(fb);
+        context.deleteTexture(tex);
+        return status === context.FRAMEBUFFER_COMPLETE;
+      }
+
+      function initWebGL() {
+        const ctxOpts = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance" };
+        const gl2 = canvas.getContext("webgl2", ctxOpts);
+
+        if (gl2) {
+          gl = gl2;
+          const extFloat = gl2.getExtension("EXT_color_buffer_float");
+          const extHalf = gl2.getExtension("EXT_color_buffer_half_float");
+
+          if (extFloat && testFboFormat(gl2, true, gl2.RGBA32F, gl2.RGBA, gl2.FLOAT)) {
+            backendInfo = {
+              isWebGL2: true,
+              isRgba8: 0,
+              internalFmt: gl2.RGBA32F,
+              format: gl2.RGBA,
+              type: gl2.FLOAT,
+              label: "WebGL2 · RGBA32F",
+              fallbackMsg: null
+            };
+          } else if (extHalf && testFboFormat(gl2, true, gl2.RGBA16F, gl2.RGBA, gl2.HALF_FLOAT)) {
+            backendInfo = {
+              isWebGL2: true,
+              isRgba8: 0,
+              internalFmt: gl2.RGBA16F,
+              format: gl2.RGBA,
+              type: gl2.HALF_FLOAT,
+              label: "WebGL2 · RGBA16F",
+              fallbackMsg: null
+            };
+          } else {
+            backendInfo = {
+              isWebGL2: true,
+              isRgba8: 1,
+              internalFmt: gl2.RGBA8,
+              format: gl2.RGBA,
+              type: gl2.UNSIGNED_BYTE,
+              label: "WebGL2 · RGBA8 回退",
+              fallbackMsg: "当前设备缺少浮点/半浮点颜色缓冲扩展（EXT_color_buffer_float），已自动切换至 RGBA8 Reinhard 近似累积模式以确保正常渲染。"
+            };
+          }
+
+          ptProgram = createProgram(gl2, PT_VERT_GL2, PT_FRAG_GL2);
+          dispProgram = createProgram(gl2, DISP_VERT_GL2, DISP_FRAG_GL2);
+
+          vao = gl2.createVertexArray();
+          gl2.bindVertexArray(vao);
+          quadVbo = gl2.createBuffer();
+          gl2.bindBuffer(gl2.ARRAY_BUFFER, quadVbo);
+          gl2.bufferData(gl2.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl2.STATIC_DRAW);
+          const loc = gl2.getAttribLocation(ptProgram, "aPos");
+          gl2.enableVertexAttribArray(loc);
+          gl2.vertexAttribPointer(loc, 2, gl2.FLOAT, false, 0, 0);
+          gl2.bindVertexArray(null);
+        } else {
+          const gl1 = canvas.getContext("webgl", ctxOpts) || canvas.getContext("experimental-webgl", ctxOpts);
+          if (!gl1) {
+            throw new Error("当前浏览器环境不支持 WebGL");
+          }
+          gl = gl1;
+
+          const extFloatTex = gl1.getExtension("OES_texture_float");
+          const extFloatCb = gl1.getExtension("WEBGL_color_buffer_float");
+          const extHalfTex = gl1.getExtension("OES_texture_half_float");
+          const extHalfCb = gl1.getExtension("EXT_color_buffer_half_float");
+
+          if (extFloatTex && extFloatCb && testFboFormat(gl1, false, gl1.RGBA, gl1.RGBA, gl1.FLOAT)) {
+            backendInfo = {
+              isWebGL2: false,
+              isRgba8: 0,
+              internalFmt: gl1.RGBA,
+              format: gl1.RGBA,
+              type: gl1.FLOAT,
+              label: "WebGL1 · Float32",
+              fallbackMsg: "当前运行于 WebGL1 浮点纹理累积模式。"
+            };
+          } else if (extHalfTex && extHalfCb && testFboFormat(gl1, false, gl1.RGBA, gl1.RGBA, extHalfTex.HALF_FLOAT_OES)) {
+            backendInfo = {
+              isWebGL2: false,
+              isRgba8: 0,
+              internalFmt: gl1.RGBA,
+              format: gl1.RGBA,
+              type: extHalfTex.HALF_FLOAT_OES,
+              label: "WebGL1 · HalfFloat",
+              fallbackMsg: "当前运行于 WebGL1 半浮点纹理累积模式。"
+            };
+          } else {
+            backendInfo = {
+              isWebGL2: false,
+              isRgba8: 1,
+              internalFmt: gl1.RGBA,
+              format: gl1.RGBA,
+              type: gl1.UNSIGNED_BYTE,
+              label: "WebGL1 · RGBA8 回退",
+              fallbackMsg: "当前设备不支持 WebGL2 与浮点纹理扩展，已优雅回退至 WebGL1 RGBA8 近似累积模式。"
+            };
+          }
+
+          ptProgram = createProgram(gl1, PT_VERT_GL1, PT_FRAG_GL1);
+          dispProgram = createProgram(gl1, PT_VERT_GL1, DISP_FRAG_GL1);
+
+          quadVbo = gl1.createBuffer();
+          gl1.bindBuffer(gl1.ARRAY_BUFFER, quadVbo);
+          gl1.bufferData(gl1.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl1.STATIC_DRAW);
+        }
+
+        backendBadge.textContent = backendInfo.label;
+        if (backendInfo.isRgba8 === 1 || !backendInfo.isWebGL2) {
+          backendBadge.classList.add("is-fallback");
+        }
+        if (backendInfo.fallbackMsg) {
+          fallbackBannerText.textContent = backendInfo.fallbackMsg;
+          fallbackBanner.hidden = false;
+        }
+
+        try {
+          let renStr = String(gl.getParameter(gl.RENDERER) || "");
+          const dbgExt = gl.getExtension("WEBGL_debug_renderer_info");
+          if (dbgExt) {
+            renStr += " " + String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) || "");
+          }
+          isSoftwareRenderer = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(renStr);
+        } catch (_) {}
+      }
+
+      function createPingPongTargets(w, h) {
+        if (!gl || !backendInfo) return;
+
+        for (let i = 0; i < 2; i++) {
+          if (accumTextures[i]) gl.deleteTexture(accumTextures[i]);
+          if (fbos[i]) gl.deleteFramebuffer(fbos[i]);
+        }
+        if (gBufferTex) gl.deleteTexture(gBufferTex);
+        gBufferTex = null;
+
+        if (backendInfo.isWebGL2) {
+          gBufferTex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, gBufferTex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        }
+
+        for (let i = 0; i < 2; i++) {
+          const tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texImage2D(gl.TEXTURE_2D, 0, backendInfo.internalFmt, w, h, 0, backendInfo.format, backendInfo.type, null);
+          accumTextures[i] = tex;
+
+          const fbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+          if (backendInfo.isWebGL2 && gBufferTex) {
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, gBufferTex, 0);
+            gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+          }
+
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            // Runtime safety downgrade to RGBA8 if resize hit unexpected limit
+            backendInfo.isRgba8 = 1;
+            backendInfo.internalFmt = backendInfo.isWebGL2 ? gl.RGBA8 : gl.RGBA;
+            backendInfo.type = gl.UNSIGNED_BYTE;
+            backendInfo.label = (backendInfo.isWebGL2 ? "WebGL2" : "WebGL1") + " · RGBA8 回退";
+            backendBadge.textContent = backendInfo.label;
+            backendBadge.classList.add("is-fallback");
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, backendInfo.internalFmt, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          }
+
+          fbos[i] = fbo;
+        }
+
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        pingPong = 0;
+        state.frame = 0;
+      }
+
+      function resizeCanvas() {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        const w = Math.max(160, Math.floor(rect.width * dpr * state.renderScale));
+        const h = Math.max(120, Math.floor(rect.height * dpr * state.renderScale));
+        if (w !== state.width || h !== state.height) {
+          state.width = w;
+          state.height = h;
+          canvas.width = w;
+          canvas.height = h;
+          createPingPongTargets(w, h);
+          hudRes.textContent = `${w}×${h}`;
+          updateHud();
+        }
+      }
+
+      let displayDirty = true;
+
+      function resetAccumulation() {
+        state.frame = 0;
+        displayDirty = true;
+        updateHud();
+      }
+
+      function bindQuadAttributes(program) {
+        if (backendInfo.isWebGL2) {
+          gl.bindVertexArray(vao);
+        } else {
+          gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+          const loc = gl.getAttribLocation(program, "aPos");
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+        }
+      }
+
+      function runPathTraceStep() {
+        const writeIdx = 1 - pingPong;
+        const readIdx = pingPong;
+        const cam = computeCameraVectors();
+        const lightRGB = kelvinToLinearRGB(state.lightTemp);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[writeIdx]);
+        gl.viewport(0, 0, state.width, state.height);
+        gl.useProgram(ptProgram);
+        bindQuadAttributes(ptProgram);
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, accumTextures[readIdx]);
+        gl.uniform1i(gl.getUniformLocation(ptProgram, "uAccumTex"), 0);
+        gl.uniform2f(gl.getUniformLocation(ptProgram, "uResolution"), state.width, state.height);
+        gl.uniform1i(gl.getUniformLocation(ptProgram, "uFrame"), state.frame);
+        gl.uniform1i(gl.getUniformLocation(ptProgram, "uMaxBounces"), state.maxBounces);
+        gl.uniform1i(gl.getUniformLocation(ptProgram, "uPreset"), state.preset);
+        gl.uniform3f(gl.getUniformLocation(ptProgram, "uCamPos"), cam.pos[0], cam.pos[1], cam.pos[2]);
+        gl.uniform3f(gl.getUniformLocation(ptProgram, "uCamTarget"), cam.target[0], cam.target[1], cam.target[2]);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uFov"), 41.0);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uAperture"), state.aperture);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uFocusDist"), state.focusDist);
+        gl.uniform3f(gl.getUniformLocation(ptProgram, "uLightColor"), lightRGB[0], lightRGB[1], lightRGB[2]);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uLightPower"), state.lightPower);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uGlassIor"), state.ior);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uMetalRoughness"), state.roughness);
+        gl.uniform1f(gl.getUniformLocation(ptProgram, "uMainSphereX"), state.sphereX);
+        gl.uniform1i(gl.getUniformLocation(ptProgram, "uIsRgba8"), backendInfo.isRgba8);
+
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+        pingPong = writeIdx;
+        state.frame += 1;
+      }
+
+      function runDisplayPass() {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, state.width, state.height);
+        gl.useProgram(dispProgram);
+        bindQuadAttributes(dispProgram);
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, accumTextures[pingPong]);
+        gl.uniform1i(gl.getUniformLocation(dispProgram, "uAccumTex"), 0);
+
+        if (backendInfo.isWebGL2 && gBufferTex) {
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, gBufferTex);
+          gl.uniform1i(gl.getUniformLocation(dispProgram, "uGBufferTex"), 1);
+        }
+
+        gl.uniform2f(gl.getUniformLocation(dispProgram, "uTexSize"), state.width, state.height);
+        gl.uniform1f(gl.getUniformLocation(dispProgram, "uExposure"), state.exposure);
+        gl.uniform1i(gl.getUniformLocation(dispProgram, "uFrame"), state.frame);
+        gl.uniform1i(gl.getUniformLocation(dispProgram, "uDenoiseMode"), state.denoiseMode);
+        gl.uniform1i(gl.getUniformLocation(dispProgram, "uIsRgba8"), backendInfo.isRgba8);
+
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
+
+      // FPS & HUD Updates
+      let fpsFrames = 0;
+      let fpsLastTime = performance.now();
+      let currentFps = 0;
+
+      function updateHud() {
+        hudSpp.textContent = String(state.frame);
+        if (state.paused) {
+          hudStatus.dataset.state = "paused";
+          hudStatusText.textContent = "已暂停";
+        } else if (state.frame >= 120) {
+          hudStatus.dataset.state = "converged";
+          hudStatusText.textContent = "高清收敛";
+        } else {
+          hudStatus.dataset.state = "accumulating";
+          hudStatusText.textContent = "渐进累积";
+        }
+      }
+
+      let rafId = null;
+      let paceTimer = null;
+      const syncPixelBuf = new Uint8Array(4);
+      function scheduleNextFrame() {
+        if (isSoftwareRenderer && !state.paused) {
+          // Leave a guaranteed idle compositor window after software-rendered frame completes
+          clearTimeout(paceTimer);
+          paceTimer = setTimeout(() => {
+            rafId = requestAnimationFrame(renderLoop);
+          }, 30);
+        } else {
+          rafId = requestAnimationFrame(renderLoop);
+        }
+      }
+
+      function renderLoop() {
+        if (gl && state.width > 0 && state.height > 0) {
+          if (!state.paused) {
+            runPathTraceStep();
+            runDisplayPass();
+            if (isSoftwareRenderer) {
+              // Ensure at most 1 frame is in flight on CPU rasterizers so screenshots & input never wait behind a backlog
+              gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, syncPixelBuf);
+            }
+            displayDirty = false;
+            updateHud();
+
+            const tNow = performance.now();
+            fpsFrames += 1;
+            const elapsed = tNow - fpsLastTime;
+            if (elapsed >= 450) {
+              currentFps = (fpsFrames * 1000) / elapsed;
+              hudFps.textContent = currentFps.toFixed(1);
+              fpsFrames = 0;
+              fpsLastTime = tNow;
+            }
+          } else if (displayDirty) {
+            runDisplayPass();
+            displayDirty = false;
+            updateHud();
+          }
+        }
+        scheduleNextFrame();
+      }
+
+      // =========================================================================
+      // UI Binding & Interactive Orbit Camera Controls
+      // =========================================================================
+      function syncSliderStyle(input) {
+        input.style.setProperty("--attr-min", input.min || "0");
+        input.style.setProperty("--attr-max", input.max || "100");
+        input.style.setProperty("--control-value", input.value);
+      }
+
+      const sliders = {
+        bounces: { el: document.getElementById("ctrl-bounces"), readout: document.getElementById("val-bounces"), key: "maxBounces", fmt: (v) => String(Math.round(v)), parse: (v) => parseInt(v, 10), resetsSpp: true },
+        exposure: { el: document.getElementById("ctrl-exposure"), readout: document.getElementById("val-exposure"), key: "exposure", fmt: (v) => Number(v).toFixed(2), parse: parseFloat, resetsSpp: false },
+        lightPower: { el: document.getElementById("ctrl-light-power"), readout: document.getElementById("val-light-power"), key: "lightPower", fmt: (v) => Number(v).toFixed(1), parse: parseFloat, resetsSpp: true },
+        lightTemp: { el: document.getElementById("ctrl-light-temp"), readout: document.getElementById("val-light-temp"), key: "lightTemp", fmt: (v) => `${Math.round(v)} K`, parse: (v) => parseInt(v, 10), resetsSpp: true },
+        ior: { el: document.getElementById("ctrl-ior"), readout: document.getElementById("val-ior"), key: "ior", fmt: (v) => Number(v).toFixed(2), parse: parseFloat, resetsSpp: true },
+        roughness: { el: document.getElementById("ctrl-roughness"), readout: document.getElementById("val-roughness"), key: "roughness", fmt: (v) => Number(v).toFixed(2), parse: parseFloat, resetsSpp: true },
+        sphereX: { el: document.getElementById("ctrl-sphere-x"), readout: document.getElementById("val-sphere-x"), key: "sphereX", fmt: (v) => Number(v).toFixed(2), parse: parseFloat, resetsSpp: true },
+        aperture: { el: document.getElementById("ctrl-aperture"), readout: document.getElementById("val-aperture"), key: "aperture", fmt: (v) => Number(v).toFixed(3), parse: parseFloat, resetsSpp: true },
+        focusDist: { el: document.getElementById("ctrl-focus"), readout: document.getElementById("val-focus"), key: "focusDist", fmt: (v) => Number(v).toFixed(2), parse: parseFloat, resetsSpp: true }
+      };
+
+      function refreshSliderUI(name, val) {
+        const s = sliders[name];
+        s.el.value = String(val);
+        s.readout.textContent = s.fmt(val);
+        s.el.setAttribute("aria-valuetext", s.fmt(val));
+        syncSliderStyle(s.el);
+      }
+
+      Object.entries(sliders).forEach(([name, cfg]) => {
+        syncSliderStyle(cfg.el);
+        cfg.readout.textContent = cfg.fmt(cfg.el.value);
+        cfg.el.addEventListener("input", () => {
+          const val = cfg.parse(cfg.el.value);
+          state[cfg.key] = val;
+          cfg.readout.textContent = cfg.fmt(val);
+          cfg.el.setAttribute("aria-valuetext", cfg.fmt(val));
+          syncSliderStyle(cfg.el);
+          if (cfg.resetsSpp) {
+            resetAccumulation();
+          } else {
+            displayDirty = true;
+          }
+        });
+      });
+
+      // Scene presets
+      const presetBtns = Array.from(document.querySelectorAll("[data-preset]"));
+      function applyPreset(presetId) {
+        const p = PRESETS[presetId] || PRESETS[0];
+        state.preset = p.id;
+        state.lightPower = p.lightPower;
+        state.lightTemp = p.lightTemp;
+        state.ior = p.ior;
+        state.roughness = p.roughness;
+        state.exposure = p.exposure;
+        state.sphereX = p.sphereX;
+
+        refreshSliderUI("lightPower", p.lightPower);
+        refreshSliderUI("lightTemp", p.lightTemp);
+        refreshSliderUI("ior", p.ior);
+        refreshSliderUI("roughness", p.roughness);
+        refreshSliderUI("exposure", p.exposure);
+        refreshSliderUI("sphereX", p.sphereX);
+
+        presetBtns.forEach((btn) => {
+          btn.setAttribute("aria-pressed", Number(btn.dataset.preset) === p.id ? "true" : "false");
+        });
+        resetAccumulation();
+      }
+
+      presetBtns.forEach((btn) => {
+        btn.addEventListener("click", () => applyPreset(Number(btn.dataset.preset)));
+      });
+
+      // Denoise mode buttons
+      const denoiseBtns = Array.from(document.querySelectorAll("[data-denoise]"));
+      denoiseBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.denoiseMode = Number(btn.dataset.denoise);
+          denoiseBtns.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+          displayDirty = true;
+        });
+      });
+
+      // Render scale buttons
+      const scaleBtns = Array.from(document.querySelectorAll("[data-scale]"));
+      scaleBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.renderScale = Number(btn.dataset.scale);
+          scaleBtns.forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+          resizeCanvas();
+        });
+      });
+
+      // Main sphere X quick position chips
+      document.querySelectorAll("[data-sphere-pos]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const x = Number(btn.dataset.spherePos);
+          state.sphereX = x;
+          refreshSliderUI("sphereX", x);
+          resetAccumulation();
+        });
+      });
+
+      // Auto-focus helpers
+      document.getElementById("btn-autofocus-glass").addEventListener("click", () => {
+        const d = computeAutoFocusDist([state.sphereX, 0.34, 0.36]);
+        state.focusDist = Number(d.toFixed(2));
+        refreshSliderUI("focusDist", state.focusDist);
+        resetAccumulation();
+      });
+
+      document.getElementById("btn-autofocus-metal").addEventListener("click", () => {
+        const d = computeAutoFocusDist([0.46, 0.35, -0.34]);
+        state.focusDist = Number(d.toFixed(2));
+        refreshSliderUI("focusDist", state.focusDist);
+        resetAccumulation();
+      });
+
+      // Pause / Resume accumulation
+      const btnPause = document.getElementById("btn-pause");
+      btnPause.addEventListener("click", () => {
+        state.paused = !state.paused;
+        btnPause.setAttribute("aria-pressed", state.paused ? "true" : "false");
+        btnPause.textContent = state.paused ? "继续累积" : "暂停累积";
+        updateHud();
+      });
+
+      // Reset camera
+      document.getElementById("btn-reset-cam").addEventListener("click", () => {
+        state.camTheta = 0.0;
+        state.camPhi = 0.04;
+        state.camRadius = 3.36;
+        state.camTarget = [0.0, 0.98, 0.0];
+        state.focusDist = 2.98;
+        refreshSliderUI("focusDist", state.focusDist);
+        resetAccumulation();
+      });
+
+      // Export HD PNG (renders fresh display pass synchronously right before capture)
+      document.getElementById("btn-export-png").addEventListener("click", () => {
+        if (!gl) return;
+        runDisplayPass();
+        canvas.toBlob((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = `cornell-pathtracer-p${state.preset}-${state.frame}spp.png`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }, "image/png");
+      });
+
+      // Collapsible sidebar toggle
+      let isCollapsed = false;
+      panelToggleBtn.addEventListener("click", () => {
+        isCollapsed = !isCollapsed;
+        appShell.classList.toggle("is-panel-collapsed", isCollapsed);
+        panelToggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+        panelToggleLabel.textContent = isCollapsed ? "展开控制台" : "收起控制台";
+        setTimeout(resizeCanvas, 260);
+      });
+
+      // Orbit & Zoom Interaction on Canvas (mouse + touch pointer events)
+      let dragging = false;
+      let lastPtrX = 0;
+      let lastPtrY = 0;
+
+      canvas.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        dragging = true;
+        lastPtrX = e.clientX;
+        lastPtrY = e.clientY;
+        canvas.setPointerCapture(e.pointerId);
+      });
+
+      canvas.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - lastPtrX;
+        const dy = e.clientY - lastPtrY;
+        lastPtrX = e.clientX;
+        lastPtrY = e.clientY;
+
+        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+
+        // Free 360-degree azimuth orbit, constrained pitch to avoid clipping through floor/ceiling
+        state.camTheta -= dx * 0.0065;
+        state.camPhi = Math.max(-0.24, Math.min(0.68, state.camPhi + dy * 0.0055));
+        resetAccumulation();
+      });
+
+      function stopDrag(e) {
+        if (!dragging) return;
+        dragging = false;
+        if (canvas.hasPointerCapture(e.pointerId)) {
+          canvas.releasePointerCapture(e.pointerId);
+        }
+      }
+
+      canvas.addEventListener("pointerup", stopDrag);
+      canvas.addEventListener("pointercancel", stopDrag);
+
+      canvas.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const factor = Math.exp(e.deltaY * 0.0011);
+        // Smart distance bounds: stay outside central objects and prevent wall-grazing occlusion
+        state.camRadius = Math.max(1.55, Math.min(4.80, state.camRadius * factor));
+        resetAccumulation();
+      }, { passive: false });
+
+      // Bootstrap
+      try {
+        initWebGL();
+        resizeCanvas();
+        const ro = new ResizeObserver(() => resizeCanvas());
+        ro.observe(canvas);
+        updateHud();
+        rafId = requestAnimationFrame(renderLoop);
+      } catch (err) {
+        backendBadge.textContent = "WebGL 初始化失败";
+        backendBadge.classList.add("is-fallback");
+        fallbackBannerText.textContent = "渲染器初始化异常：" + (err && err.message ? err.message : String(err));
+        fallbackBanner.hidden = false;
+        console.error(err);
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>可撕裂物理布料模拟</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #0a0c10;
+      color: #e8ecf4;
+      user-select: none;
+    }
+    #wrap { position: relative; width: 100%; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    canvas.tool-drag { cursor: grab; }
+    canvas.tool-drag:active { cursor: grabbing; }
+    canvas.tool-blade { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M4 20 L20 4' stroke='%23aef' stroke-width='2'/%3E%3C/svg%3E") 12 12, crosshair; }
+    #bar {
+      position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+      display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+      padding: 10px 18px; border-radius: 14px;
+      background: rgba(18, 22, 32, 0.82);
+      border: 1px solid rgba(120, 150, 200, 0.2);
+      backdrop-filter: blur(12px);
+      box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+      font-size: 13px; z-index: 10; max-width: min(96vw, 920px);
+    }
+    #bar label { display: flex; align-items: center; gap: 8px; color: #a8b4c8; white-space: nowrap; }
+    #bar input[type="range"] { width: 88px; accent-color: #6eb5ff; }
+    #bar button {
+      padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(110, 181, 255, 0.35);
+      background: rgba(40, 55, 80, 0.9); color: #e8ecf4; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    #bar button:hover { background: rgba(55, 75, 110, 0.95); border-color: #6eb5ff; }
+    #bar button.active { background: rgba(80, 130, 200, 0.5); border-color: #8ec8ff; }
+    #hint {
+      position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+      color: rgba(160, 175, 200, 0.55); font-size: 12px; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="bar">
+      <label>风力 <input type="range" id="wind" min="0" max="3" step="0.05" value="0.85" /></label>
+      <label>重力 <input type="range" id="gravity" min="0" max="1.2" step="0.02" value="0.35" /></label>
+      <label>撕裂 <input type="range" id="tear" min="1" max="2.2" step="0.05" value="1.25" /></label>
+      <button type="button" id="btnView">填充布面</button>
+      <button type="button" id="btnTool">切换：刀片</button>
+      <button type="button" id="btnDrop">放开挂钩</button>
+      <button type="button" id="btnReset">重置布料</button>
+    </div>
+    <canvas id="c" class="tool-drag"></canvas>
+    <div id="hint">左键拖拽拉扯 · 右键或「刀片」模式切割 · 拉断过长纤维会撕裂</div>
+  </div>
+  <script>
+(() => {
+  "use strict";
+
+  const COLS = 45;
+  const ROWS = 28;
+  const PIN_SPACING = 3;
+  const CONSTRAINT_ITERS = 6;
+  const DRAG_RADIUS = 42;
+  const DRAG_STRENGTH = 5.5;
+
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const elWind = document.getElementById("wind");
+  const elGravity = document.getElementById("gravity");
+  const elTear = document.getElementById("tear");
+  const btnView = document.getElementById("btnView");
+  const btnTool = document.getElementById("btnTool");
+  const btnDrop = document.getElementById("btnDrop");
+  const btnReset = document.getElementById("btnReset");
+
+  let W = 0, H = 0, spacingX = 14, spacingY = 14;
+  let points = [];
+  let links = [];
+
+  const state = {
+    gravity: 0.35,
+    wind: 0.85,
+    damping: 0.995,
+    tearSens: 1.25,
+    fillMode: false,
+    tool: "drag",
+    time: 0,
+    pointerDown: false,
+    pointerId: null,
+    mx: 0,
+    my: 0,
+    prevMx: 0,
+    prevMy: 0,
+    bladeTrail: [],
+  };
+
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function createPoint(x, y, pinned) {
+    return { x, y, prevX: x, prevY: y, pinned, pinX: x, pinY: y };
+  }
+
+  function buildCloth() {
+    points = [];
+    links = [];
+    const totalW = (COLS - 1) * spacingX;
+    const ox = (W - totalW) * 0.5;
+    const oy = H * 0.12;
+
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const x = ox + c * spacingX;
+        const y = oy + r * spacingY;
+        const pinned = r === 0 && c % PIN_SPACING === 0;
+        points.push(createPoint(x, y, pinned));
+      }
+    }
+
+    const idx = (r, c) => r * COLS + c;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        if (c < COLS - 1) {
+          links.push({ a: idx(r, c), b: idx(r, c + 1), rest: spacingX, broken: false });
+        }
+        if (r < ROWS - 1) {
+          links.push({ a: idx(r, c), b: idx(r + 1, c), rest: spacingY, broken: false });
+        }
+      }
+    }
+  }
+
+  function unpinAllTop() {
+    for (let c = 0; c < COLS; c++) {
+      const p = points[c];
+      p.pinned = false;
+    }
+  }
+
+  function verletIntegrate(p, ax, ay, damping) {
+    if (p.pinned) {
+      p.x = p.pinX;
+      p.y = p.pinY;
+      p.prevX = p.x;
+      p.prevY = p.y;
+      return;
+    }
+    const vx = (p.x - p.prevX) * damping;
+    const vy = (p.y - p.prevY) * damping;
+    p.prevX = p.x;
+    p.prevY = p.y;
+    p.x += vx + ax;
+    p.y += vy + ay;
+  }
+
+  function satisfyDistance(a, b, restLength, stiffness) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy) || 1e-6;
+    const diff = ((dist - restLength) / dist) * stiffness * 0.5;
+    const ox = dx * diff;
+    const oy = dy * diff;
+    if (!a.pinned) { a.x += ox; a.y += oy; }
+    if (!b.pinned) { b.x -= ox; b.y -= oy; }
+    return dist;
+  }
+
+  function linkTension(dist, rest) {
+    return Math.max(0, Math.min(1.2, (dist - rest) / rest));
+  }
+
+  function shouldBreakLink(dist, rest) {
+    return dist > rest * state.tearSens;
+  }
+
+  function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+    const denom = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+    if (Math.abs(denom) < 1e-10) return null;
+    const t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom;
+    const u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / denom;
+    const eps = 1e-6;
+    if (t <= eps || t >= 1 - eps || u <= eps || u >= 1 - eps) return null;
+    return { x: ax + t * (bx - ax), y: ay + t * (by - ay) };
+  }
+
+  function cutAlongSegment(x1, y1, x2, y2) {
+    for (const L of links) {
+      if (L.broken) continue;
+      const a = points[L.a];
+      const b = points[L.b];
+      if (segmentsIntersect(x1, y1, x2, y2, a.x, a.y, b.x, b.y)) {
+        L.broken = true;
+      }
+    }
+  }
+
+  function applyDragAt(mx, my) {
+    for (const p of points) {
+      if (p.pinned) continue;
+      const dx = mx - p.x;
+      const dy = my - p.y;
+      const d = Math.hypot(dx, dy);
+      if (d > DRAG_RADIUS || d < 1e-6) continue;
+      const t = 1 - d / DRAG_RADIUS;
+      const pull = t * t * DRAG_STRENGTH;
+      p.x += (dx / d) * pull;
+      p.y += (dy / d) * pull;
+    }
+    for (const L of links) {
+      if (L.broken) continue;
+      const a = points[L.a];
+      const b = points[L.b];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      if (shouldBreakLink(dist, L.rest)) L.broken = true;
+    }
+  }
+
+  function windForce(t) {
+    const w = state.wind;
+    return {
+      x: Math.sin(t * 0.0017) * w * 0.15 + Math.sin(t * 0.0009 + 1.2) * w * 0.08,
+      y: Math.cos(t * 0.0011) * w * 0.03,
+    };
+  }
+
+  function update(dt) {
+    state.time += dt;
+    const wind = windForce(state.time);
+    const ax = wind.x;
+    const ay = state.gravity + wind.y;
+
+    for (const p of points) {
+      verletIntegrate(p, ax, ay, state.damping);
+    }
+
+    if (state.pointerDown && state.tool === "drag") {
+      applyDragAt(state.mx, state.my);
+    }
+
+    for (let i = 0; i < CONSTRAINT_ITERS; i++) {
+      for (const L of links) {
+        if (L.broken) continue;
+        const a = points[L.a];
+        const b = points[L.b];
+        const dist = satisfyDistance(a, b, L.rest, 1);
+        if (state.pointerDown && state.tool === "drag" && shouldBreakLink(dist, L.rest)) {
+          L.broken = true;
+        }
+      }
+    }
+
+    if (state.tool === "blade" && state.pointerDown) {
+      const dx = state.mx - state.prevMx;
+      const dy = state.my - state.prevMy;
+      if (Math.hypot(dx, dy) > 1.5) {
+        cutAlongSegment(state.prevMx, state.prevMy, state.mx, state.my);
+        state.bladeTrail.push({
+          x1: state.prevMx, y1: state.prevMy, x2: state.mx, y2: state.my, life: 1,
+        });
+      }
+    }
+    state.prevMx = state.mx;
+    state.prevMy = state.my;
+
+    for (let i = state.bladeTrail.length - 1; i >= 0; i--) {
+      state.bladeTrail[i].life -= dt * 0.004;
+      if (state.bladeTrail[i].life <= 0) state.bladeTrail.splice(i, 1);
+    }
+  }
+
+  function linkColor(t) {
+    const hue = 205 - t * 95;
+    const light = 78 - t * 28;
+    const sat = 42 + t * 35;
+    return `hsla(${hue}, ${sat}%, ${light}%, ${0.4 + t * 0.55})`;
+  }
+
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#0d1118");
+    g.addColorStop(0.55, "#0a0e14");
+    g.addColorStop(1, "#06080c");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "rgba(80, 120, 180, 0.03)";
+    for (let x = 0; x < W; x += 48) {
+      ctx.fillRect(x, 0, 1, H);
+    }
+  }
+
+  function drawFilledQuads() {
+    const idx = (r, c) => r * COLS + c;
+    const hasLink = (i, j) => {
+      for (const L of links) {
+        if (L.broken) continue;
+        if ((L.a === i && L.b === j) || (L.a === j && L.b === i)) return true;
+      }
+      return false;
+    };
+    ctx.globalCompositeOperation = "lighter";
+    for (let r = 0; r < ROWS - 1; r++) {
+      for (let c = 0; c < COLS - 1; c++) {
+        const i00 = idx(r, c);
+        const i10 = idx(r, c + 1);
+        const i01 = idx(r + 1, c);
+        const i11 = idx(r + 1, c + 1);
+        if (!hasLink(i00, i10) || !hasLink(i00, i01) || !hasLink(i10, i11) || !hasLink(i01, i11)) continue;
+        const p00 = points[i00];
+        const p10 = points[i10];
+        const p01 = points[i01];
+        const p11 = points[i11];
+        const avgT = (
+          linkTension(Math.hypot(p10.x - p00.x, p10.y - p00.y), spacingX) +
+          linkTension(Math.hypot(p01.x - p00.x, p01.y - p00.y), spacingY)
+        ) * 0.5;
+        ctx.fillStyle = linkColor(avgT * 0.85).replace(/[\d.]+\)$/, "0.22)");
+        ctx.beginPath();
+        ctx.moveTo(p00.x, p00.y);
+        ctx.lineTo(p10.x, p10.y);
+        ctx.lineTo(p11.x, p11.y);
+        ctx.lineTo(p01.x, p01.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  function drawCloth() {
+    if (state.fillMode) drawFilledQuads();
+
+    for (const L of links) {
+      if (L.broken) continue;
+      const a = points[L.a];
+      const b = points[L.b];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const t = linkTension(dist, L.rest);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = linkColor(t);
+      ctx.lineWidth = state.fillMode ? 1.4 : 1;
+      if (!state.fillMode && t > 0.55) {
+        ctx.shadowColor = "rgba(255, 120, 90, 0.6)";
+        ctx.shadowBlur = 6 * t;
+      } else {
+        ctx.shadowBlur = 0;
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    for (const p of points) {
+      if (!p.pinned) continue;
+      ctx.fillStyle = "rgba(180, 200, 230, 0.7)";
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawBladeTrail() {
+    for (const seg of state.bladeTrail) {
+      const a = seg.life;
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.strokeStyle = `rgba(160, 230, 255, ${a * 0.85})`;
+      ctx.lineWidth = 2 + (1 - a) * 3;
+      ctx.shadowColor = `rgba(120, 200, 255, ${a})`;
+      ctx.shadowBlur = 14 * a;
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(32, now - last);
+    last = now;
+    update(dt);
+    drawBackground();
+    drawCloth();
+    drawBladeTrail();
+    requestAnimationFrame(frame);
+  }
+
+  function setTool(tool) {
+    state.tool = tool;
+    canvas.classList.toggle("tool-drag", tool === "drag");
+    canvas.classList.toggle("tool-blade", tool === "blade");
+    btnTool.textContent = tool === "drag" ? "切换：刀片" : "切换：拖拽";
+    btnTool.classList.toggle("active", tool === "blade");
+  }
+
+  function pointerPos(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) * (canvas.width / r.width),
+      y: (e.clientY - r.top) * (canvas.height / r.height),
+    };
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    state.pointerDown = true;
+    state.pointerId = e.pointerId;
+    const p = pointerPos(e);
+    state.mx = state.prevMx = p.x;
+    state.my = state.prevMy = p.y;
+    if (e.button === 2) {
+      setTool("blade");
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const p = pointerPos(e);
+    state.mx = p.x;
+    state.my = p.y;
+  });
+
+  canvas.addEventListener("pointerup", (e) => {
+    if (e.pointerId === state.pointerId) {
+      state.pointerDown = false;
+      state.pointerId = null;
+    }
+  });
+
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  elWind.addEventListener("input", () => { state.wind = +elWind.value; });
+  elGravity.addEventListener("input", () => { state.gravity = +elGravity.value; });
+  elTear.addEventListener("input", () => { state.tearSens = +elTear.value; });
+
+  btnView.addEventListener("click", () => {
+    state.fillMode = !state.fillMode;
+    btnView.textContent = state.fillMode ? "线框网格" : "填充布面";
+    btnView.classList.toggle("active", state.fillMode);
+  });
+
+  btnTool.addEventListener("click", () => {
+    setTool(state.tool === "drag" ? "blade" : "drag");
+  });
+
+  btnDrop.addEventListener("click", () => unpinAllTop());
+  btnReset.addEventListener("click", () => {
+    state.bladeTrail = [];
+    buildCloth();
+  });
+
+  state.wind = +elWind.value;
+  state.gravity = +elGravity.value;
+  state.tearSens = +elTear.value;
+
+  buildCloth();
+  setTool("drag");
+  requestAnimationFrame(frame);
+})();
+  </script>
+</body>
+</html>

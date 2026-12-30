@@ -1,0 +1,1669 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ISS Docking Sim · 空间站六自由度交会对接</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --hud: #7dffc4;
+      --hud-dim: rgba(125, 255, 196, 0.55);
+      --amber: #ffc14d;
+      --danger: #ff4d4d;
+      --panel: rgba(2, 10, 18, 0.72);
+      --line: rgba(110, 210, 255, 0.38);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #000; color: #d7f6ff;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+    }
+    #game-canvas { display: block; width: 100%; height: 100%; }
+    #ui-root { position: fixed; inset: 0; pointer-events: none; }
+    #cockpit-frame {
+      position: absolute; inset: 0; pointer-events: none;
+      background:
+        radial-gradient(ellipse at 50% 46%, transparent 42%, rgba(0,0,0,.18) 62%, rgba(0,0,0,.72) 100%),
+        linear-gradient(180deg, rgba(8,12,18,.55), transparent 16%, transparent 78%, rgba(6,10,16,.7));
+      box-shadow: inset 0 0 0 18px rgba(12,16,22,.88), inset 0 0 80px rgba(0,0,0,.55);
+    }
+    #cockpit-frame::before, #cockpit-frame::after {
+      content: ""; position: absolute; top: 8%; bottom: 18%; width: 7.5%;
+      background: linear-gradient(90deg, rgba(18,22,28,.95), rgba(18,22,28,.15));
+    }
+    #cockpit-frame::before { left: 0; }
+    #cockpit-frame::after { right: 0; transform: scaleX(-1); }
+    body.view-external #cockpit-frame,
+    body.view-top #cockpit-frame,
+    body.mode-arm #cockpit-frame { display: none; }
+
+    #top-bar {
+      pointer-events: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      padding: 10px 12px 18px;
+      background: linear-gradient(180deg, rgba(0,10,22,.92), rgba(0,10,22,.15) 80%, transparent);
+    }
+    #top-bar button, .hud-btn, .rcs-btn, .cart-btn {
+      pointer-events: auto; border: 1px solid var(--line); background: rgba(0, 28, 48, .72);
+      color: #b8f3ff; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
+    }
+    #top-bar button:hover, .hud-btn:hover, .rcs-btn:hover, .cart-btn:hover { border-color: #8ef; color: #fff; }
+    #top-bar button.active, .hud-btn.active { background: rgba(0, 96, 140, .88); border-color: #6df; color: #fff; }
+    #mute-btn { margin-left: auto; }
+
+    #hud-cross {
+      position: absolute; left: 50%; top: 48%; transform: translate(-50%, -50%);
+      width: 148px; height: 148px; pointer-events: none;
+    }
+    #hud-cross .h, #hud-cross .v { position: absolute; background: rgba(130, 255, 190, .9); }
+    #hud-cross .h { top: 50%; left: 10px; right: 10px; height: 1px; }
+    #hud-cross .v { left: 50%; top: 10px; bottom: 10px; width: 1px; }
+    #hud-cross .ring {
+      position: absolute; inset: 46px; border: 1px solid rgba(130,255,190,.7); border-radius: 50%;
+    }
+    #target-box {
+      position: absolute; left: 50%; top: 48%; width: 92px; height: 92px;
+      border: 2px solid rgba(90, 255, 150, .85);
+      clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+      transform: translate(-50%, -50%);
+      transition: transform .08s linear;
+    }
+    #envelope-lamp {
+      position: absolute; right: 16px; top: 78px; min-width: 168px;
+      padding: 10px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,.18);
+      background: var(--panel); font-size: 12px;
+    }
+    #envelope-lamp .dot {
+      display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+      margin-right: 6px; background: #3dce6a; box-shadow: 0 0 8px #3dce6a;
+    }
+    #hud-panel {
+      position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+      width: min(980px, 94vw); padding: 10px 14px 12px;
+      border: 1px solid rgba(80, 220, 170, .35); background: var(--panel);
+      backdrop-filter: blur(6px); border-radius: 8px;
+      display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px 12px; font-size: 11px;
+    }
+    #hud-panel .lbl { color: var(--hud-dim); letter-spacing: .04em; }
+    #hud-panel .val { display: block; margin-top: 2px; font-size: 15px; font-weight: 650; color: var(--hud); font-variant-numeric: tabular-nums; }
+    .bar { height: 5px; margin-top: 4px; background: rgba(255,255,255,.08); border-radius: 3px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #1f8, #8fd); }
+    #hud-span { grid-column: span 2; }
+
+    #keys-hint {
+      position: absolute; left: 16px; top: 78px; max-width: 340px;
+      padding: 8px 10px; border-radius: 6px; background: rgba(0,10,20,.45);
+      font-size: 11px; line-height: 1.5; color: rgba(186, 220, 236, .88);
+    }
+    #rcs-left, #rcs-right {
+      pointer-events: auto; position: absolute; top: 50%; transform: translateY(-42%);
+      width: 132px; padding: 8px; border-radius: 10px;
+      border: 1px solid rgba(100,180,255,.32); background: rgba(0,16,32,.55);
+    }
+    #rcs-left { left: 16px; }
+    #rcs-right { right: 16px; }
+    .rcs-title { font-size: 10px; color: #8ec8e8; margin-bottom: 6px; text-align: center; }
+    .rcs-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .rcs-btn { padding: 8px 0; font-size: 11px; }
+    .rcs-btn.held { background: rgba(40, 160, 120, .85); color: #fff; }
+
+    #alert-flash {
+      position: fixed; inset: 0; pointer-events: none; background: rgba(255,40,40,0);
+    }
+    #overlay-modal {
+      display: none; pointer-events: auto; position: fixed; inset: 0;
+      background: rgba(0,0,0,.72); align-items: center; justify-content: center; z-index: 20;
+    }
+    #overlay-modal.show { display: flex; }
+    #overlay-modal .card {
+      min-width: 340px; max-width: 480px; padding: 22px 26px; border-radius: 10px;
+      border: 1px solid rgba(100,255,200,.4); background: rgba(5,20,35,.96);
+    }
+    #overlay-modal h2 { color: #8ff; margin-bottom: 12px; font-size: 18px; }
+    #overlay-modal p { margin: 6px 0; font-size: 13px; line-height: 1.55; white-space: pre-line; }
+    #overlay-modal .row { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+
+    #arm-panel {
+      display: none; pointer-events: auto; position: absolute; left: 14px; top: 78px; width: 278px;
+      padding: 12px; background: rgba(0,12,24,.82); border: 1px solid rgba(80,160,220,.4); border-radius: 8px;
+      font-size: 11px; max-height: calc(100vh - 120px); overflow: auto;
+    }
+    #arm-panel.show { display: block; }
+    #arm-panel label { display: block; margin: 7px 0 2px; color: #b7d8ea; }
+    #arm-panel input[type=range] { width: 100%; }
+    .cart-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 8px; }
+    #pip-grapple {
+      display: none; position: absolute; right: 16px; bottom: 28px; width: 240px; height: 196px;
+      border: 2px solid rgba(120,200,255,.55); border-radius: 6px; overflow: hidden;
+      background: #000; pointer-events: auto;
+    }
+    #pip-grapple.show { display: block; }
+    #pip-canvas { display: block; width: 240px; height: 180px; }
+    #pip-metrics {
+      height: 16px; padding: 0 6px; font-size: 10px; line-height: 16px;
+      background: rgba(0,20,36,.9); color: #9fe;
+    }
+    #thruster-lamps {
+      position: absolute; right: 16px; top: 148px; display: grid; grid-template-columns: repeat(3, 18px); gap: 4px;
+    }
+    #thruster-lamps span {
+      width: 18px; height: 10px; border-radius: 2px; background: rgba(80,100,120,.4); border: 1px solid rgba(140,180,200,.25);
+    }
+    #thruster-lamps span.on { background: #7dffc4; box-shadow: 0 0 8px #7dffc4; }
+    body.mode-arm #hud-panel, body.mode-arm #hud-cross, body.mode-arm #target-box,
+    body.mode-arm #envelope-lamp, body.mode-arm #rcs-left, body.mode-arm #rcs-right,
+    body.mode-arm #keys-hint, body.mode-arm #thruster-lamps { display: none; }
+  </style>
+</head>
+<body class="view-cockpit mode-docking">
+  <canvas id="game-canvas"></canvas>
+  <div id="alert-flash"></div>
+  <div id="ui-root">
+    <div id="cockpit-frame"></div>
+    <div id="top-bar">
+      <button type="button" id="mode-docking" class="active" data-mode="docking">阶段一 · 交会对接</button>
+      <button type="button" id="mode-arm" data-mode="arm">阶段二 · 机械臂抓取</button>
+      <button type="button" id="btn-view-fp" class="hud-btn active">视角 1 · 座舱</button>
+      <button type="button" id="btn-view-ext" class="hud-btn">视角 2 · 外部</button>
+      <button type="button" id="btn-view-top" class="hud-btn">视角 3 · 俯视</button>
+      <button type="button" id="btn-autopilot" class="hud-btn">自动驾驶 P</button>
+      <button type="button" id="btn-pulse-toggle" class="hud-btn">脉冲 F · 粗调</button>
+      <button type="button" id="btn-sas" class="hud-btn">SAS G · 关</button>
+      <button type="button" id="btn-retry" class="hud-btn">重置任务 R</button>
+      <button type="button" id="mute-btn" class="hud-btn">音效 M</button>
+    </div>
+    <div id="hud-cross"><div class="h"></div><div class="v"></div><div class="ring"></div></div>
+    <div id="target-box"></div>
+    <div id="envelope-lamp"><span class="dot" id="env-dot"></span><span id="env-text">进近包线：绿</span></div>
+    <div id="thruster-lamps" title="RCS 喷口状态">
+      <span data-k="yp"></span><span data-k="zp"></span><span data-k="xp"></span>
+      <span data-k="ym"></span><span data-k="zm"></span><span data-k="xm"></span>
+    </div>
+    <div id="hud-panel">
+      <div><span class="lbl">Pitch 误差</span><span class="val" id="hud-pitch">0.0°</span><div class="bar"><i id="bar-pitch"></i></div></div>
+      <div><span class="lbl">Yaw 误差</span><span class="val" id="hud-yaw">0.0°</span><div class="bar"><i id="bar-yaw"></i></div></div>
+      <div><span class="lbl">Roll 误差</span><span class="val" id="hud-roll">0.0°</span><div class="bar"><i id="bar-roll"></i></div></div>
+      <div><span class="lbl">X 横向</span><span class="val" id="hud-x">0.00 m</span></div>
+      <div><span class="lbl">Y 纵向</span><span class="val" id="hud-y">0.00 m</span></div>
+      <div><span class="lbl">Z 距离</span><span class="val" id="hud-z">0.00 m</span></div>
+      <div><span class="lbl">Vx</span><span class="val" id="hud-vx">0.00 m/s</span></div>
+      <div><span class="lbl">Vy</span><span class="val" id="hud-vy">0.00 m/s</span></div>
+      <div><span class="lbl">Vz / 闭合率</span><span class="val" id="hud-vz">0.00 m/s</span></div>
+      <div><span class="lbl">相对速度</span><span class="val" id="hud-vel">0.00 m/s</span></div>
+      <div><span class="lbl">推进剂</span><span class="val" id="hud-fuel">280.0 kg · 100%</span><div class="bar"><i id="bar-fuel"></i></div></div>
+      <div id="hud-span"><span class="lbl">靠近率进度</span><span class="val" id="hud-range">0.0 m</span><div class="bar"><i id="bar-range"></i></div></div>
+      <div id="hud-span"><span class="lbl">飞行模式</span><span class="val" id="hud-mode-label">手动 · 粗调 · SAS关</span></div>
+    </div>
+    <div id="rcs-left">
+      <div class="rcs-title">姿态 RCS · 按住点火</div>
+      <div class="rcs-grid">
+        <button type="button" class="rcs-btn" data-rcs="rotZ+" >滚+ Q</button>
+        <button type="button" class="rcs-btn" data-rcs="rotX-">俯- W</button>
+        <button type="button" class="rcs-btn" data-rcs="rotZ-">滚- E</button>
+        <button type="button" class="rcs-btn" data-rcs="rotY+">偏+ A</button>
+        <button type="button" class="rcs-btn" data-rcs="sas">SAS</button>
+        <button type="button" class="rcs-btn" data-rcs="rotY-">偏- D</button>
+        <span></span>
+        <button type="button" class="rcs-btn" data-rcs="rotX+">俯+ S</button>
+        <span></span>
+      </div>
+    </div>
+    <div id="rcs-right">
+      <div class="rcs-title">平移 RCS · 按住点火</div>
+      <div class="rcs-grid">
+        <span></span>
+        <button type="button" class="rcs-btn" data-rcs="transY+">上 U</button>
+        <button type="button" class="rcs-btn" data-rcs="transZ-">进 I</button>
+        <button type="button" class="rcs-btn" data-rcs="transX-">左 J</button>
+        <button type="button" class="rcs-btn" data-rcs="fine">粗/精</button>
+        <button type="button" class="rcs-btn" data-rcs="transX+">右 L</button>
+        <span></span>
+        <button type="button" class="rcs-btn" data-rcs="transY-">下 O</button>
+        <button type="button" class="rcs-btn" data-rcs="transZ+">退 K</button>
+      </div>
+    </div>
+    <div id="keys-hint">
+      姿态 W/S 俯仰 · A/D 偏航 · Q/E 滚转<br />
+      平移 I 接近 · K 后退 · J/L 左右 · U/O 上下<br />
+      方向键等同 I/K/J/L · F 粗/精 · G SAS · P 自动驾驶<br />
+      1/2/3 视角 · M 静音 · R 重置<br />
+      无阻尼惯性：松键后持续漂移，需反向喷气抵消。
+    </div>
+    <div id="arm-panel">
+      <strong>Canadarm2 · 关节 / 笛卡尔</strong>
+      <label>肩滚转 <input type="range" id="arm-j0" min="-160" max="160" value="18" /></label>
+      <label>肩俯仰 <input type="range" id="arm-j1" min="-80" max="80" value="-12" /></label>
+      <label>肘俯仰 <input type="range" id="arm-j2" min="-140" max="20" value="-62" /></label>
+      <label>腕偏航 <input type="range" id="arm-j3" min="-180" max="180" value="8" /></label>
+      <label>腕俯仰 <input type="range" id="arm-j4" min="-90" max="90" value="22" /></label>
+      <label>腕滚转 <input type="range" id="arm-j5" min="-180" max="180" value="0" /></label>
+      <div class="cart-grid">
+        <button type="button" class="cart-btn" data-cart="y+">末端 +Y</button>
+        <button type="button" class="cart-btn" data-cart="z-">末端 −Z</button>
+        <button type="button" class="cart-btn" data-cart="z+">末端 +Z</button>
+        <button type="button" class="cart-btn" data-cart="x-">末端 −X</button>
+        <button type="button" class="cart-btn" data-cart="hold">保持</button>
+        <button type="button" class="cart-btn" data-cart="x+">末端 +X</button>
+        <button type="button" class="cart-btn" data-cart="y-">末端 −Y</button>
+        <button type="button" class="hud-btn" id="btn-cartesian">笛卡尔步进</button>
+        <button type="button" class="hud-btn" id="btn-arm-reset">复位机械臂</button>
+      </div>
+      <button type="button" id="btn-grapple-close" class="hud-btn" style="margin-top:8px;width:100%">LEE 闭合抓取</button>
+      <div id="arm-readout" style="margin-top:8px;line-height:1.45">轴心偏差 —</div>
+    </div>
+    <div id="pip-grapple">
+      <canvas id="pip-canvas" width="240" height="180"></canvas>
+      <div id="pip-metrics">Grapple Cam · 等待对准</div>
+    </div>
+  </div>
+  <div id="overlay-modal">
+    <div class="card">
+      <h2 id="modal-title">任务汇报</h2>
+      <p id="modal-body"></p>
+      <div class="row">
+        <button type="button" id="modal-arm-go" class="hud-btn" style="display:none">进入机械臂抓取</button>
+        <button type="button" id="modal-retry" class="hud-btn" style="display:none">重新尝试对接</button>
+        <button type="button" id="modal-dismiss" class="hud-btn">继续</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const IMPLEMENTED_PHASE = 3;
+const D2R = Math.PI / 180;
+const R2D = 180 / Math.PI;
+const DOCK = { maxRange: 0.15, maxLat: 0.15, maxClosure: 0.2, maxAttDeg: 1.0 };
+const START = {
+  pos: { x: 1.65, y: -0.72, z: 36.5 },
+  vel: { x: 0.012, y: -0.008, z: -0.045 },
+  att: { pitch: 3.4, yaw: -4.1, roll: 1.6 },
+  ang: { x: 0.004, y: -0.003, z: 0.002 },
+};
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function hash2(x, y) {
+  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+function noise2(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function fbm(x, y) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < 5; i++) { v += a * noise2(x * f, y * f); a *= 0.5; f *= 2.03; }
+  return v;
+}
+
+function earthCanvasTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  const img = g.createImageData(c.width, c.height);
+  for (let y = 0; y < c.height; y++) {
+    for (let x = 0; x < c.width; x++) {
+      const u = x / c.width, v = y / c.height;
+      const n = fbm(u * 6.2, v * 3.4);
+      const n2 = fbm(u * 13.0 + 8.0, v * 7.5);
+      const lat = Math.abs(v - 0.5) * 2;
+      const ice = lat > 0.91 + n * 0.04;
+      const land = n > 0.52 && lat < 0.9;
+      let r, gc, b;
+      if (ice) { r = 220; gc = 232; b = 240; }
+      else if (land) {
+        const forest = n2 > 0.5;
+        r = forest ? 46 : 92; gc = forest ? 110 : 118; b = forest ? 52 : 58;
+        if (lat > 0.55) { r = 150; gc = 148; b = 120; }
+      } else {
+        const deep = 0.35 + n2 * 0.4;
+        r = 8 + deep * 18; gc = 42 + deep * 50; b = 92 + deep * 90;
+      }
+      const i = (y * c.width + x) * 4;
+      img.data[i] = r; img.data[i + 1] = gc; img.data[i + 2] = b; img.data[i + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  g.fillStyle = 'rgba(245,250,255,0.28)';
+  for (let i = 0; i < 70; i++) {
+    const x = hash2(i, 2.2) * c.width;
+    const y = 40 + hash2(i, 7.7) * 430;
+    g.beginPath();
+    g.ellipse(x, y, 18 + hash2(i, 1.1) * 48, 6 + hash2(i, 3.3) * 12, hash2(i, 4.4) * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  return tex;
+}
+
+function nightCanvasTexture() {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#02040a'; g.fillRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 900; i++) {
+    const x = hash2(i, 9.1) * c.width;
+    const y = 70 + hash2(i, 4.8) * 370;
+    const land = fbm(x / c.width * 6.2, y / c.height * 3.4) > 0.52;
+    if (!land) continue;
+    g.fillStyle = `rgba(255, 210, 120, ${0.25 + hash2(i, 1.7) * 0.7})`;
+    g.fillRect(x, y, 1.4, 1.4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function solarPanelTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#071018'; g.fillRect(0, 0, c.width, c.height);
+  for (let y = 0; y < c.height; y += 16) {
+    for (let x = 0; x < c.width; x += 16) {
+      const shade = 18 + ((x + y) % 32);
+      g.fillStyle = `rgb(${8 + shade * 0.2}, ${28 + shade}, ${58 + shade})`;
+      g.fillRect(x + 1, y + 1, 14, 14);
+      g.strokeStyle = 'rgba(120,180,220,0.25)';
+      g.strokeRect(x + 1.5, y + 1.5, 13, 13);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function radiatorTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#e8edf1'; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#c5ced6';
+  for (let y = 6; y < c.height; y += 8) { g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+class AudioEngine {
+  constructor() {
+    this.muted = false;
+    this.ctx = null;
+    this.hissNode = null;
+    this.lastBeep = 0;
+  }
+  ensure() {
+    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  setHiss(on, intensity) {
+    if (this.muted) on = false;
+    if (!on) {
+      if (this.hissNode) {
+        try { this.hissNode.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.04); } catch (_) {}
+      }
+      return;
+    }
+    this.ensure();
+    if (!this.hissNode) {
+      const bufferSize = 2 * this.ctx.sampleRate;
+      const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+      const src = this.ctx.createBufferSource();
+      src.buffer = noiseBuffer; src.loop = true;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 0.7;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 900;
+      const gain = this.ctx.createGain(); gain.gain.value = 0.0001;
+      src.connect(bp); bp.connect(hp); hp.connect(gain); gain.connect(this.ctx.destination);
+      src.start();
+      this.hissNode = { src, gain };
+    }
+    this.hissNode.gain.gain.setTargetAtTime(0.035 * intensity, this.ctx.currentTime, 0.03);
+  }
+  tone(freq, dur, type = 'sine', vol = 0.12) {
+    if (this.muted) return;
+    this.ensure();
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator(); o.type = type; o.frequency.value = freq;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(this.ctx.destination); o.start(t); o.stop(t + dur);
+  }
+  clickCapture() {
+    this.tone(520, 0.08, 'square', 0.07);
+    setTimeout(() => this.tone(190, 0.22, 'triangle', 0.14), 70);
+    setTimeout(() => this.tone(90, 0.18, 'sine', 0.1), 140);
+  }
+  warnBeep(now) {
+    if (now - this.lastBeep < 280) return;
+    this.lastBeep = now;
+    this.tone(920, 0.07, 'square', 0.05);
+  }
+  bump() {
+    this.tone(70, 0.28, 'triangle', 0.22);
+    this.tone(140, 0.12, 'square', 0.06);
+  }
+}
+
+class Physics6Dof {
+  constructor() {
+    this.mass = 9800;
+    this.invMass = 1 / this.mass;
+    this.inertia = new THREE.Vector3(14200, 16800, 9100);
+    this.invInertia = new THREE.Vector3(1 / this.inertia.x, 1 / this.inertia.y, 1 / this.inertia.z);
+    this.maxFuel = 280;
+    this.transForce = 2100;
+    this.rotTorque = 3800;
+    this.sasDamp = 1.8;
+    this.reset();
+  }
+  reset(overrides) {
+    this.pos = new THREE.Vector3(START.pos.x, START.pos.y, START.pos.z);
+    this.vel = new THREE.Vector3(START.vel.x, START.vel.y, START.vel.z);
+    this.quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(START.att.pitch * D2R, START.att.yaw * D2R, START.att.roll * D2R, 'YXZ'));
+    this.angVel = new THREE.Vector3(START.ang.x, START.ang.y, START.ang.z);
+    this.fuelKg = this.maxFuel;
+    this.sas = false;
+    this.pulseMode = 'coarse';
+    if (overrides?.pos) this.pos.set(overrides.pos.x, overrides.pos.y, overrides.pos.z);
+    if (overrides?.vel) this.vel.set(overrides.vel.x, overrides.vel.y, overrides.vel.z);
+    if (overrides?.att) {
+      this.quat.setFromEuler(new THREE.Euler(
+        (overrides.att.pitch || 0) * D2R,
+        (overrides.att.yaw || 0) * D2R,
+        (overrides.att.roll || 0) * D2R,
+        'YXZ',
+      ));
+      this.angVel.set(0, 0, 0);
+    }
+  }
+  getEulerDeg() {
+    const e = new THREE.Euler().setFromQuaternion(this.quat, 'YXZ');
+    return { pitch: e.x * R2D, yaw: e.y * R2D, roll: e.z * R2D };
+  }
+  relativeToDock() {
+    return {
+      x: this.pos.x, y: this.pos.y, z: this.pos.z,
+      rangeM: Math.hypot(this.pos.x, this.pos.y, this.pos.z),
+      closure: -this.vel.z,
+      speed: this.vel.length(),
+    };
+  }
+  applyRcs(cmd, dt) {
+    if (this.fuelKg <= 0) return 0;
+    const pulse = this.pulseMode === 'fine' ? 0.22 : 1;
+    const forceBody = new THREE.Vector3(
+      (cmd.transX || 0) * this.transForce * pulse,
+      (cmd.transY || 0) * this.transForce * pulse,
+      (cmd.transZ || 0) * this.transForce * pulse,
+    );
+    const torqueBody = new THREE.Vector3(
+      (cmd.rotX || 0) * this.rotTorque * pulse,
+      (cmd.rotY || 0) * this.rotTorque * pulse,
+      (cmd.rotZ || 0) * this.rotTorque * pulse,
+    );
+    const mag = forceBody.length() + torqueBody.length() * 0.015;
+    if (mag < 1e-6) return 0;
+    const forceWorld = forceBody.clone().applyQuaternion(this.quat);
+    this.vel.addScaledVector(forceWorld, this.invMass * dt);
+    this.angVel.x += torqueBody.x * this.invInertia.x * dt;
+    this.angVel.y += torqueBody.y * this.invInertia.y * dt;
+    this.angVel.z += torqueBody.z * this.invInertia.z * dt;
+    const burn = Math.min(this.fuelKg, mag * dt * 0.000085);
+    this.fuelKg -= burn;
+    return mag;
+  }
+  integrate(dt) {
+    if (this.sas) {
+      const damp = Math.exp(-this.sasDamp * dt);
+      this.angVel.multiplyScalar(damp);
+    }
+    this.pos.addScaledVector(this.vel, dt);
+    const w = this.angVel.length();
+    if (w > 1e-8) {
+      const axis = this.angVel.clone().multiplyScalar(1 / w);
+      const dq = new THREE.Quaternion().setFromAxisAngle(axis, w * dt);
+      this.quat.multiply(dq).normalize();
+    }
+  }
+}
+
+function makeStars() {
+  const geo = new THREE.BufferGeometry();
+  const n = 7000;
+  const pos = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const r = 9000 + hash2(i, 0.3) * 14000;
+    const theta = hash2(i, 1.7) * Math.PI * 2;
+    const phi = Math.acos(2 * hash2(i, 2.9) - 1);
+    pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    pos[i * 3 + 1] = r * Math.cos(phi);
+    pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    const warm = hash2(i, 5.1);
+    col[i * 3] = 0.75 + warm * 0.25;
+    col[i * 3 + 1] = 0.8 + hash2(i, 6.2) * 0.2;
+    col[i * 3 + 2] = 0.9 + hash2(i, 7.4) * 0.1;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return new THREE.Points(geo, new THREE.PointsMaterial({ size: 1.35, vertexColors: true, sizeAttenuation: true }));
+}
+
+function buildEarth(sunDir) {
+  const dayMap = earthCanvasTexture();
+  const nightMap = nightCanvasTexture();
+  const earthMat = new THREE.MeshStandardMaterial({
+    map: dayMap, roughness: 0.92, metalness: 0.02,
+  });
+  earthMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = { value: nightMap };
+    shader.uniforms.uSunDir = { value: sunDir.clone().normalize() };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D uNight;
+        uniform vec3 uSunDir;`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float ndl = dot(normalize(vNormal), normalize(uSunDir));
+        float day = smoothstep(-0.08, 0.22, ndl);
+        vec3 nightCol = texture2D(uNight, vMapUv).rgb;
+        diffuseColor.rgb = mix(nightCol * 1.4 + vec3(0.01,0.015,0.03), diffuseColor.rgb, day);`);
+    earthMat.userData.shader = shader;
+  };
+  const earth = new THREE.Mesh(new THREE.SphereGeometry(2100, 96, 96), earthMat);
+  earth.position.set(180, -2280, -1600);
+  earth.rotation.y = 0.7;
+
+  const atmoMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.BackSide,
+    uniforms: {
+      uSunDir: { value: sunDir.clone().normalize() },
+    },
+    vertexShader: `
+      varying vec3 vNormalW;
+      varying vec3 vPosW;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vPosW = wp.xyz;
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: `
+      varying vec3 vNormalW;
+      varying vec3 vPosW;
+      uniform vec3 uSunDir;
+      void main() {
+        vec3 viewDir = normalize(cameraPosition - vPosW);
+        float fres = pow(1.0 - abs(dot(normalize(vNormalW), viewDir)), 2.6);
+        float sun = clamp(dot(normalize(vNormalW), normalize(uSunDir)) * 0.5 + 0.55, 0.15, 1.0);
+        vec3 col = mix(vec3(0.15, 0.38, 0.95), vec3(0.45, 0.78, 1.0), fres);
+        gl_FragColor = vec4(col, fres * 0.92 * sun);
+      }`,
+  });
+  const atmo = new THREE.Mesh(new THREE.SphereGeometry(2195, 96, 96), atmoMat);
+  atmo.position.copy(earth.position);
+  return { earth, atmo, earthMat };
+}
+
+function buildISS(solarTex, radTex) {
+  const root = new THREE.Group();
+  const metal = new THREE.MeshStandardMaterial({ color: 0xb7c0c8, metalness: 0.78, roughness: 0.28 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xe6ebef, metalness: 0.22, roughness: 0.48 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x2a3138, metalness: 0.55, roughness: 0.4 });
+  const gold = new THREE.MeshStandardMaterial({ color: 0xc9a24a, metalness: 0.7, roughness: 0.32 });
+
+  const node = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 2.15, 6.4, 20), white);
+  node.rotation.x = Math.PI / 2;
+  node.castShadow = node.receiveShadow = true;
+  root.add(node);
+
+  const lab = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.05, 8.2, 20), metal);
+  lab.rotation.x = Math.PI / 2;
+  lab.position.z = -7.2;
+  lab.castShadow = true;
+  root.add(lab);
+
+  const pma = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.55, 1.8, 18), metal);
+  pma.rotation.x = Math.PI / 2;
+  pma.position.z = 4.05;
+  root.add(pma);
+
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.22, 0.11, 12, 36), gold);
+  ring.position.z = 5.02;
+  root.add(ring);
+  const petals = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.05, 8, 24), dark);
+  petals.position.z = 5.08;
+  root.add(petals);
+
+  const truss = new THREE.Mesh(new THREE.BoxGeometry(34, 0.42, 0.42), metal);
+  truss.position.set(0, 0.2, -2.4);
+  root.add(truss);
+  for (let i = -4; i <= 4; i++) {
+    const bay = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.3, 1.3), metal);
+    bay.position.set(i * 3.6, 0.2, -2.4);
+    root.add(bay);
+  }
+
+  const panelMat = new THREE.MeshStandardMaterial({ map: solarTex, metalness: 0.45, roughness: 0.38, side: THREE.DoubleSide });
+  const makeWing = (x, ySign) => {
+    const wing = new THREE.Group();
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(12.5, 4.6, 0.08), panelMat);
+    blanket.castShadow = true;
+    wing.add(blanket);
+    const mast = new THREE.Mesh(new THREE.BoxGeometry(0.12, 4.8, 0.12), metal);
+    wing.add(mast);
+    wing.position.set(x, ySign * 3.3, -2.4);
+    return wing;
+  };
+  root.add(makeWing(-11.5, 1), makeWing(-11.5, -1), makeWing(11.5, 1), makeWing(11.5, -1));
+
+  const radMat = new THREE.MeshStandardMaterial({ map: radTex, metalness: 0.15, roughness: 0.55 });
+  const rad1 = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.06, 1.7), radMat);
+  rad1.position.set(-3.2, -2.6, -3.2);
+  const rad2 = rad1.clone(); rad2.position.x = 3.2;
+  root.add(rad1, rad2);
+
+  const cupola = new THREE.Mesh(new THREE.SphereGeometry(0.7, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshStandardMaterial({
+    color: 0x88aacc, metalness: 0.8, roughness: 0.12, transparent: true, opacity: 0.7,
+  }));
+  cupola.position.set(0, -2.15, -1.2);
+  root.add(cupola);
+
+  const coas = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.55, 8), white);
+  pole.position.y = 0.78;
+  coas.add(pole);
+  const crossMat = new THREE.MeshBasicMaterial({ color: 0xff9a2a });
+  const barH = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.045, 0.045), crossMat);
+  const barV = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.95, 0.045), crossMat);
+  barH.position.y = 1.55; barV.position.y = 1.55;
+  coas.add(barH, barV);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.1, 10), gold);
+  coas.add(base);
+  coas.position.set(0.0, 1.28, 4.55);
+  root.add(coas);
+
+  const beacons = [];
+  const mkBeacon = (x, y, z, color) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshBasicMaterial({ color }));
+    m.position.set(x, y, z);
+    root.add(m);
+    beacons.push(m);
+  };
+  mkBeacon(2.3, 1.4, -0.4, 0xff2222);
+  mkBeacon(-2.3, 1.4, -0.4, 0x22ff66);
+  mkBeacon(0, 2.3, -6.5, 0xffffff);
+  root.userData.beacons = beacons;
+  root.userData.dockZ = 0;
+  root.position.z = -5.05;
+  return root;
+}
+
+function buildCapsule() {
+  const g = new THREE.Group();
+  const hull = new THREE.MeshStandardMaterial({ color: 0xd9d3c6, metalness: 0.38, roughness: 0.36 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1b242c, metalness: 0.6, roughness: 0.3 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.85, 3.4, 20), hull);
+  body.rotation.x = Math.PI / 2;
+  body.position.z = 0.4;
+  g.add(body);
+  const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 1.15, 0.9, 18), hull);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.z = -1.7;
+  g.add(nose);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.07, 10, 24), dark);
+  ring.position.z = -2.18;
+  g.add(ring);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 1.85, 2.4, 18), new THREE.MeshStandardMaterial({
+    color: 0x2c333a, metalness: 0.5, roughness: 0.42,
+  }));
+  trunk.rotation.x = Math.PI / 2;
+  trunk.position.z = 3.2;
+  g.add(trunk);
+  const win = new THREE.Mesh(new THREE.CircleGeometry(0.28, 16), new THREE.MeshStandardMaterial({
+    color: 0x1a3048, metalness: 0.9, roughness: 0.08,
+  }));
+  win.position.set(0, 0.55, -1.55);
+  win.rotation.y = Math.PI;
+  g.add(win);
+
+  const nodes = [
+    { key: 'xp', pos: new THREE.Vector3(1.55, 0.2, 0.6), dir: new THREE.Vector3(1, 0, 0) },
+    { key: 'xm', pos: new THREE.Vector3(-1.55, 0.2, 0.6), dir: new THREE.Vector3(-1, 0, 0) },
+    { key: 'yp', pos: new THREE.Vector3(0.2, 1.45, 0.5), dir: new THREE.Vector3(0, 1, 0) },
+    { key: 'ym', pos: new THREE.Vector3(0.2, -1.45, 0.5), dir: new THREE.Vector3(0, -1, 0) },
+    { key: 'zp', pos: new THREE.Vector3(0.7, 0.7, 4.3), dir: new THREE.Vector3(0, 0, 1) },
+    { key: 'zm', pos: new THREE.Vector3(-0.7, -0.5, -1.9), dir: new THREE.Vector3(0, 0, -1) },
+  ];
+  g.userData.rcsNodes = nodes;
+  return g;
+}
+
+function makeRcsPlume() {
+  const geo = new THREE.ConeGeometry(0.13, 0.85, 10, 1, true);
+  geo.translate(0, -0.42, 0);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xb7e7ff, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  return mesh;
+}
+
+function buildRoboticArm() {
+  const arm = new THREE.Group();
+  arm.position.set(3.6, 2.15, -1.1);
+  const segMat = new THREE.MeshStandardMaterial({ color: 0xd5dbe1, metalness: 0.68, roughness: 0.3 });
+  const jointMat = new THREE.MeshStandardMaterial({ color: 0x2f6f96, metalness: 0.55, roughness: 0.38 });
+  const joints = [];
+  const makeJoint = () => {
+    const j = new THREE.Group();
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 14), jointMat);
+    j.add(ball);
+    joints.push(j);
+    return j;
+  };
+  const makeBone = (len, r) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.04, len, 12), segMat);
+    m.rotation.x = Math.PI / 2;
+    m.position.z = len / 2;
+    m.castShadow = true;
+    return m;
+  };
+  const j0 = makeJoint(); arm.add(j0);
+  const j1 = makeJoint(); j0.add(j1);
+  j1.add(makeBone(3.4, 0.2));
+  const j2 = makeJoint(); j1.add(j2); j2.position.z = 3.4;
+  j2.add(makeBone(3.1, 0.17));
+  const j3 = makeJoint(); j2.add(j3); j3.position.z = 3.1;
+  const j4 = makeJoint(); j3.add(j4);
+  const j5 = makeJoint(); j4.add(j5);
+  j5.add(makeBone(1.15, 0.13));
+  const lee = new THREE.Group();
+  j5.add(lee); lee.position.z = 1.2;
+  const can = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.38, 14), jointMat);
+  can.rotation.x = Math.PI / 2;
+  lee.add(can);
+  const fingers = [];
+  for (let i = 0; i < 3; i++) {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.28), segMat);
+    const a = (i / 3) * Math.PI * 2;
+    f.position.set(Math.cos(a) * 0.2, Math.sin(a) * 0.2, 0.22);
+    lee.add(f);
+    fingers.push(f);
+  }
+  const cam = new THREE.PerspectiveCamera(42, 240 / 180, 0.02, 50);
+  cam.position.set(0, 0.12, 0.05);
+  lee.add(cam);
+  arm.userData = { joints: [j0, j1, j2, j3, j4, j5], lee, leeCam: cam, fingers };
+  return arm;
+}
+
+function buildCargoShip() {
+  const ship = new THREE.Group();
+  ship.position.set(8.4, 3.4, 4.8);
+  const hull = new THREE.MeshStandardMaterial({ color: 0xd5dbe2, metalness: 0.38, roughness: 0.36 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 2.5, 8), hull);
+  body.rotation.x = Math.PI / 2;
+  ship.add(body);
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.95, 12), new THREE.MeshStandardMaterial({
+    color: 0x8b97a4, metalness: 0.4, roughness: 0.45,
+  }));
+  cone.rotation.x = -Math.PI / 2;
+  cone.position.z = 1.7;
+  ship.add(cone);
+  const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.62, 10), new THREE.MeshStandardMaterial({
+    color: 0xffb347, metalness: 0.55, roughness: 0.3,
+  }));
+  pin.position.set(0, 0.42, -1.38);
+  ship.add(pin);
+  const pinTip = new THREE.Object3D();
+  pinTip.position.set(0, 0.42, -1.69);
+  ship.add(pinTip);
+  const hex = new THREE.Shape();
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+    const px = Math.cos(a) * 1.25, py = Math.sin(a) * 1.25;
+    if (i === 0) hex.moveTo(px, py); else hex.lineTo(px, py);
+  }
+  hex.closePath();
+  const wingMat = new THREE.MeshStandardMaterial({
+    map: solarPanelTexture(), metalness: 0.35, roughness: 0.5, side: THREE.DoubleSide,
+  });
+  const wingL = new THREE.Mesh(new THREE.ShapeGeometry(hex), wingMat);
+  wingL.position.set(-1.7, 0, 0); wingL.rotation.y = Math.PI / 2;
+  const wingR = wingL.clone(); wingR.position.x = 1.7;
+  ship.add(wingL, wingR);
+  ship.userData = {
+    pin, pinTip, pinLocal: pinTip.position.clone(),
+    angVel: new THREE.Vector3(0.035, 0.022, -0.018),
+    linVel: new THREE.Vector3(0.012, -0.006, 0.008),
+  };
+  return ship;
+}
+
+const canvas = document.getElementById('game-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000006);
+const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.08, 80000);
+const orbit = new OrbitControls(camera, canvas);
+orbit.enabled = false;
+orbit.enableDamping = true;
+orbit.maxDistance = 80;
+orbit.minDistance = 4;
+
+const sunDir = new THREE.Vector3(0.72, 0.38, 0.58).normalize();
+const sun = new THREE.DirectionalLight(0xfff4e0, 3.15);
+sun.position.copy(sunDir).multiplyScalar(80);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 160;
+sun.shadow.camera.left = -40;
+sun.shadow.camera.right = 40;
+sun.shadow.camera.top = 40;
+sun.shadow.camera.bottom = -40;
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xb9d7ff, 0.7);
+fill.position.set(-30, 18, 40);
+scene.add(fill);
+scene.add(new THREE.AmbientLight(0x243044, 0.42));
+scene.add(new THREE.HemisphereLight(0x8eb6e0, 0x0a0c12, 0.34));
+
+scene.add(makeStars());
+const { earth, atmo } = buildEarth(sunDir);
+scene.add(earth, atmo);
+const iss = buildISS(solarPanelTexture(), radiatorTexture());
+scene.add(iss);
+const capsule = buildCapsule();
+scene.add(capsule);
+const robotArm = buildRoboticArm();
+iss.add(robotArm);
+const cargoShip = buildCargoShip();
+scene.add(cargoShip);
+
+const pipCanvas = document.getElementById('pip-canvas');
+const pipRenderer = new THREE.WebGLRenderer({ canvas: pipCanvas, antialias: true, alpha: false });
+pipRenderer.setSize(240, 180, false);
+pipRenderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const physics = new Physics6Dof();
+const audio = new AudioEngine();
+const keys = Object.create(null);
+const rcsHold = Object.create(null);
+const rcsPlumes = [];
+capsule.userData.rcsNodes.forEach((node) => {
+  const pl = makeRcsPlume();
+  pl.position.copy(node.pos);
+  pl.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), node.dir);
+  capsule.add(pl);
+  rcsPlumes.push(pl);
+});
+
+const DEFAULT_ARM = [18, -12, -62, 8, 22, 0];
+const armJoints = DEFAULT_ARM.slice();
+let cartesianMode = true;
+let grappleLocked = false;
+let viewMode = 'cockpit';
+let gameMode = 'docking';
+let autoPilot = false;
+let dockingLocked = false;
+let missionStats = { time: 0, maxImpact: 0 };
+let shake = 0;
+let dockEvent = null;
+let lastScore = null;
+let alertFlash = 0;
+let bounceCooldown = 0;
+let captureAnim = 0;
+let lastWarn = 0;
+
+const hud = {
+  pitch: document.getElementById('hud-pitch'),
+  yaw: document.getElementById('hud-yaw'),
+  roll: document.getElementById('hud-roll'),
+  x: document.getElementById('hud-x'),
+  y: document.getElementById('hud-y'),
+  z: document.getElementById('hud-z'),
+  vx: document.getElementById('hud-vx'),
+  vy: document.getElementById('hud-vy'),
+  vz: document.getElementById('hud-vz'),
+  vel: document.getElementById('hud-vel'),
+  fuel: document.getElementById('hud-fuel'),
+  range: document.getElementById('hud-range'),
+  envDot: document.getElementById('env-dot'),
+  envText: document.getElementById('env-text'),
+  modeLabel: document.getElementById('hud-mode-label'),
+  barPitch: document.getElementById('bar-pitch'),
+  barYaw: document.getElementById('bar-yaw'),
+  barRoll: document.getElementById('bar-roll'),
+  barFuel: document.getElementById('bar-fuel'),
+  barRange: document.getElementById('bar-range'),
+};
+
+function showModal(title, body, opts = {}) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').textContent = body;
+  document.getElementById('modal-arm-go').style.display = opts.showArmGo ? 'inline-block' : 'none';
+  document.getElementById('modal-retry').style.display = opts.showRetry ? 'inline-block' : 'none';
+  document.getElementById('overlay-modal').classList.add('show');
+}
+function hideModal() { document.getElementById('overlay-modal').classList.remove('show'); }
+
+function applyArmPose() {
+  const [j0, j1, j2, j3, j4, j5] = armJoints;
+  const js = robotArm.userData.joints;
+  js[0].rotation.set(0, j0 * D2R, 0);
+  js[1].rotation.set(j1 * D2R, 0, 0);
+  js[2].rotation.set(j2 * D2R, 0, 0);
+  js[3].rotation.set(0, j3 * D2R, 0);
+  js[4].rotation.set(j4 * D2R, 0, 0);
+  js[5].rotation.set(0, 0, j5 * D2R);
+  robotArm.updateMatrixWorld(true);
+}
+
+function leePose() {
+  applyArmPose();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  robotArm.userData.lee.getWorldPosition(pos);
+  robotArm.userData.lee.getWorldQuaternion(quat);
+  const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(quat).normalize();
+  return { pos, quat, axis };
+}
+
+function pinPose() {
+  cargoShip.updateMatrixWorld(true);
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  cargoShip.userData.pinTip.getWorldPosition(pos);
+  cargoShip.getWorldQuaternion(quat);
+  const axis = new THREE.Vector3(0, 0, -1).applyQuaternion(quat).normalize();
+  return { pos, quat, axis };
+}
+
+function getGrappleMetrics() {
+  const lee = leePose();
+  const pin = pinPose();
+  const delta = pin.pos.clone().sub(lee.pos);
+  const depthM = delta.dot(lee.axis);
+  const lateral = delta.clone().addScaledVector(lee.axis, -depthM);
+  const lateralErr = lateral.length();
+  const tiltDeg = Math.acos(clamp(Math.abs(lee.axis.dot(pin.axis)), 0, 1)) * R2D;
+  return {
+    lateralErr, depthM, tiltDeg,
+    delta: { x: delta.x, y: delta.y, z: delta.z },
+  };
+}
+
+function setFingerClose(t) {
+  robotArm.userData.fingers.forEach((f, i) => {
+    const a = (i / 3) * Math.PI * 2;
+    const r = lerp(0.2, 0.08, t);
+    f.position.set(Math.cos(a) * r, Math.sin(a) * r, 0.22);
+  });
+}
+
+function attemptGrappleClose() {
+  if (grappleLocked) return { success: true, metrics: getGrappleMetrics() };
+  const m = getGrappleMetrics();
+  const ok = m.lateralErr < 0.18 && m.depthM > 0.02 && m.depthM < 0.48 && m.tiltDeg < 16;
+  if (ok) {
+    grappleLocked = true;
+    captureAnim = 1;
+    setFingerClose(1);
+    audio.clickCapture();
+    showModal(
+      '抓取锁止',
+      `货运飞船已被 Canadarm2 捕获。\n轴心偏差 ${m.lateralErr.toFixed(3)} m\n深度 ${m.depthM.toFixed(3)} m\n倾角 ${m.tiltDeg.toFixed(1)}°`,
+    );
+    return { success: true, metrics: m };
+  }
+  audio.warnBeep(performance.now());
+  shake = 0.12;
+  return { success: false, metrics: m };
+}
+
+function snapArmForTest() {
+  armJoints[0] = 42;
+  armJoints[1] = -6;
+  armJoints[2] = -70;
+  armJoints[3] = 12;
+  armJoints[4] = 16;
+  armJoints[5] = 0;
+  for (let i = 0; i < 6; i++) {
+    const el = document.getElementById(`arm-j${i}`);
+    if (el) el.value = String(armJoints[i]);
+  }
+  const lee = leePose();
+  cargoShip.quaternion.copy(lee.quat);
+  const tipLocal = cargoShip.userData.pinLocal.clone();
+  const tipWorldOffset = tipLocal.applyQuaternion(cargoShip.quaternion);
+  cargoShip.position.copy(lee.pos).addScaledVector(lee.axis, 0.22).sub(tipWorldOffset);
+  cargoShip.userData.angVel.set(0, 0, 0);
+  cargoShip.userData.linVel.set(0, 0, 0);
+  cargoShip.updateMatrixWorld(true);
+}
+
+function cartesianStep(dx, dy, dz) {
+  const target = leePose().pos.add(new THREE.Vector3(dx, dy, dz));
+  for (let iter = 0; iter < 10; iter++) {
+    const cur = leePose().pos;
+    const err = target.clone().sub(cur);
+    if (err.length() < 0.012) break;
+    const eps = 0.6;
+    const cols = [];
+    for (let j = 0; j < 6; j++) {
+      armJoints[j] += eps;
+      const p = leePose().pos;
+      armJoints[j] -= eps;
+      cols.push(p.sub(cur).multiplyScalar(1 / eps));
+    }
+    const JTJ = [];
+    for (let r = 0; r < 6; r++) {
+      JTJ[r] = [];
+      for (let c = 0; c < 6; c++) {
+        JTJ[r][c] = cols[r].dot(cols[c]) + (r === c ? 0.08 : 0);
+      }
+    }
+    const JTe = cols.map((col) => col.dot(err));
+    const dq = solve6(JTJ, JTe);
+    for (let j = 0; j < 6; j++) armJoints[j] = clamp(armJoints[j] + dq[j] * 0.85, jointMin(j), jointMax(j));
+  }
+  syncArmSliders();
+  applyArmPose();
+}
+
+function jointMin(j) { return [-160, -80, -140, -180, -90, -180][j]; }
+function jointMax(j) { return [160, 80, 20, 180, 90, 180][j]; }
+
+function solve6(A, b) {
+  const n = 6;
+  const M = A.map((row, i) => row.concat([b[i]]));
+  for (let i = 0; i < n; i++) {
+    let piv = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
+    [M[i], M[piv]] = [M[piv], M[i]];
+    const diag = M[i][i] || 1e-8;
+    for (let c = i; c <= n; c++) M[i][c] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = M[r][i];
+      for (let c = i; c <= n; c++) M[r][c] -= f * M[i][c];
+    }
+  }
+  return M.map((row) => row[n]);
+}
+
+function syncArmSliders() {
+  for (let i = 0; i < 6; i++) {
+    const el = document.getElementById(`arm-j${i}`);
+    if (el) el.value = String(armJoints[i].toFixed(1));
+  }
+}
+
+function resetArmMission() {
+  grappleLocked = false;
+  captureAnim = 0;
+  setFingerClose(0);
+  for (let i = 0; i < 6; i++) armJoints[i] = DEFAULT_ARM[i];
+  syncArmSliders();
+  cargoShip.position.set(8.4, 3.4, 4.8);
+  cargoShip.rotation.set(0.2, 0.4, -0.15);
+  cargoShip.userData.angVel.set(0.035, 0.022, -0.018);
+  cargoShip.userData.linVel.set(0.012, -0.006, 0.008);
+  applyArmPose();
+  hideModal();
+}
+
+function setViewMode(mode) {
+  viewMode = mode;
+  document.body.classList.remove('view-cockpit', 'view-external', 'view-top');
+  document.body.classList.add(`view-${mode}`);
+  document.getElementById('btn-view-fp').classList.toggle('active', mode === 'cockpit');
+  document.getElementById('btn-view-ext').classList.toggle('active', mode === 'external');
+  document.getElementById('btn-view-top').classList.toggle('active', mode === 'top');
+  if (mode === 'external') {
+    orbit.enabled = true;
+    camera.position.copy(physics.pos).add(new THREE.Vector3(11, 6.5, 9));
+    orbit.target.set(physics.pos.x * 0.25, physics.pos.y * 0.25, Math.max(2, physics.pos.z * 0.4));
+  } else {
+    orbit.enabled = false;
+  }
+}
+
+function setGameMode(mode) {
+  gameMode = mode;
+  document.body.classList.toggle('mode-arm', mode === 'arm');
+  document.body.classList.toggle('mode-docking', mode === 'docking');
+  document.getElementById('mode-docking').classList.toggle('active', mode === 'docking');
+  document.getElementById('mode-arm').classList.toggle('active', mode === 'arm');
+  document.getElementById('arm-panel').classList.toggle('show', mode === 'arm');
+  document.getElementById('pip-grapple').classList.toggle('show', mode === 'arm');
+  robotArm.visible = mode === 'arm';
+  cargoShip.visible = mode === 'arm';
+  if (mode === 'arm') {
+    setViewMode('external');
+    camera.position.set(11.5, 5.4, 13.2);
+    orbit.target.set(6.2, 2.8, 2.6);
+    applyArmPose();
+  } else {
+    setViewMode('cockpit');
+  }
+}
+
+function autopilotCommand() {
+  const cmd = { transX: 0, transY: 0, transZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
+  const e = physics.getEulerDeg();
+  cmd.rotX = clamp(-e.pitch * 0.11 - physics.angVel.x * 1.6, -1, 1);
+  cmd.rotY = clamp(-e.yaw * 0.11 - physics.angVel.y * 1.6, -1, 1);
+  cmd.rotZ = clamp(-e.roll * 0.11 - physics.angVel.z * 1.6, -1, 1);
+
+  const qInv = physics.quat.clone().invert();
+  const attErr = Math.max(Math.abs(e.pitch), Math.abs(e.yaw), Math.abs(e.roll));
+  const rateErr = physics.angVel.length() * R2D;
+  const attReady = attErr < 1.4 && rateErr < 1.2;
+
+  const worldAcc = new THREE.Vector3(
+    -physics.pos.x * 0.55 - physics.vel.x * 1.7,
+    -physics.pos.y * 0.55 - physics.vel.y * 1.7,
+    0,
+  );
+  const z = physics.pos.z;
+  let vTarget = 0;
+  if (!attReady) vTarget = z > 8 ? -0.04 : 0.0;
+  else if (z > 12) vTarget = -0.55;
+  else if (z > 6) vTarget = -0.32;
+  else if (z > 2.2) vTarget = -0.18;
+  else if (z > 0.55) vTarget = -0.11;
+  else vTarget = -0.07;
+  worldAcc.z = (vTarget - physics.vel.z) * 2.4;
+  if (!attReady) { worldAcc.x *= 0.35; worldAcc.y *= 0.35; }
+
+  const bodyAcc = worldAcc.applyQuaternion(qInv);
+  const aMax = (physics.transForce * (physics.pulseMode === 'fine' ? 0.22 : 1)) * physics.invMass;
+  cmd.transX = clamp(bodyAcc.x / Math.max(aMax, 1e-4), -1, 1);
+  cmd.transY = clamp(bodyAcc.y / Math.max(aMax, 1e-4), -1, 1);
+  cmd.transZ = clamp(bodyAcc.z / Math.max(aMax, 1e-4), -1, 1);
+  return cmd;
+}
+
+function envelopeState(rel, euler, closure) {
+  const lat = Math.max(Math.abs(rel.x), Math.abs(rel.y));
+  const att = Math.max(Math.abs(euler.pitch), Math.abs(euler.yaw), Math.abs(euler.roll));
+  if (rel.z < 3 && (lat > 0.28 || att > 2.4 || closure > 0.28)) return { color: '#e24444', label: '进近包线：红', rank: 2 };
+  if (rel.z < 10 && (lat > 0.45 || att > 4.5 || closure > 0.38)) return { color: '#d6c04a', label: '进近包线：黄', rank: 1 };
+  return { color: '#3dce6a', label: '进近包线：绿', rank: 0 };
+}
+
+function tryDockingContact() {
+  if (IMPLEMENTED_PHASE < 2) return;
+  if (dockingLocked || gameMode !== 'docking') return;
+  if (physics.pos.z > DOCK.maxRange) return;
+  const e = physics.getEulerDeg();
+  const closure = -physics.vel.z;
+  const latOk = Math.abs(physics.pos.x) <= DOCK.maxLat && Math.abs(physics.pos.y) <= DOCK.maxLat;
+  const attOk = Math.abs(e.pitch) <= DOCK.maxAttDeg && Math.abs(e.yaw) <= DOCK.maxAttDeg && Math.abs(e.roll) <= DOCK.maxAttDeg;
+  const speedOk = closure <= DOCK.maxClosure && physics.vel.length() <= 0.28;
+  const softOk = latOk && attOk && speedOk && physics.pos.z <= DOCK.maxRange && physics.pos.z >= -0.02;
+  if (softOk) {
+    dockingLocked = true;
+    dockEvent = 'captured';
+    physics.vel.set(0, 0, 0);
+    physics.angVel.set(0, 0, 0);
+    lastScore = {
+      timeSec: missionStats.time,
+      fuelLeft: physics.fuelKg,
+      maxImpact: Math.max(missionStats.maxImpact, Math.max(0, closure)),
+      precision: Math.max(Math.abs(physics.pos.x), Math.abs(physics.pos.y), Math.abs(e.pitch) / 10, Math.abs(e.yaw) / 10, Math.abs(e.roll) / 10),
+    };
+    audio.clickCapture();
+    showModal(
+      '硬捕获锁止',
+      `对接成功\n耗时 ${lastScore.timeSec.toFixed(1)} s\n剩余燃料 ${lastScore.fuelLeft.toFixed(1)} kg\n最大冲击速度 ${lastScore.maxImpact.toFixed(3)} m/s\n最终对准精度 ${lastScore.precision.toFixed(3)}`,
+      { showArmGo: true },
+    );
+    return;
+  }
+  if (bounceCooldown <= 0 && (physics.pos.z <= 0.08 || closure > 0) && physics.pos.z <= DOCK.maxRange) {
+    bounceCooldown = 1.6;
+    dockEvent = 'bounce';
+    missionStats.maxImpact = Math.max(missionStats.maxImpact, Math.max(closure, physics.vel.length()));
+    physics.pos.z = Math.max(physics.pos.z, 0.28);
+    physics.vel.z = Math.abs(physics.vel.z) * 0.42 + 0.18;
+    physics.vel.x += physics.pos.x * 0.25 + Math.sign(physics.pos.x || 1) * 0.04;
+    physics.vel.y += physics.pos.y * 0.25;
+    shake = 0.42;
+    alertFlash = 1;
+    audio.bump();
+    audio.warnBeep(performance.now());
+    showModal('结构告警 · 碰撞反弹', '超速或偏心撞击对接环。飞船已弹性分离，请修正姿态与横向偏差后重新尝试。', { showRetry: true });
+  }
+}
+
+function readManualCommand() {
+  const cmd = { transX: 0, transY: 0, transZ: 0, rotX: 0, rotY: 0, rotZ: 0 };
+  const on = (code) => keys[code] || rcsHold[code];
+  if (on('KeyW') || rcsHold['rotX-']) cmd.rotX -= 1;
+  if (on('KeyS') || rcsHold['rotX+']) cmd.rotX += 1;
+  if (on('KeyA') || rcsHold['rotY+']) cmd.rotY += 1;
+  if (on('KeyD') || rcsHold['rotY-']) cmd.rotY -= 1;
+  if (on('KeyQ') || rcsHold['rotZ+']) cmd.rotZ += 1;
+  if (on('KeyE') || rcsHold['rotZ-']) cmd.rotZ -= 1;
+  if (on('KeyI') || on('ArrowUp') || rcsHold['transZ-']) cmd.transZ -= 1;
+  if (on('KeyK') || on('ArrowDown') || rcsHold['transZ+']) cmd.transZ += 1;
+  if (on('KeyJ') || on('ArrowLeft') || rcsHold['transX-']) cmd.transX -= 1;
+  if (on('KeyL') || on('ArrowRight') || rcsHold['transX+']) cmd.transX += 1;
+  if (on('KeyU') || rcsHold['transY+']) cmd.transY += 1;
+  if (on('KeyO') || rcsHold['transY-']) cmd.transY -= 1;
+  return cmd;
+}
+
+function commandActive(cmd) {
+  return Math.abs(cmd.transX) + Math.abs(cmd.transY) + Math.abs(cmd.transZ)
+    + Math.abs(cmd.rotX) + Math.abs(cmd.rotY) + Math.abs(cmd.rotZ) > 0.02;
+}
+
+function currentRcsCommand() {
+  const manual = readManualCommand();
+  if (autoPilot && commandActive(manual)) {
+    autoPilot = false;
+    document.getElementById('btn-autopilot').classList.remove('active');
+  }
+  if (autoPilot && !dockingLocked) return autopilotCommand();
+  return manual;
+}
+
+function applyRcsVisual(cmd, thrust) {
+  const lamps = document.querySelectorAll('#thruster-lamps span');
+  lamps.forEach((el) => el.classList.remove('on'));
+  if (thrust > 0) {
+    audio.setHiss(true, clamp(thrust / 2500, 0.25, 1));
+    shake = Math.min(0.035, shake + 0.006);
+    capsule.userData.rcsNodes.forEach((node, i) => {
+      const pl = rcsPlumes[i];
+      const fire =
+        (cmd.transX > 0.05 && node.key === 'xm') || (cmd.transX < -0.05 && node.key === 'xp') ||
+        (cmd.transY > 0.05 && node.key === 'ym') || (cmd.transY < -0.05 && node.key === 'yp') ||
+        (cmd.transZ > 0.05 && node.key === 'zm') || (cmd.transZ < -0.05 && node.key === 'zp') ||
+        (Math.abs(cmd.rotX) > 0.05 && (node.key === 'yp' || node.key === 'ym')) ||
+        (Math.abs(cmd.rotY) > 0.05 && (node.key === 'xp' || node.key === 'xm')) ||
+        (Math.abs(cmd.rotZ) > 0.05 && (node.key === 'xp' || node.key === 'xm' || node.key === 'yp'));
+      pl.visible = !!fire && gameMode === 'docking';
+      pl.material.opacity = 0.28 + Math.random() * 0.22;
+      const lamp = document.querySelector(`#thruster-lamps span[data-k="${node.key}"]`);
+      if (lamp && fire) lamp.classList.add('on');
+    });
+  } else {
+    audio.setHiss(false, 0);
+    rcsPlumes.forEach((p) => { p.visible = false; });
+  }
+}
+
+function syncCapsuleTransform() {
+  capsule.quaternion.copy(physics.quat);
+  const nose = new THREE.Vector3(0, 0, 2.18).applyQuaternion(physics.quat);
+  capsule.position.copy(physics.pos).add(nose);
+  capsule.visible = viewMode !== 'cockpit' || gameMode === 'arm';
+}
+
+function updateCamera() {
+  if (gameMode === 'arm' && viewMode === 'external') {
+    orbit.enabled = true;
+  } else if (viewMode === 'cockpit') {
+    orbit.enabled = false;
+    if (dockingLocked) {
+      camera.up.set(0, 1, 0);
+      camera.position.set(physics.pos.x * 0.2, physics.pos.y * 0.2 + 0.55, Math.max(physics.pos.z, 0.12) + 4.6);
+      camera.lookAt(0, 0.1, -0.4);
+    } else {
+      const back = new THREE.Vector3(0, 0.36, 0.62).applyQuaternion(physics.quat);
+      camera.position.copy(physics.pos).add(back);
+      const look = new THREE.Vector3(0, -0.22, -16).applyQuaternion(physics.quat).add(camera.position);
+      camera.up.set(0, 1, 0).applyQuaternion(physics.quat);
+      camera.lookAt(look);
+    }
+  } else if (viewMode === 'external') {
+    orbit.enabled = true;
+    const focus = gameMode === 'arm'
+      ? physics.pos
+      : new THREE.Vector3(physics.pos.x * 0.25, physics.pos.y * 0.25, Math.max(2, physics.pos.z * 0.4));
+    orbit.target.lerp(focus, 0.08);
+  } else {
+    orbit.enabled = false;
+    camera.up.set(0, 0, -1);
+    camera.position.set(physics.pos.x, physics.pos.y + 22, physics.pos.z);
+    camera.lookAt(0, 0, 0);
+  }
+  if (shake > 0.001) {
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    shake *= 0.86;
+  } else shake = 0;
+}
+
+function updateHud() {
+  const e = physics.getEulerDeg();
+  const rel = physics.relativeToDock();
+  hud.pitch.textContent = `${e.pitch.toFixed(2)}°`;
+  hud.yaw.textContent = `${e.yaw.toFixed(2)}°`;
+  hud.roll.textContent = `${e.roll.toFixed(2)}°`;
+  hud.x.textContent = `${rel.x.toFixed(2)} m`;
+  hud.y.textContent = `${rel.y.toFixed(2)} m`;
+  hud.z.textContent = `${rel.z.toFixed(2)} m`;
+  hud.vx.textContent = `${physics.vel.x.toFixed(3)} m/s`;
+  hud.vy.textContent = `${physics.vel.y.toFixed(3)} m/s`;
+  hud.vz.textContent = `${physics.vel.z.toFixed(3)} m/s`;
+  hud.vel.textContent = `${rel.speed.toFixed(3)} m/s`;
+  const pct = (physics.fuelKg / physics.maxFuel) * 100;
+  hud.fuel.textContent = `${physics.fuelKg.toFixed(1)} kg · ${pct.toFixed(0)}%`;
+  hud.range.textContent = `${rel.rangeM.toFixed(2)} m`;
+  hud.barPitch.style.width = `${clamp(Math.abs(e.pitch) / 12 * 100, 0, 100)}%`;
+  hud.barYaw.style.width = `${clamp(Math.abs(e.yaw) / 12 * 100, 0, 100)}%`;
+  hud.barRoll.style.width = `${clamp(Math.abs(e.roll) / 12 * 100, 0, 100)}%`;
+  hud.barFuel.style.width = `${pct}%`;
+  hud.barRange.style.width = `${clamp((1 - rel.z / 40) * 100, 0, 100)}%`;
+  const env = envelopeState(rel, e, rel.closure);
+  hud.envDot.style.background = env.color;
+  hud.envDot.style.boxShadow = `0 0 8px ${env.color}`;
+  hud.envText.textContent = env.label;
+  hud.modeLabel.textContent = `${autoPilot ? '自动驾驶' : '手动'} · ${physics.pulseMode === 'coarse' ? '粗调' : '精调'} · SAS${physics.sas ? '开' : '关'}`;
+  document.getElementById('btn-pulse-toggle').textContent = `脉冲 F · ${physics.pulseMode === 'coarse' ? '粗调' : '精调'}`;
+  document.getElementById('btn-sas').textContent = `SAS G · ${physics.sas ? '开' : '关'}`;
+  document.getElementById('btn-sas').classList.toggle('active', physics.sas);
+  document.getElementById('btn-autopilot').classList.toggle('active', autoPilot);
+  const box = document.getElementById('target-box');
+  box.style.transform = `translate(-50%, -50%) rotate(${(-e.roll).toFixed(2)}deg) translate(${clamp(-e.yaw * 3, -40, 40)}px, ${clamp(e.pitch * 3, -40, 40)}px)`;
+}
+
+function updateArmReadout() {
+  if (gameMode !== 'arm') return;
+  const m = getGrappleMetrics();
+  const txt = `轴心 ${m.lateralErr.toFixed(3)} m · 深度 ${m.depthM.toFixed(3)} m · 倾角 ${m.tiltDeg.toFixed(1)}°`;
+  document.getElementById('arm-readout').textContent = txt + (grappleLocked ? ' · 已锁止' : '');
+  document.getElementById('pip-metrics').textContent = txt;
+}
+
+function updateCargoShip(dt) {
+  if (grappleLocked) {
+    const lee = leePose();
+    cargoShip.quaternion.copy(lee.quat);
+    const tipWorldOffset = cargoShip.userData.pinLocal.clone().applyQuaternion(cargoShip.quaternion);
+    cargoShip.position.copy(lee.pos).addScaledVector(lee.axis, 0.18).sub(tipWorldOffset);
+    return;
+  }
+  if (gameMode !== 'arm') return;
+  const av = cargoShip.userData.angVel;
+  cargoShip.rotateX(av.x * dt);
+  cargoShip.rotateY(av.y * dt);
+  cargoShip.rotateZ(av.z * dt);
+  cargoShip.position.addScaledVector(cargoShip.userData.linVel, dt);
+  if (cargoShip.position.distanceTo(new THREE.Vector3(8.4, 3.4, 4.8)) > 1.6) {
+    cargoShip.userData.linVel.multiplyScalar(-1);
+  }
+}
+
+function renderGrapplePip() {
+  if (gameMode !== 'arm') return;
+  const lee = leePose();
+  const cam = robotArm.userData.leeCam;
+  const pin = pinPose();
+  cam.up.set(0, 1, 0);
+  cam.lookAt(pin.pos);
+  cam.updateMatrixWorld(true);
+  pipRenderer.render(scene, cam);
+}
+
+function simulationStep(dt) {
+  missionStats.time += dt;
+  if (bounceCooldown > 0) bounceCooldown -= dt;
+  earth.rotation.y += dt * 0.004;
+  if (gameMode === 'docking' && !dockingLocked) {
+    const prevPulse = physics.pulseMode;
+    if (autoPilot) physics.pulseMode = physics.pos.z < 1.0 ? 'fine' : 'coarse';
+    const cmd = currentRcsCommand();
+    const thrust = physics.applyRcs(cmd, dt);
+    physics.pulseMode = prevPulse;
+    applyRcsVisual(cmd, thrust);
+    physics.integrate(dt);
+    missionStats.maxImpact = Math.max(missionStats.maxImpact, Math.max(0, -physics.vel.z));
+    if (physics.pos.z < 8 && -physics.vel.z > 0.16) audio.warnBeep(performance.now());
+    tryDockingContact();
+  } else {
+    applyRcsVisual({ transX: 0, transY: 0, transZ: 0, rotX: 0, rotY: 0, rotZ: 0 }, 0);
+  }
+}
+
+function setAutoPilot(on) {
+  autoPilot = !!on && !dockingLocked && gameMode === 'docking';
+  document.getElementById('btn-autopilot').classList.toggle('active', autoPilot);
+}
+
+function resetDockingMission(overrides) {
+  dockingLocked = false;
+  dockEvent = null;
+  lastScore = null;
+  autoPilot = false;
+  bounceCooldown = 0;
+  alertFlash = 0;
+  missionStats = { time: 0, maxImpact: 0 };
+  physics.reset(overrides);
+  hideModal();
+  document.getElementById('btn-autopilot').classList.remove('active');
+}
+
+function getState() {
+  const e = physics.getEulerDeg();
+  return {
+    mode: gameMode,
+    viewMode,
+    fuelKg: physics.fuelKg,
+    pulseMode: physics.pulseMode,
+    sas: physics.sas,
+    autoPilot,
+    dockingLocked,
+    pos: { x: physics.pos.x, y: physics.pos.y, z: physics.pos.z },
+    vel: { x: physics.vel.x, y: physics.vel.y, z: physics.vel.z },
+    angVel: { x: physics.angVel.x, y: physics.angVel.y, z: physics.angVel.z },
+    att: e,
+    relDock: physics.relativeToDock(),
+    implementedPhase: IMPLEMENTED_PHASE,
+    dockEvent,
+    lastScore,
+    grappleLocked,
+  };
+}
+
+document.getElementById('modal-dismiss').addEventListener('click', hideModal);
+document.getElementById('modal-retry').addEventListener('click', () => resetDockingMission());
+document.getElementById('modal-arm-go').addEventListener('click', () => { hideModal(); setGameMode('arm'); });
+document.getElementById('btn-retry').addEventListener('click', () => {
+  if (gameMode === 'arm') resetArmMission();
+  else resetDockingMission();
+});
+document.getElementById('btn-pulse-toggle').addEventListener('click', () => {
+  physics.pulseMode = physics.pulseMode === 'coarse' ? 'fine' : 'coarse';
+});
+document.getElementById('btn-sas').addEventListener('click', () => { physics.sas = !physics.sas; });
+document.getElementById('mute-btn').addEventListener('click', () => {
+  audio.muted = !audio.muted;
+  audio.setHiss(false, 0);
+  document.getElementById('mute-btn').textContent = audio.muted ? '静音开 M' : '音效 M';
+});
+document.getElementById('btn-view-fp').addEventListener('click', () => setViewMode('cockpit'));
+document.getElementById('btn-view-ext').addEventListener('click', () => setViewMode('external'));
+document.getElementById('btn-view-top').addEventListener('click', () => setViewMode('top'));
+document.getElementById('btn-autopilot').addEventListener('click', () => setAutoPilot(!autoPilot));
+document.getElementById('mode-docking').addEventListener('click', () => setGameMode('docking'));
+document.getElementById('mode-arm').addEventListener('click', () => setGameMode('arm'));
+document.getElementById('btn-grapple-close').addEventListener('click', () => attemptGrappleClose());
+document.getElementById('btn-cartesian').addEventListener('click', () => {
+  cartesianMode = !cartesianMode;
+  document.getElementById('btn-cartesian').classList.toggle('active', cartesianMode);
+});
+document.getElementById('btn-arm-reset').addEventListener('click', resetArmMission);
+
+for (let ji = 0; ji < 6; ji++) {
+  document.getElementById(`arm-j${ji}`).addEventListener('input', (e) => {
+    armJoints[ji] = Number(e.target.value);
+    applyArmPose();
+    updateArmReadout();
+  });
+}
+
+document.querySelectorAll('.cart-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const k = btn.dataset.cart;
+    const step = 0.12;
+    if (k === 'x+') cartesianStep(step, 0, 0);
+    if (k === 'x-') cartesianStep(-step, 0, 0);
+    if (k === 'y+') cartesianStep(0, step, 0);
+    if (k === 'y-') cartesianStep(0, -step, 0);
+    if (k === 'z+') cartesianStep(0, 0, step);
+    if (k === 'z-') cartesianStep(0, 0, -step);
+    if (k === 'hold') {
+      cargoShip.userData.angVel.set(0, 0, 0);
+      cargoShip.userData.linVel.set(0, 0, 0);
+    }
+    updateArmReadout();
+  });
+});
+
+document.querySelectorAll('.rcs-btn').forEach((btn) => {
+  const id = btn.dataset.rcs;
+  const down = (ev) => {
+    ev.preventDefault();
+    audio.ensure();
+    if (id === 'sas') { physics.sas = !physics.sas; return; }
+    if (id === 'fine') { physics.pulseMode = physics.pulseMode === 'coarse' ? 'fine' : 'coarse'; return; }
+    rcsHold[id] = true;
+    btn.classList.add('held');
+  };
+  const up = () => { rcsHold[id] = false; btn.classList.remove('held'); };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointerleave', up);
+  btn.addEventListener('pointercancel', up);
+});
+
+window.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+  if (e.repeat) return;
+  audio.ensure();
+  if (e.code === 'KeyF') document.getElementById('btn-pulse-toggle').click();
+  if (e.code === 'KeyG') document.getElementById('btn-sas').click();
+  if (e.code === 'KeyM') document.getElementById('mute-btn').click();
+  if (e.code === 'KeyP') document.getElementById('btn-autopilot').click();
+  if (e.code === 'KeyR') document.getElementById('btn-retry').click();
+  if (e.code === 'Digit1') setViewMode('cockpit');
+  if (e.code === 'Digit2') setViewMode('external');
+  if (e.code === 'Digit3') setViewMode('top');
+  if (gameMode === 'arm') {
+    if (e.code === 'Space') attemptGrappleClose();
+  }
+});
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('pointerdown', () => audio.ensure(), { once: true });
+
+applyArmPose();
+syncArmSliders();
+robotArm.visible = false;
+cargoShip.visible = false;
+setViewMode('cockpit');
+
+window.__ISS_DOCKING__ = {
+  ready: true,
+  implementedPhase: IMPLEMENTED_PHASE,
+  getState,
+  stepPhysics(dt) {
+    simulationStep(dt);
+    syncCapsuleTransform();
+    if (gameMode === 'arm') updateCargoShip(dt);
+  },
+  fireRcs(cmd, dt) { physics.applyRcs(cmd, dt); },
+  setAutoPilot,
+  resetDockingMission,
+  setGameMode,
+  setViewMode,
+  getGrappleMetrics,
+  attemptGrappleClose,
+  snapArmForTest,
+};
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  simulationStep(dt);
+  syncCapsuleTransform();
+  if (alertFlash > 0) {
+    document.getElementById('alert-flash').style.background = `rgba(255,30,30,${alertFlash * 0.38})`;
+    alertFlash *= 0.88;
+    if (alertFlash < 0.02) {
+      alertFlash = 0;
+      document.getElementById('alert-flash').style.background = 'rgba(255,40,40,0)';
+    }
+  }
+  const blink = Math.sin(now * 0.008) > 0;
+  iss.userData.beacons.forEach((b, i) => {
+    const on = i === 2 ? Math.sin(now * 0.012) > 0.2 : blink;
+    b.material.color.setHex(on ? (i === 1 ? 0x33ff77 : i === 2 ? 0xffffff : 0xff3333) : 0x221111);
+  });
+  if (gameMode === 'arm') {
+    updateCargoShip(dt);
+    updateArmReadout();
+    renderGrapplePip();
+  }
+  updateHud();
+  updateCamera();
+  if (orbit.enabled) orbit.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+  </script>
+</body>
+</html>

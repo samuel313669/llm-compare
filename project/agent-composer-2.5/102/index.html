@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TCPFlow Lab · TCP 拥塞控制与滑动窗口沙盒</title>
+<style>
+:root {
+  --bg: #0a0e14;
+  --panel: #121820;
+  --line: rgba(120, 170, 210, 0.18);
+  --text: #e8f0f8;
+  --muted: #8aa0b8;
+  --accent: #3fd4a8;
+  --accent2: #48b0ff;
+  --warn: #ffb84d;
+  --danger: #ff5c6c;
+  --font: "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  --mono: "Cascadia Code", "Consolas", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: radial-gradient(1200px 600px at 50% -10%, #152030 0%, var(--bg) 55%);
+  color: var(--text);
+  font-family: var(--font);
+}
+
+.app {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 12px 16px 20px;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.brand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.brand-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(72, 176, 255, 0.35), rgba(63, 212, 168, 0.2));
+  border: 1px solid var(--line);
+  box-shadow: 0 0 24px rgba(72, 176, 255, 0.15);
+}
+
+.brand-title {
+  font-weight: 700;
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+}
+
+.brand-title span {
+  color: var(--accent2);
+}
+
+.brand-sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tele-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 12px;
+  min-width: 88px;
+}
+
+.tele-label {
+  display: block;
+  font-size: 0.65rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.tele-value {
+  font-family: var(--mono);
+  font-size: 1rem;
+  color: var(--accent);
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-bottom: 8px;
+  font-size: 0.82rem;
+}
+
+.ctrl-label {
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.ctrl-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.ctrl-range input[type="range"] {
+  width: 100px;
+}
+
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.seg-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  padding: 6px 12px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.8rem;
+}
+
+.seg-btn.is-on {
+  background: rgba(72, 176, 255, 0.22);
+  color: var(--text);
+}
+
+.btn {
+  background: rgba(63, 212, 168, 0.12);
+  border: 1px solid rgba(63, 212, 168, 0.35);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.8rem;
+}
+
+.btn:hover {
+  background: rgba(63, 212, 168, 0.22);
+}
+
+.transport-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-left: auto;
+}
+
+.compare-banner {
+  background: rgba(255, 184, 77, 0.12);
+  border: 1px solid rgba(255, 184, 77, 0.35);
+  color: #ffd9a0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  margin-bottom: 8px;
+}
+
+.viz-upper,
+.viz-lower {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #060a0f;
+  margin-bottom: 8px;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+}
+
+.foot-stats {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"></div>
+      <div class="brand-text">
+        <div class="brand-title">TCPFlow<span>Lab</span></div>
+        <div class="brand-sub">拥塞控制 · 滑动窗口 · 可点杀数据包</div>
+      </div>
+    </div>
+    <div class="telemetry" id="telemetry">
+      <div class="tele-card"><span class="tele-label">cwnd</span><span class="tele-value mono" id="statCwnd">1</span></div>
+      <div class="tele-card"><span class="tele-label">ssthresh</span><span class="tele-value mono" id="statSsthresh">64</span></div>
+      <div class="tele-card"><span class="tele-label">阶段</span><span class="tele-value mono" id="statPhase">SS</span></div>
+      <div class="tele-card"><span class="tele-label">吞吐 (pkg/s)</span><span class="tele-value mono" id="statTput">—</span></div>
+      <div class="tele-card"><span class="tele-label">重传率</span><span class="tele-value mono" id="statRetx">0%</span></div>
+    </div>
+  </header>
+
+  <section class="controls" id="controls">
+    <div class="ctrl-group">
+      <span class="ctrl-label">算法</span>
+      <div class="seg" id="algoSeg">
+        <button type="button" class="seg-btn is-on" data-algo="tahoe">Tahoe</button>
+        <button type="button" class="seg-btn" data-algo="reno">Reno</button>
+        <button type="button" class="seg-btn" data-algo="compare" id="btnCompare">对照提示</button>
+      </div>
+    </div>
+    <label class="ctrl-range">RTT <input type="range" id="rngRtt" min="40" max="400" value="120"><span id="lblRtt" class="mono">120ms</span></label>
+    <label class="ctrl-range">带宽 <input type="range" id="rngBw" min="20" max="200" value="80"><span id="lblBw" class="mono">80 pkt/s</span></label>
+    <label class="ctrl-range">队列 <input type="range" id="rngQueue" min="2" max="20" value="8"><span id="lblQueue" class="mono">8</span></label>
+    <label class="ctrl-range">随机丢包 <input type="range" id="rngDrop" min="0" max="40" value="0"><span id="lblDrop" class="mono">0%</span></label>
+    <button type="button" class="btn" id="btnBurst">突发拥塞</button>
+    <div class="transport-controls">
+      <button type="button" class="btn" id="btnPause">暂停</button>
+      <button type="button" class="btn" id="btnStep">单步</button>
+      <div class="seg" id="speedSeg">
+        <button type="button" class="seg-btn" data-speed="0.5">0.5×</button>
+        <button type="button" class="seg-btn is-on" data-speed="1">1×</button>
+        <button type="button" class="seg-btn" data-speed="2">2×</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="compare-banner" id="compareBanner" hidden>Tahoe：3×DupACK 或 RTO → cwnd=1；Reno：3×DupACK 快恢复（cwnd 减半），仅 RTO 才回到 1。</div>
+
+  <section class="viz-upper">
+    <canvas id="linkCanvas" width="1280" height="420" aria-label="TCP 链路与滑动窗口"></canvas>
+  </section>
+
+  <section class="viz-lower">
+    <canvas id="chartCanvas" width="1280" height="220" aria-label="cwnd 锯齿曲线"></canvas>
+  </section>
+
+  <footer class="foot-stats mono" id="footStats">已发 0 · 已确认 0 · 丢失 0</footer>
+</div>
+<script>
+/* ===== TCP_ENGINE_START ===== */
+(function () {
+  'use strict';
+
+  const TCP_CONST = Object.freeze({
+    MSS: 1,
+    INIT_CWND: 1,
+    INIT_SSTHRESH: 64,
+    MIN_SSTHRESH: 2,
+    INIT_RTO: 0.6,
+    MIN_RTO: 0.2,
+    DUP_ACK_THRESHOLD: 3,
+    MAX_FLIGHT_DISPLAY: 48,
+    MAX_CHART_POINTS: 2400,
+    DEFAULT_RTT: 0.12,
+    DEFAULT_BANDWIDTH: 80,
+    DEFAULT_QUEUE: 8,
+    MAX_EVENTS: 500,
+  });
+
+  function tcpClamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function tcpCreateRng(seed) {
+    let a = (seed >>> 0) || 0xcafebabe;
+    return function () {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  let _uid = 1;
+  function tcpUid() {
+    return _uid++;
+  }
+
+  function tcpPushEvent(sim, type, detail) {
+    sim.events.push({ t: sim.time, type: type, detail: detail || {} });
+    if (sim.events.length > TCP_CONST.MAX_EVENTS) sim.events.shift();
+  }
+
+  function tcpRecordChart(sim, tag) {
+    const pt = {
+      t: sim.time,
+      cwnd: sim.cwnd,
+      ssthresh: sim.ssthresh,
+      phase: sim.ccPhase,
+      tag: tag || null,
+    };
+    sim.chart.push(pt);
+    if (sim.chart.length > TCP_CONST.MAX_CHART_POINTS) sim.chart.shift();
+  }
+
+  class TcpFlowSimulator {
+    constructor(opts) {
+      opts = opts || {};
+      this.rng = tcpCreateRng(opts.seed != null ? opts.seed : Date.now() & 0xffff);
+      this.algorithm = opts.algorithm === 'reno' ? 'reno' : 'tahoe';
+      this.rtt = opts.rtt != null ? opts.rtt : TCP_CONST.DEFAULT_RTT;
+      this.bandwidth = opts.bandwidth != null ? opts.bandwidth : TCP_CONST.DEFAULT_BANDWIDTH;
+      this.queueMax = opts.queueMax != null ? opts.queueMax : TCP_CONST.DEFAULT_QUEUE;
+      this.randomDrop = tcpClamp(opts.randomDrop != null ? opts.randomDrop : 0, 0, 0.8);
+      this.timeScale = 1;
+      this.paused = false;
+      this.time = 0;
+      this.nextSeq = 1;
+      this.sndUna = 0;
+      this.cwnd = TCP_CONST.INIT_CWND;
+      this.ssthresh = opts.ssthresh != null ? opts.ssthresh : TCP_CONST.INIT_SSTHRESH;
+      this.ccPhase = 'ss';
+      this.dupAckCount = 0;
+      this.lastAck = 0;
+      this.rto = TCP_CONST.INIT_RTO;
+      this.rttEstimate = this.rtt;
+      this.rtoTimer = this.rto;
+      this.retxSeq = null;
+      this.retxBlink = 0;
+      this.inFastRecovery = false;
+      this.recoveryExitOn = null;
+
+      this.stats = {
+        sent: 0,
+        acked: 0,
+        lost: 0,
+        retx: 0,
+        dupAcks: 0,
+        bytesDelivered: 0,
+      };
+
+      this.receiverNext = 1;
+      this.receiverBuffer = new Map();
+      this.receiverDupStreak = 0;
+
+      this.routerQueue = [];
+      this.pipeFwd = [];
+      this.pipeBack = [];
+      this.flight = new Map();
+      this.visualPackets = [];
+
+      this.events = [];
+      this.chart = [];
+      this._sendCredit = 0;
+      this._autoRun = opts.autoRun !== false;
+
+      tcpRecordChart(this, 'init');
+      if (this._autoRun) tcpPushEvent(this, 'boot', { algorithm: this.algorithm });
+    }
+
+    setAlgorithm(name) {
+      this.algorithm = name === 'reno' ? 'reno' : 'tahoe';
+      tcpPushEvent(this, 'algo', { algorithm: this.algorithm });
+    }
+
+    configure(partial) {
+      if (partial.rtt != null) this.rtt = Math.max(0.04, partial.rtt);
+      if (partial.bandwidth != null) this.bandwidth = Math.max(4, partial.bandwidth);
+      if (partial.queueMax != null) this.queueMax = Math.max(1, partial.queueMax | 0);
+      if (partial.randomDrop != null) this.randomDrop = tcpClamp(partial.randomDrop, 0, 0.8);
+      if (partial.timeScale != null) this.timeScale = partial.timeScale;
+      if (partial.paused != null) this.paused = !!partial.paused;
+    }
+
+    halfRtt() {
+      return this.rtt * 0.5;
+    }
+
+    flightsCount() {
+      return this.flight.size;
+    }
+
+    canSendNew() {
+      const limit = Math.floor(this.cwnd);
+      const inFlight = this.flightsCount();
+      return inFlight < limit && this.nextSeq - this.sndUna < TCP_CONST.MAX_FLIGHT_DISPLAY;
+    }
+
+    onLossResponse(reason) {
+      const newSs = Math.max(this.cwnd / 2, TCP_CONST.MIN_SSTHRESH);
+      this.ssthresh = newSs;
+      if (this.algorithm === 'reno' && reason === 'dup3') {
+        this.inFastRecovery = true;
+        this.recoveryExitOn = null;
+        this.cwnd = this.ssthresh + TCP_CONST.DUP_ACK_THRESHOLD;
+        this.ccPhase = 'fr';
+        tcpPushEvent(this, 'fast-retransmit', { cwnd: this.cwnd, ssthresh: this.ssthresh });
+        tcpRecordChart(this, 'FR');
+      } else {
+        this.inFastRecovery = false;
+        this.cwnd = TCP_CONST.INIT_CWND;
+        this.ccPhase = 'ss';
+        const tag = reason === 'rto' ? 'RTO' : 'FR-loss';
+        tcpPushEvent(this, reason === 'rto' ? 'timeout' : 'fast-retransmit-tahoe', {
+          cwnd: this.cwnd,
+          ssthresh: this.ssthresh,
+        });
+        tcpRecordChart(this, tag);
+      }
+    }
+
+    fastRetransmit() {
+      let minSeq = null;
+      for (const seq of this.flight.keys()) {
+        if (minSeq == null || seq < minSeq) minSeq = seq;
+      }
+      if (minSeq != null) this.sendDataPacket(minSeq, true);
+    }
+
+    handleAck(ackNum, isDup, dupOrdinal) {
+      if (isDup) {
+        this.stats.dupAcks++;
+        this.dupAckCount++;
+        if (this.dupAckCount === TCP_CONST.DUP_ACK_THRESHOLD) {
+          this.fastRetransmit();
+          this.onLossResponse('dup3');
+          if (this.algorithm === 'reno') {
+            let maxSeq = this.sndUna;
+            for (const s of this.flight.keys()) if (s > maxSeq) maxSeq = s;
+            this.recoveryExitOn = maxSeq;
+          }
+        } else if (this.inFastRecovery && this.algorithm === 'reno') {
+          this.cwnd += TCP_CONST.MSS;
+        }
+        return;
+      }
+
+      if (ackNum <= this.sndUna) return;
+
+      const newlyAcked = ackNum - this.sndUna;
+      this.dupAckCount = 0;
+      this.lastAck = ackNum;
+
+      if (this.inFastRecovery && this.algorithm === 'reno') {
+        if (ackNum >= this.recoveryExitOn || this.recoveryExitOn == null) {
+          this.cwnd = this.ssthresh;
+          this.inFastRecovery = false;
+          this.ccPhase = 'ca';
+          tcpRecordChart(this, 'CA');
+        }
+      } else {
+        for (let i = 0; i < newlyAcked; i++) {
+          if (this.ccPhase === 'ss') {
+            this.cwnd += TCP_CONST.MSS;
+            if (this.cwnd >= this.ssthresh) {
+              this.ccPhase = 'ca';
+              tcpRecordChart(this, 'CA');
+            }
+          } else {
+            this.cwnd += TCP_CONST.MSS / this.cwnd;
+          }
+        }
+      }
+
+      for (let s = this.sndUna + 1; s <= ackNum; s++) {
+        if (this.flight.has(s)) {
+          this.flight.delete(s);
+          this.stats.acked++;
+          this.stats.bytesDelivered++;
+        }
+      }
+      this.sndUna = ackNum;
+      this.rtoTimer = this.rto;
+    }
+
+    sendDataPacket(seq, isRetx) {
+      if (this.flight.has(seq) && !isRetx) return;
+      const uid = tcpUid();
+      const half = this.halfRtt();
+      const pkt = {
+        uid: uid,
+        kind: 'data',
+        seq: seq,
+        isRetx: !!isRetx,
+        born: this.time,
+        arriveRouter: this.time + half * 0.55,
+        arriveReceiver: null,
+        killed: false,
+        x: 0,
+        leg: 'fwd',
+      };
+      this.pipeFwd.push(pkt);
+      this.flight.set(seq, { uid: uid, sentAt: this.time, retx: isRetx });
+      this.stats.sent++;
+      if (isRetx) this.stats.retx++;
+      this.addVisual(pkt);
+    }
+
+    trySend() {
+      const limit = Math.floor(this.cwnd);
+      while (this.flightsCount() < limit && this.nextSeq <= this.sndUna + TCP_CONST.MAX_FLIGHT_DISPLAY) {
+        const seq = this.nextSeq;
+        if (this.flight.has(seq)) {
+          this.nextSeq++;
+          continue;
+        }
+        this.sendDataPacket(seq, false);
+        this.nextSeq++;
+      }
+    }
+
+    enqueueOrDrop(seq) {
+      if (this.routerQueue.length >= this.queueMax) {
+        this.markLost(seq, 'tail-drop');
+        return false;
+      }
+      this.routerQueue.push(seq);
+      return true;
+    }
+
+    markLost(seq, reason) {
+      this.stats.lost++;
+      tcpPushEvent(this, 'loss', { seq: seq, reason: reason });
+      for (const v of this.visualPackets) {
+        if (v.kind === 'data' && v.seq === seq) {
+          v.killed = true;
+          v.lostFx = { t: this.time, reason: reason };
+        }
+      }
+    }
+
+    emitAck(ackNum, isDup) {
+      const uid = tcpUid();
+      const dupOrdinal = isDup ? this.receiverDupStreak : 0;
+      const pkt = {
+        uid: uid,
+        kind: 'ack',
+        ackNum: ackNum,
+        isDup: isDup,
+        dupOrdinal: dupOrdinal,
+        born: this.time,
+        arriveSender: this.time + this.halfRtt(),
+        killed: false,
+        x: 0,
+        leg: 'back',
+      };
+      this.pipeBack.push(pkt);
+      this.addVisual(pkt);
+    }
+
+    receiverOnData(seq) {
+      const cumAck = this.receiverNext - 1;
+      if (seq < this.receiverNext) {
+        this.receiverDupStreak++;
+        this.emitAck(cumAck, true);
+        return;
+      }
+      if (seq > this.receiverNext) {
+        this.receiverBuffer.set(seq, true);
+        this.receiverDupStreak++;
+        this.emitAck(cumAck, true);
+        return;
+      }
+      this.receiverDupStreak = 0;
+      this.receiverNext++;
+      while (this.receiverBuffer.has(this.receiverNext)) {
+        this.receiverBuffer.delete(this.receiverNext);
+        this.receiverNext++;
+      }
+      const ack = this.receiverNext - 1;
+      this.emitAck(ack, false);
+    }
+
+    deliverFwd() {
+      const half = this.halfRtt();
+      const deliver = [];
+      const stay = [];
+      for (const p of this.pipeFwd) {
+        if (p.killed) continue;
+        if (this.time >= p.arriveRouter) {
+          deliver.push(p);
+        } else stay.push(p);
+      }
+      this.pipeFwd = stay;
+      for (const p of deliver) {
+        if (this.randomDrop > 0 && this.rng() < this.randomDrop) {
+          this.markLost(p.seq, 'random');
+          continue;
+        }
+        if (!this.enqueueOrDrop(p.seq)) continue;
+      }
+      const release = [];
+      const hold = [];
+      const bwStep = this.bandwidth * (1 / 60);
+      let released = 0;
+      for (const seq of this.routerQueue) {
+        if (released < bwStep) {
+          release.push(seq);
+          released++;
+        } else hold.push(seq);
+      }
+      this.routerQueue = hold;
+      for (const seq of release) {
+        const arriveRecv = this.time + half * 0.45;
+        const vp = this.visualPackets.find(function (v) {
+          return v.kind === 'data' && v.seq === seq && !v.killed;
+        });
+        if (vp) vp.arriveReceiver = arriveRecv;
+        this._pendingRecv = this._pendingRecv || [];
+        this._pendingRecv.push({ seq: seq, at: arriveRecv });
+      }
+    }
+
+    deliverRecv() {
+      if (!this._pendingRecv) this._pendingRecv = [];
+      const now = this.time;
+      const next = [];
+      for (const item of this._pendingRecv) {
+        if (now >= item.at) this.receiverOnData(item.seq);
+        else next.push(item);
+      }
+      this._pendingRecv = next;
+    }
+
+    deliverBack() {
+      const stay = [];
+      for (const p of this.pipeBack) {
+        if (p.killed) continue;
+        if (this.time >= p.arriveSender) {
+          const isDup = p.isDup;
+          const ackBefore = this.sndUna;
+          if (isDup) {
+            this.handleAck(p.ackNum, true, p.dupOrdinal);
+          } else {
+            this.handleAck(p.ackNum, false, 0);
+          }
+          if (!isDup && p.ackNum > ackBefore) {
+            const sample = this.time - p.born;
+            this.rttEstimate = this.rttEstimate * 0.8 + sample * 0.2;
+            this.rto = Math.max(TCP_CONST.MIN_RTO, this.rttEstimate * 2.5);
+          }
+        } else stay.push(p);
+      }
+      this.pipeBack = stay;
+    }
+
+    addVisual(pkt) {
+      this.visualPackets.push(pkt);
+      if (this.visualPackets.length > 120) {
+        this.visualPackets = this.visualPackets.filter(function (p) {
+          return !p.killed || (p.lostFx && this.time - p.lostFx.t < 1.2);
+        }, this);
+      }
+    }
+
+    killPacket(uid) {
+      for (const p of this.visualPackets) {
+        if (p.uid !== uid) continue;
+        p.killed = true;
+        p.lostFx = { t: this.time, reason: 'click' };
+        if (p.kind === 'data') this.markLost(p.seq, 'click');
+        else p.killed = true;
+        tcpPushEvent(this, 'click-kill', { uid: uid, kind: p.kind });
+        return true;
+      }
+      for (const p of this.pipeFwd) {
+        if (p.uid === uid) {
+          p.killed = true;
+          this.markLost(p.seq, 'click');
+          return true;
+        }
+      }
+      for (const p of this.pipeBack) {
+        if (p.uid === uid) {
+          p.killed = true;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    dropDataSeq(seq) {
+      for (const p of this.pipeFwd) {
+        if (p.seq === seq && !p.killed) {
+          p.killed = true;
+          this.markLost(seq, 'inject');
+          return true;
+        }
+      }
+      const idx = this.routerQueue.indexOf(seq);
+      if (idx >= 0) {
+        this.routerQueue.splice(idx, 1);
+        this.markLost(seq, 'inject');
+        return true;
+      }
+      return false;
+    }
+
+    burstCongestion() {
+      const n = Math.max(2, this.queueMax - 1);
+      for (let i = 0; i < n; i++) {
+        this.enqueueOrDrop(900000 + i);
+      }
+      tcpPushEvent(this, 'burst', { filled: n });
+    }
+
+    step(dt) {
+      if (this.paused) return;
+      const scale = this.timeScale > 0 ? this.timeScale : 1;
+      dt = dt * scale;
+      this.time += dt;
+      this.trySend();
+      this.deliverFwd();
+      this.deliverRecv();
+      this.deliverBack();
+      this.checkRto(dt);
+      if (this.retxBlink > 0) this.retxBlink -= dt;
+      if (this.chart.length === 0 || this.time - this.chart[this.chart.length - 1].t > 0.05) {
+        tcpRecordChart(this, null);
+      }
+      this.updateVisuals(dt);
+    }
+
+    checkRto(dt) {
+      if (this.flight.size === 0) {
+        this.rtoTimer = this.rto;
+        return;
+      }
+      this.rtoTimer -= dt;
+      if (this.rtoTimer > 0) return;
+      let oldest = null;
+      let oldestT = Infinity;
+      for (const [seq, meta] of this.flight) {
+        if (meta.sentAt < oldestT) {
+          oldestT = meta.sentAt;
+          oldest = seq;
+        }
+      }
+      if (oldest != null) {
+        this.onLossResponse('rto');
+        this.fastRetransmit();
+        this.retxSeq = oldest;
+        this.retxBlink = 0.45;
+      }
+      this.rtoTimer = this.rto;
+    }
+
+    updateVisuals(dt) {
+      const half = this.halfRtt();
+      for (const p of this.visualPackets) {
+        if (p.killed && p.lostFx) continue;
+        if (p.kind === 'data') {
+          if (this.time < p.arriveRouter) {
+            p.leg = 'fwd';
+            p.x = (this.time - p.born) / (half * 0.55);
+          } else if (p.arriveReceiver != null && this.time < p.arriveReceiver) {
+            p.leg = 'mid';
+            p.x = (this.time - p.arriveRouter) / (p.arriveReceiver - p.arriveRouter);
+          } else if (p.arriveReceiver != null) {
+            p.leg = 'done';
+            p.x = 1;
+          }
+        } else {
+          p.leg = 'back';
+          p.x = tcpClamp((this.time - p.born) / half, 0, 1);
+        }
+      }
+    }
+
+    snapshot() {
+      return {
+        time: this.time,
+        algorithm: this.algorithm,
+        rtt: this.rtt,
+        bandwidth: this.bandwidth,
+        queueMax: this.queueMax,
+        randomDrop: this.randomDrop,
+        cwnd: this.cwnd,
+        ssthresh: this.ssthresh,
+        ccPhase: this.ccPhase,
+        sndUna: this.sndUna,
+        nextSeq: this.nextSeq,
+        receiverNext: this.receiverNext,
+        dupAckCount: this.dupAckCount,
+        inFastRecovery: this.inFastRecovery,
+        routerQLen: this.routerQueue.length,
+        flight: Array.from(this.flight.keys()).sort(function (a, b) {
+          return a - b;
+        }),
+        stats: Object.assign({}, this.stats),
+        visualPackets: this.visualPackets.map(function (p) {
+          return Object.assign({}, p);
+        }),
+        chartLen: this.chart.length,
+      };
+    }
+
+    windowState() {
+      const winEnd = this.sndUna + Math.max(1, Math.floor(this.cwnd));
+      const cells = [];
+      for (let s = this.sndUna + 1; s <= winEnd + 4; s++) {
+        let state = 'locked';
+        if (s <= this.sndUna) state = 'acked';
+        else if (s <= winEnd) {
+          if (this.flight.has(s)) state = 'flight';
+          else state = 'ready';
+        }
+        if (this.retxSeq === s && this.retxBlink > 0) state = 'retx';
+        cells.push({ seq: s, state: state });
+      }
+      return cells;
+    }
+  }
+
+  globalThis.__TCP_ENGINE_EXPORT__ = {
+    TcpFlowSimulator: TcpFlowSimulator,
+    TCP_CONST: TCP_CONST,
+    tcpClamp: tcpClamp,
+  };
+})();
+/* ===== TCP_ENGINE_END ===== */
+</script>
+<script>
+(function () {
+  'use strict';
+
+  const { TcpFlowSimulator, TCP_CONST } = globalThis.__TCP_ENGINE_EXPORT__;
+  const linkCanvas = document.getElementById('linkCanvas');
+  const chartCanvas = document.getElementById('chartCanvas');
+  const linkCtx = linkCanvas.getContext('2d');
+  const chartCtx = chartCanvas.getContext('2d');
+
+  const sim = new TcpFlowSimulator({ seed: 102, algorithm: 'reno', autoRun: true });
+
+  const particles = [];
+  let hoverUid = null;
+  let lastTputTick = { t: 0, acked: 0 };
+  let displayTput = 0;
+
+  const els = {
+    cwnd: document.getElementById('statCwnd'),
+    ssthresh: document.getElementById('statSsthresh'),
+    phase: document.getElementById('statPhase'),
+    tput: document.getElementById('statTput'),
+    retx: document.getElementById('statRetx'),
+    foot: document.getElementById('footStats'),
+    lblRtt: document.getElementById('lblRtt'),
+    lblBw: document.getElementById('lblBw'),
+    lblQueue: document.getElementById('lblQueue'),
+    lblDrop: document.getElementById('lblDrop'),
+    compareBanner: document.getElementById('compareBanner'),
+    btnPause: document.getElementById('btnPause'),
+  };
+
+  function phaseLabel(p) {
+    return { ss: 'SS', ca: 'CA', fr: 'FR' }[p] || p.toUpperCase();
+  }
+
+  function bindControls() {
+    document.querySelectorAll('#algoSeg .seg-btn[data-algo]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const a = btn.getAttribute('data-algo');
+        if (a === 'compare') {
+          els.compareBanner.hidden = !els.compareBanner.hidden;
+          return;
+        }
+        document.querySelectorAll('#algoSeg .seg-btn[data-algo]').forEach(function (b) {
+          if (b.getAttribute('data-algo') !== 'compare') b.classList.toggle('is-on', b === btn);
+        });
+        sim.setAlgorithm(a);
+      });
+    });
+
+    const rngRtt = document.getElementById('rngRtt');
+    const rngBw = document.getElementById('rngBw');
+    const rngQueue = document.getElementById('rngQueue');
+    const rngDrop = document.getElementById('rngDrop');
+
+    function syncSliders() {
+      sim.configure({
+        rtt: Number(rngRtt.value) / 1000,
+        bandwidth: Number(rngBw.value),
+        queueMax: Number(rngQueue.value),
+        randomDrop: Number(rngDrop.value) / 100,
+      });
+      els.lblRtt.textContent = rngRtt.value + 'ms';
+      els.lblBw.textContent = rngBw.value + ' pkt/s';
+      els.lblQueue.textContent = rngQueue.value;
+      els.lblDrop.textContent = rngDrop.value + '%';
+    }
+    [rngRtt, rngBw, rngQueue, rngDrop].forEach(function (el) {
+      el.addEventListener('input', syncSliders);
+    });
+    syncSliders();
+
+    document.getElementById('btnBurst').addEventListener('click', function () {
+      sim.burstCongestion();
+    });
+
+    els.btnPause.addEventListener('click', function () {
+      sim.configure({ paused: !sim.paused });
+      els.btnPause.textContent = sim.paused ? '继续' : '暂停';
+    });
+
+    document.getElementById('btnStep').addEventListener('click', function () {
+      const was = sim.paused;
+      sim.configure({ paused: false });
+      sim.step(1 / 30);
+      sim.configure({ paused: true });
+      if (!was) sim.configure({ paused: false });
+    });
+
+    document.querySelectorAll('#speedSeg .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        document.querySelectorAll('#speedSeg .seg-btn').forEach(function (b) {
+          b.classList.toggle('is-on', b === btn);
+        });
+        sim.configure({ timeScale: Number(btn.getAttribute('data-speed')) });
+      });
+    });
+  }
+
+  function layout() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (const c of [linkCanvas, chartCanvas]) {
+      const rect = c.getBoundingClientRect();
+      const w = Math.max(640, Math.floor(rect.width * dpr));
+      const h = Math.floor((c === linkCanvas ? 420 : 220) * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+    }
+  }
+
+  function packetScreenPositions() {
+    const w = linkCanvas.width;
+    const h = linkCanvas.height;
+    const yData = h * 0.52;
+    const yAck = h * 0.72;
+    const x0 = w * 0.08;
+    const xR = w * 0.42;
+    const x2 = w * 0.58;
+    const x3 = w * 0.92;
+    const hits = [];
+
+    for (const p of sim.visualPackets) {
+      if (p.killed && p.lostFx) continue;
+      let x = x0;
+      let y = p.kind === 'data' ? yData : yAck;
+      if (p.kind === 'data') {
+        if (p.leg === 'fwd') x = x0 + (xR - x0) * tcpClamp01(p.x);
+        else if (p.leg === 'mid') x = xR + (x2 - xR) * tcpClamp01(p.x);
+        else if (p.leg === 'done') x = x2;
+        else x = x0 + (xR - x0) * tcpClamp01(p.x);
+      } else {
+        x = x3 - (x3 - x0) * tcpClamp01(p.x);
+      }
+      hits.push({ uid: p.uid, x: x, y: y, kind: p.kind, pkt: p });
+    }
+    return hits;
+  }
+
+  function tcpClamp01(v) {
+    return Math.min(1, Math.max(0, v || 0));
+  }
+
+  function spawnLostFx(x, y) {
+    for (let i = 0; i < 14; i++) {
+      particles.push({
+        x: x,
+        y: y,
+        vx: (Math.random() - 0.5) * 120,
+        vy: (Math.random() - 0.5) * 120 - 40,
+        life: 0.9,
+        text: i === 0 ? 'LOST!' : null,
+      });
+    }
+  }
+
+  function drawLink() {
+    const ctx = linkCtx;
+    const w = linkCanvas.width;
+    const h = linkCanvas.height;
+    ctx.fillStyle = '#060a0f';
+    ctx.fillRect(0, 0, w, h);
+
+    const cols = { sender: w * 0.06, router: w * 0.43, recv: w * 0.78 };
+    ctx.font = `${Math.floor(h * 0.045)}px Segoe UI, sans-serif`;
+    ctx.fillStyle = '#8aa0b8';
+    ctx.fillText('发送端 Sender', cols.sender, h * 0.1);
+    ctx.fillText('瓶颈路由器 FIFO', cols.router, h * 0.1);
+    ctx.fillText('接收端 Receiver', cols.recv, h * 0.1);
+
+    drawSeqWindow(ctx, w, h);
+
+    const qy = h * 0.28;
+    const qh = h * 0.12;
+    ctx.strokeStyle = 'rgba(120,170,210,0.35)';
+    ctx.strokeRect(w * 0.38, qy, w * 0.24, qh);
+    const slotW = (w * 0.24) / sim.queueMax;
+    for (let i = 0; i < sim.queueMax; i++) {
+      const sx = w * 0.38 + i * slotW;
+      ctx.strokeRect(sx, qy, slotW, qh);
+      if (i < sim.routerQueue.length) {
+        ctx.fillStyle = 'rgba(72,176,255,0.45)';
+        ctx.fillRect(sx + 1, qy + 1, slotW - 2, qh - 2);
+      }
+    }
+    if (sim.routerQueue.length >= sim.queueMax) {
+      ctx.fillStyle = '#ff5c6c';
+      ctx.fillText('TAIL DROP!', w * 0.38, qy - 6);
+    }
+
+  const bufY = h * 0.18;
+    for (let i = 0; i < 6; i++) {
+      const bx = cols.recv + i * (w * 0.035);
+      ctx.strokeStyle = 'rgba(120,170,210,0.25)';
+      ctx.strokeRect(bx, bufY, w * 0.03, h * 0.06);
+      const seq = sim.receiverNext + 1 + i;
+      if (sim.receiverBuffer.has(seq)) {
+        ctx.fillStyle = 'rgba(255,184,77,0.5)';
+        ctx.fillRect(bx + 1, bufY + 1, w * 0.03 - 2, h * 0.06 - 2);
+      }
+    }
+    ctx.fillStyle = '#6a8098';
+    ctx.font = `${Math.floor(h * 0.032)}px monospace`;
+    ctx.fillText('乱序槽', cols.recv, bufY - 4);
+
+    const hits = packetScreenPositions();
+    for (const hitem of hits) {
+      drawPacket(ctx, hitem.x, hitem.y, hitem.pkt, hitem.uid === hoverUid);
+    }
+
+    for (const pt of particles) {
+      if (pt.text) {
+        ctx.fillStyle = '#ff5c6c';
+        ctx.font = `bold ${Math.floor(h * 0.05)}px sans-serif`;
+        ctx.fillText(pt.text, pt.x, pt.y);
+      }
+      ctx.strokeStyle = '#ff5c6c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pt.x - 8, pt.y - 8);
+      ctx.lineTo(pt.x + 8, pt.y + 8);
+      ctx.moveTo(pt.x + 8, pt.y - 8);
+      ctx.lineTo(pt.x - 8, pt.y + 8);
+      ctx.stroke();
+    }
+
+    if (hoverUid != null) {
+      const ht = hits.find(function (x) {
+        return x.uid === hoverUid;
+      });
+      if (ht) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 1;
+        const s = 14;
+        ctx.beginPath();
+        ctx.moveTo(ht.x - s, ht.y);
+        ctx.lineTo(ht.x + s, ht.y);
+        ctx.moveTo(ht.x, ht.y - s);
+        ctx.lineTo(ht.x, ht.y + s);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawPacket(ctx, x, y, p, hot) {
+    const r = hot ? 16 : 13;
+    ctx.fillStyle = p.kind === 'data' ? '#48b0ff' : '#3fd4a8';
+    if (p.isRetx) ctx.fillStyle = '#ff7a8a';
+    ctx.beginPath();
+    ctx.roundRect(x - r, y - r * 0.65, r * 2, r * 1.3, 6);
+    ctx.fill();
+    ctx.fillStyle = '#041018';
+    ctx.font = 'bold 11px monospace';
+  const label = p.kind === 'data' ? 'Data #' + p.seq : p.isDup ? 'DupACK×' + (p.dupOrdinal || 1) : 'ACK ' + p.ackNum;
+    ctx.fillText(label, x - r + 2, y + 4);
+  }
+
+  function drawSeqWindow(ctx, w, h) {
+    const cells = sim.windowState();
+    const y = h * 0.86;
+    const size = Math.min(28, (w * 0.55) / Math.max(cells.length, 1));
+    let x = w * 0.06;
+    for (const c of cells) {
+      const colors = {
+        acked: '#2fd67a',
+        flight: '#48b0ff',
+        ready: '#3a4455',
+        locked: '#1a202a',
+        retx: '#ff4d5e',
+      };
+      ctx.fillStyle = colors[c.state] || '#333';
+      if (c.state === 'retx' && Math.sin(sim.time * 20) > 0) ctx.fillStyle = '#ff9aa6';
+      ctx.fillRect(x, y, size - 2, size - 2);
+      ctx.fillStyle = '#e8f0f8';
+      ctx.font = '9px monospace';
+      ctx.fillText('#' + c.seq, x + 2, y + size - 6);
+      x += size;
+    }
+  }
+
+  const tagColors = { SS: '#3fd4a8', CA: '#48b0ff', FR: '#ffb84d', RTO: '#ff5c6c', init: '#666' };
+
+  function drawChart() {
+    const ctx = chartCtx;
+    const w = chartCanvas.width;
+    const h = chartCanvas.height;
+    ctx.fillStyle = '#070b10';
+    ctx.fillRect(0, 0, w, h);
+    const pts = sim.chart;
+    if (pts.length < 2) return;
+    const t0 = pts[0].t;
+    const t1 = pts[pts.length - 1].t;
+    const span = Math.max(0.5, t1 - t0);
+    const maxY = Math.max(8, ...pts.map(function (p) {
+      return Math.max(p.cwnd, p.ssthresh);
+    }));
+    function tx(t) {
+      return ((t - t0) / span) * (w - 40) + 30;
+    }
+    function ty(v) {
+      return h - 20 - (v / maxY) * (h - 40);
+    }
+    ctx.strokeStyle = 'rgba(120,170,210,0.15)';
+    for (let i = 0; i <= 4; i++) {
+      const yy = 20 + ((h - 40) * i) / 4;
+      ctx.beginPath();
+      ctx.moveTo(30, yy);
+      ctx.lineTo(w - 10, yy);
+      ctx.stroke();
+    }
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = '#ffb84d';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    pts.forEach(function (p, i) {
+      const x = tx(p.t);
+      const y = ty(p.ssthresh);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#3fd4a8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    pts.forEach(function (p, i) {
+      const x = tx(p.t);
+      const y = ty(p.cwnd);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    pts.forEach(function (p) {
+      if (!p.tag) return;
+      const x = tx(p.t);
+      const y = ty(p.cwnd);
+      ctx.fillStyle = tagColors[p.tag] || '#fff';
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '9px sans-serif';
+      ctx.fillText(p.tag, x + 5, y - 5);
+    });
+    ctx.fillStyle = '#8aa0b8';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('cwnd', 8, 14);
+    ctx.fillStyle = '#ffb84d';
+    ctx.fillText('ssthresh', 50, 14);
+  }
+
+  function updateHud() {
+    const st = sim.stats;
+    els.cwnd.textContent = sim.cwnd.toFixed(1);
+    els.ssthresh.textContent = sim.ssthresh.toFixed(1);
+    els.phase.textContent = phaseLabel(sim.ccPhase);
+    const dt = sim.time - lastTputTick.t;
+    if (dt > 0.4) {
+      displayTput = (st.acked - lastTputTick.acked) / dt;
+      lastTputTick = { t: sim.time, acked: st.acked };
+    }
+    els.tput.textContent = displayTput.toFixed(1);
+    const retxRate = st.sent > 0 ? (st.retx / st.sent) * 100 : 0;
+    els.retx.textContent = retxRate.toFixed(1) + '%';
+    els.foot.textContent =
+      '已发 ' + st.sent + ' · 已确认 ' + st.acked + ' · 丢失 ' + st.lost + ' · DupACK ' + st.dupAcks;
+  }
+
+  function pointerToCanvas(ev, canvas) {
+    const r = canvas.getBoundingClientRect();
+    const sx = canvas.width / r.width;
+    const sy = canvas.height / r.height;
+    return { x: (ev.clientX - r.left) * sx, y: (ev.clientY - r.top) * sy };
+  }
+
+  linkCanvas.addEventListener('mousemove', function (ev) {
+    const pt = pointerToCanvas(ev, linkCanvas);
+    let found = null;
+    for (const h of packetScreenPositions()) {
+      if (Math.hypot(h.x - pt.x, h.y - pt.y) < 20) found = h.uid;
+    }
+    hoverUid = found;
+    linkCanvas.style.cursor = found != null ? 'pointer' : 'crosshair';
+  });
+
+  linkCanvas.addEventListener('mouseleave', function () {
+    hoverUid = null;
+  });
+
+  linkCanvas.addEventListener('click', function (ev) {
+    const pt = pointerToCanvas(ev, linkCanvas);
+    for (const h of packetScreenPositions()) {
+      if (Math.hypot(h.x - pt.x, h.y - pt.y) < 22) {
+        if (sim.killPacket(h.uid)) spawnLostFx(h.x, h.y);
+        break;
+      }
+    }
+  });
+
+  let last = performance.now();
+  function frame(now) {
+    layout();
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (!sim.paused) sim.step(dt);
+    particles.forEach(function (p) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+    });
+    for (let i = particles.length - 1; i >= 0; i--) {
+      if (particles[i].life <= 0) particles.splice(i, 1);
+    }
+    drawLink();
+    drawChart();
+    updateHud();
+    requestAnimationFrame(frame);
+  }
+
+  bindControls();
+  layout();
+  window.addEventListener('resize', layout);
+
+  window.TCPFlowLab = {
+    sim: sim,
+    state: function () {
+      return sim.snapshot();
+    },
+  };
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

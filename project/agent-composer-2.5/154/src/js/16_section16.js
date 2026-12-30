@@ -1,0 +1,17 @@
+// =====
+const WATERFALL_SIZES = [96, 56, 32, 18, 14];
+function renderWaterfall() {  const t0 = performance.now();  const dpr = window.devicePixelRatio || 1;  const wrap = wfCanvas.parentElement;  const cssW = Math.max(640, wrap.clientWidth || 1200);  const cssH = 234;  if (wfCanvas.width !== Math.round(cssW * dpr) || wfCanvas.height !== Math.round(cssH * dpr)) {    wfCanvas.width = Math.round(cssW * dpr);    wfCanvas.height = Math.round(cssH * dpr);    wfCanvas.style.height = cssH + 'px';  }
+  const ctx = wfCtx;  ctx.save();  ctx.scale(dpr, dpr);
+  const paper = getCanvasColor('--bg-paper');  const ink = getCanvasColor('--canvas-glyph-fill');  const muted = getCanvasColor('--ink-muted');  const cyan = getCanvasColor('--accent-cyan');  const verm = getCanvasColor('--accent-vermilion');  const border = getCanvasColor('--border-subtle');
+  ctx.fillStyle = paper;  ctx.fillRect(0, 0, cssW, cssH);
+  const sampleStr = STATE.waterfallText || 'RAGE / TYPE / gorge / Hamburgefonstiv';  const chars = Array.from(sampleStr);
+  // Cache evaluated variable glyphs per unique char in string for sub-millisecond speed!  const evalCache = new Map();  for (const ch of chars) {    if (evalCache.has(ch)) continue;    const src = STATE.glyphs[ch] || STATE.glyphs[ch.toUpperCase()] || DEFAULT_GLYPHS[ch] || DEFAULT_GLYPHS[' '];    evalCache.set(ch, evaluateVariableGlyph(src, STATE.axes));  }
+  let curY = 6;  for (const pxSize of WATERFALL_SIZES) {    const scale = pxSize / METRICS.upm;    const baselineY = curY + pxSize * 0.77;
+    // Size tag (UI metadata label only - all glyphs rendered from real Bezier paths!)    ctx.fillStyle = muted;    ctx.font = '600 10px ui-monospace, monospace';    ctx.textAlign = 'left';    ctx.fillText(`${pxSize}px`, 12, baselineY);
+    if (STATE.waterfallShowGuides) {      ctx.strokeStyle = border;      ctx.lineWidth = 1;      ctx.beginPath();      ctx.moveTo(52, Math.round(baselineY) + 0.5);      ctx.lineTo(cssW - 14, Math.round(baselineY) + 0.5);      ctx.stroke();    }
+    let penX = 56;    for (let i = 0; i < chars.length; i++) {      const ch = chars[i];      const eg = evalCache.get(ch);      if (!eg) continue;
+      if (penX > cssW - 16) break;
+      if (eg.contours.length) {        ctx.save();        traceGlyphToCanvas(ctx, eg, (x) => penX + x * scale, (y) => baselineY - y * scale);        ctx.fillStyle = (ch === STATE.activeKey) ? verm : ink;        ctx.fill(STATE.fillRule);        ctx.restore();      }
+      let kern = 0;      if (i + 1 < chars.length) {        const pair = ch + chars[i + 1];        kern = STATE.kerning[pair] || 0;        if (STATE.waterfallShowGuides && kern !== 0) {          const kx = penX + eg.advanceWidth * scale;          ctx.fillStyle = cyan;          ctx.fillRect(kx + kern * scale, baselineY - pxSize * 0.7, Math.max(1, Math.abs(kern * scale)), 3);        }      }      penX += (eg.advanceWidth + kern) * scale;    }    curY += Math.max(20, pxSize * 0.89 + 5);  }
+  ctx.restore();  const dt = (performance.now() - t0).toFixed(1);  document.getElementById('wf-render-stat').textContent =    `96·56·32·18·14 px · ${chars.length} 字形真矢量 · ${dt}ms`;}
+

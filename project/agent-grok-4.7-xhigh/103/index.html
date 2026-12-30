@@ -1,0 +1,1397 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OSKernel Lab · 进程调度与虚拟内存分页</title>
+  <style>
+    :root {
+      --bg: #070b12;
+      --bg-2: #0c1320;
+      --panel: #111a2b;
+      --panel-2: #172338;
+      --line: #2a3b55;
+      --text: #e6eef8;
+      --muted: #8ea0b8;
+      --cyan: #3ee0c5;
+      --amber: #f5b942;
+      --rose: #ff6b7a;
+      --blue: #7aa2ff;
+      --green: #7ddea0;
+      --idle: #3a465c;
+      --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      --font: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(900px 420px at 12% -10%, rgba(62, 224, 197, 0.12), transparent 55%),
+        radial-gradient(800px 380px at 90% 0%, rgba(122, 162, 255, 0.12), transparent 50%),
+        linear-gradient(180deg, #0a1220, var(--bg));
+      color: var(--text);
+      font-family: var(--font);
+    }
+    button, input, select { font-family: inherit; }
+    .app { max-width: 1480px; margin: 0 auto; padding: 18px 18px 40px; }
+    header.top {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 18px; border: 1px solid var(--line); border-radius: 16px;
+      background: linear-gradient(180deg, rgba(23, 35, 56, 0.95), rgba(17, 26, 43, 0.92));
+      box-shadow: var(--shadow);
+    }
+    .brand { display: flex; flex-direction: column; gap: 4px; }
+    .brand h1 { margin: 0; font-size: 22px; letter-spacing: 0.04em; }
+    .brand p { margin: 0; color: var(--muted); font-size: 13px; }
+    .tabs { display: flex; gap: 8px; }
+    .tab {
+      border: 1px solid var(--line); background: #0e1726; color: var(--text);
+      padding: 10px 14px; border-radius: 999px; cursor: pointer;
+    }
+    .tab.active { background: linear-gradient(180deg, #1d3b4a, #163042); border-color: var(--cyan); color: var(--cyan); }
+    .lab { display: none; margin-top: 16px; }
+    .lab.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: 380px 1fr; gap: 14px; }
+    .grid-2b { display: grid; grid-template-columns: 1.05fr 1fr; gap: 14px; margin-top: 14px; }
+    .card {
+      background: linear-gradient(180deg, rgba(23, 35, 56, 0.96), rgba(14, 22, 36, 0.96));
+      border: 1px solid var(--line); border-radius: 16px; padding: 14px;
+      box-shadow: var(--shadow);
+    }
+    .card h2 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.03em; }
+    .muted { color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn {
+      border: 1px solid var(--line); background: #132033; color: var(--text);
+      border-radius: 10px; padding: 7px 11px; cursor: pointer;
+    }
+    .btn:hover { border-color: var(--cyan); }
+    .btn.primary { background: #163b3a; border-color: #2f8f82; color: var(--cyan); }
+    .btn.warn { background: #3a2d14; border-color: #8a6a22; color: var(--amber); }
+    .btn.danger { background: #3a1b22; border-color: #8a3340; color: #ffb3bb; }
+    .btn.active { outline: 2px solid var(--cyan); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid #24344c; padding: 6px 5px; text-align: center; }
+    th { color: var(--muted); font-weight: 600; }
+    input[type="number"], input[type="text"], select {
+      width: 100%; background: #0c1524; color: var(--text);
+      border: 1px solid var(--line); border-radius: 8px; padding: 5px 6px;
+    }
+    input[type="range"] { width: 140px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      border: 1px solid var(--line); border-radius: 999px; padding: 4px 9px;
+      font-size: 12px; background: #101a2b;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
+    .metric {
+      background: #0d1726; border: 1px solid #24344c; border-radius: 12px; padding: 8px 10px;
+    }
+    .metric b { display: block; font-size: 18px; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .gantt-wrap { overflow: auto; border: 1px solid #24344c; border-radius: 12px; background: #0b1422; padding: 8px; }
+    .gantt-svg { display: block; }
+    .tooltip {
+      position: fixed; z-index: 20; pointer-events: none; display: none;
+      background: #0b1220; border: 1px solid var(--cyan); color: var(--text);
+      padding: 8px 10px; border-radius: 8px; font-size: 12px; box-shadow: var(--shadow);
+      max-width: 260px;
+    }
+    .queues { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+    .qbox { background: #0d1726; border: 1px solid #24344c; border-radius: 10px; padding: 8px; min-height: 74px; }
+    .qbox h3 { margin: 0 0 6px; font-size: 12px; color: var(--amber); }
+    .plist { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pid {
+      border-radius: 8px; padding: 3px 7px; font-size: 12px; color: #081018; font-weight: 700;
+    }
+    .log {
+      margin-top: 8px; max-height: 120px; overflow: auto; background: #0b1422;
+      border: 1px solid #24344c; border-radius: 10px; padding: 8px;
+      font-family: var(--mono); font-size: 12px; color: #c5d4e8;
+    }
+    .bars { display: grid; gap: 6px; }
+    .bar-row { display: grid; grid-template-columns: 64px 1fr 70px; gap: 8px; align-items: center; font-size: 12px; }
+    .bar { height: 10px; background: #1a2740; border-radius: 99px; overflow: hidden; }
+    .bar > span { display: block; height: 100%; background: linear-gradient(90deg, #2bb8a4, #7aa2ff); }
+    .matrix { overflow: auto; }
+    .hl { background: rgba(62, 224, 197, 0.16); }
+    .bad { background: rgba(255, 107, 122, 0.16); }
+    .ok { color: var(--green); }
+    .no { color: var(--rose); }
+    .banner {
+      display: none; margin: 10px 0; padding: 10px 12px; border-radius: 12px;
+      border: 1px solid #8a6a22; background: #2c2412; color: #ffe2a0; font-weight: 600;
+    }
+    .banner.show { display: block; }
+    .pipe { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+    .stage {
+      border: 1px solid #24344c; border-radius: 12px; padding: 10px; background: #0d1726; min-height: 108px;
+    }
+    .stage.on { border-color: var(--cyan); box-shadow: 0 0 0 1px rgba(62, 224, 197, 0.35) inset; }
+    .stage.hit { border-color: var(--green); }
+    .stage.miss { border-color: var(--amber); }
+    .stage.fault { border-color: var(--rose); }
+    .stage h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+    .stage p { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.55; word-break: break-word; }
+    .cmp { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .algo-card { background: #0d1726; border: 1px solid #24344c; border-radius: 12px; padding: 8px; overflow: auto; }
+    .algo-card h3 { margin: 0 0 6px; font-size: 13px; }
+    .cell-hit { color: #0b1a12; background: #7ddea0; font-weight: 700; }
+    .cell-fault { color: #2a0d12; background: #ff8b97; font-weight: 700; }
+    .seq-input { width: 100%; min-height: 58px; resize: vertical; background: #0c1524; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 8px; font-family: var(--mono); }
+    .status { font-size: 12px; color: var(--muted); }
+    .err { color: var(--rose); font-size: 12px; min-height: 16px; }
+    .legend { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+      @media (max-width: 1100px) {
+      .grid-2, .grid-2b, .cmp, .pipe, .metrics { grid-template-columns: 1fr; }
+      header.top { flex-direction: column; align-items: flex-start; }
+    }
+    th, td { white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <h1>OSKernel Lab</h1>
+        <p>操作系统进程调度、银行家死锁避免与虚拟内存分页双实验室 · 纯前端零依赖</p>
+      </div>
+      <div class="tabs">
+        <button class="tab active" id="tab1" type="button">实验室一 · CPU 调度与银行家算法</button>
+        <button class="tab" id="tab2" type="button">实验室二 · 分页 / TLB / 页面置换</button>
+      </div>
+    </header>
+
+    <section class="lab active" id="lab1">
+      <div class="grid-2">
+        <div class="card">
+          <h2>可编辑进程表</h2>
+          <p class="muted">预置 6 个进程。到达时间、Burst、优先级均可改；优先级数值越小越高，仅作展示与并列说明。RR 约定：时间片到期瞬间新到达进程先入队，随后被抢占进程回到队尾。</p>
+          <div class="row" style="margin:8px 0">
+            <button class="btn" id="btnAddProc" type="button">新增进程</button>
+            <button class="btn" id="btnRand" type="button">随机负载</button>
+            <button class="btn warn" id="btnConvoy" type="button">短作业插队用例</button>
+            <button class="btn" id="btnResetProc" type="button">恢复典型 6 进程</button>
+          </div>
+          <div class="matrix">
+            <table id="procTable">
+              <thead>
+                <tr><th>进程</th><th>到达</th><th>Burst</th><th>优先级</th><th></th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="err" id="procErr"></div>
+          <h2 style="margin-top:14px">调度算法</h2>
+          <div class="row" id="algoBtns">
+            <button class="btn active" data-algo="FCFS" type="button">FCFS</button>
+            <button class="btn" data-algo="SJF" type="button">SJF</button>
+            <button class="btn" data-algo="SRTF" type="button">SRTF</button>
+            <button class="btn" data-algo="RR" type="button">RR</button>
+            <button class="btn" data-algo="MLFQ" type="button">MLFQ</button>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <label class="muted">RR 时间片 q = <b id="qLabel">2</b></label>
+            <input id="qSlider" type="range" min="1" max="6" value="2" />
+          </div>
+          <p class="muted" id="algoHint">FCFS：按到达次序非抢占执行，可能出现护航效应。</p>
+          <div class="row" style="margin-top:10px">
+            <button class="btn primary" id="btnPlay" type="button">逐单位播放</button>
+            <button class="btn" id="btnPause" type="button">暂停</button>
+            <button class="btn" id="btnFinish" type="button">瞬间算完</button>
+            <button class="btn" id="btnRewind" type="button">回到 t=0</button>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <label class="muted">播放速度</label>
+            <input id="speedSlider" type="range" min="80" max="800" value="280" />
+            <span class="status" id="clockLabel">t = 0</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>彩色甘特图 · <span id="algoTitle">FCFS</span></h2>
+          <div class="gantt-wrap" id="ganttWrap"></div>
+          <div class="legend" id="ganttLegend"></div>
+          <div class="metrics" id="metricBox"></div>
+          <div class="matrix">
+            <table id="metricTable">
+              <thead>
+                <tr><th>进程</th><th>到达</th><th>服务</th><th>开始</th><th>完成</th><th>周转</th><th>等待</th><th>带权周转</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div id="mlfqPanel" style="display:none">
+            <h2 style="margin-top:12px">MLFQ 三级反馈队列（Q0=1 · Q1=2 · Q2=4）</h2>
+            <p class="muted">新进程进入 Q0；用尽本级时间片则降级。高优先级队列有进程时立即抢占低队列，直观展示降级惩罚。</p>
+            <div class="queues" id="mlfqQueues"></div>
+            <div class="log" id="mlfqLog"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <h2>同数据集全算法对比</h2>
+        <p class="muted">平均周转时间、平均等待时间、平均带权周转时间与 CPU 利用率均由同一进程表即时重算。</p>
+        <div class="matrix">
+          <table id="cmpTable">
+            <thead>
+              <tr><th>算法</th><th>平均周转</th><th>平均等待</th><th>平均带权周转</th><th>CPU 利用率</th><th>上下文切换</th><th>完成时刻</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="bars" id="waitBars" style="margin-top:10px"></div>
+      </div>
+
+      <div class="grid-2b">
+        <div class="card">
+          <h2>银行家算法资源矩阵</h2>
+          <p class="muted">经典安全样例：Available = (3,3,2)，安全序列 P1 → P3 → P4 → P0 → P2。Need = Max − Allocation，Available = Total − ΣAllocation。</p>
+          <div class="row" style="margin-bottom:8px">
+            <label class="muted">Total A/B/C</label>
+            <input id="totA" type="number" min="0" value="10" style="width:64px" />
+            <input id="totB" type="number" min="0" value="5" style="width:64px" />
+            <input id="totC" type="number" min="0" value="7" style="width:64px" />
+            <button class="btn" id="btnBankerReset" type="button">恢复经典矩阵</button>
+          </div>
+          <div class="matrix" id="bankerMats"></div>
+          <div class="err" id="bankerErr"></div>
+        </div>
+        <div class="card">
+          <h2>安全检测与资源请求</h2>
+          <div class="row">
+            <button class="btn primary" id="btnSafety" type="button">运行安全检测</button>
+            <button class="btn" id="btnSafetyStep" type="button">单步探测</button>
+            <button class="btn" id="btnSafetyReset" type="button">复位动画</button>
+          </div>
+          <p class="status" id="safetyStatus" style="margin-top:8px">尚未检测。点击后将逐步高亮 Need 与 Work 比较过程。</p>
+          <div class="log" id="safetyLog"></div>
+          <h2 style="margin-top:12px">发起资源请求</h2>
+          <div class="row">
+            <select id="reqPid" style="width:90px"></select>
+            <input id="reqA" type="number" min="0" value="1" style="width:64px" />
+            <input id="reqB" type="number" min="0" value="0" style="width:64px" />
+            <input id="reqC" type="number" min="0" value="2" style="width:64px" />
+            <button class="btn warn" id="btnReqSafe" type="button">填入安全请求 P1(1,0,2)</button>
+            <button class="btn danger" id="btnReqUnsafe" type="button">填入不安全请求 P4(3,3,0)</button>
+            <button class="btn primary" id="btnRequest" type="button">提交请求</button>
+          </div>
+          <p id="reqResult" class="status" style="margin-top:8px">安全请求会被批准并给出新的安全序列；不安全请求回滚并拒绝，从而避免进入不安全状态。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="lab" id="lab2">
+      <div class="banner" id="beladyBanner"></div>
+      <div class="grid-2">
+        <div class="card">
+          <h2>页号访问序列与参数</h2>
+          <p class="muted">支持自由输入页号。局部性工作集序列与 Belady 序列 `[1,2,3,4,1,2,5,1,2,3,4,5]` 可一键加载。</p>
+          <textarea class="seq-input" id="seqInput">1,2,3,4,1,2,5,1,2,3,4,5</textarea>
+          <div class="row" style="margin-top:8px">
+            <button class="btn" id="btnSeqLocal" type="button">局部性工作集序列</button>
+            <button class="btn warn" id="btnSeqBelady" type="button">Belady 异常序列</button>
+            <button class="btn" id="btnSeqRand" type="button">随机引用串</button>
+            <button class="btn primary" id="btnSeqApply" type="button">应用序列</button>
+          </div>
+          <div class="err" id="seqErr"></div>
+          <div class="row" style="margin-top:10px">
+            <span class="muted">物理页框</span>
+            <button class="btn frameBtn" data-frames="3" type="button">3</button>
+            <button class="btn frameBtn" data-frames="4" type="button">4</button>
+            <button class="btn frameBtn" data-frames="5" type="button">5</button>
+            <button class="btn frameBtn" data-frames="6" type="button">6</button>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <label class="muted">TLB 容量 = <b id="tlbLabel">4</b></label>
+            <input id="tlbSlider" type="range" min="1" max="8" value="4" />
+          </div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn" id="btnVmPrev" type="button">上一步</button>
+            <button class="btn primary" id="btnVmPlay" type="button">分步播放</button>
+            <button class="btn" id="btnVmNext" type="button">下一步</button>
+            <button class="btn" id="btnVmEnd" type="button">跳到末尾</button>
+            <span class="status" id="vmStepLabel">步骤 0 / 0</span>
+          </div>
+          <h2 style="margin-top:14px">虚拟地址</h2>
+          <div class="row">
+            <label class="muted">VA</label>
+            <input id="vaInput" type="text" value="0x0135" style="width:120px" />
+            <button class="btn" id="btnTranslate" type="button">按当前地址转换</button>
+            <button class="btn" id="btnPipeStep" type="button">推进转换阶段</button>
+          </div>
+          <p class="muted">页大小 256B。VPN = VA / 256，Offset = VA % 256。下方流水线展示 TLB 命中亮绿、未命中标黄、缺页标红并回填。</p>
+          <div class="log" id="tlbLog"></div>
+        </div>
+        <div class="card">
+          <h2>当前步地址转换与 TLB / 页表</h2>
+          <div class="metrics" id="vmMetrics"></div>
+          <div class="grid-2b" style="margin-top:0">
+            <div>
+              <h2>TLB 快表</h2>
+              <div class="matrix"><table id="tlbTable"><thead><tr><th>VPN</th><th>PFN</th><th>最近使用</th></tr></thead><tbody></tbody></table></div>
+            </div>
+            <div>
+              <h2>页表（节选）</h2>
+              <div class="matrix"><table id="ptTable"><thead><tr><th>VPN</th><th>Valid</th><th>PFN</th></tr></thead><tbody></tbody></table></div>
+            </div>
+          </div>
+          <p class="muted" id="ematNote" style="margin-top:8px">EMAT 按实测路径累计：TLB 命中 120ns；TLB 未命中但页在内存 220ns；缺页 8,000,220ns。</p>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <h2>分步地址转换动画流程</h2>
+        <p class="muted">当前虚拟地址拆分 → 查询 TLB 快表 → 查询页表有效位 → 缺页中断与置换 → 回填 TLB 并形成物理地址。</p>
+        <div class="pipe" id="pipe"></div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <h2>FIFO / LRU / OPT 同屏置换矩阵</h2>
+        <p class="muted">同一引用串同时喂给三种算法。绿色为命中，红色为缺页。OPT 依据未来最晚再用或不再使用的页面进行置换。</p>
+        <div class="cmp" id="replCmp"></div>
+      </div>
+    </section>
+  </div>
+  <div class="tooltip" id="tip"></div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    const COLORS = ["#3ee0c5", "#f5b942", "#7aa2ff", "#ff7ab6", "#9be37a", "#ff9f6b", "#c4a1ff", "#5ad0ff", "#f28b82", "#80cbc4"];
+    const PAGE_SIZE = 256;
+    const T_TLB = 20, T_MEM = 100, T_FAULT = 8000000;
+    const BELADY = [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5];
+    const LOCALITY = [1, 2, 3, 1, 2, 1, 3, 2, 1, 2, 3, 4, 1, 2, 3, 1, 5, 2, 1, 3];
+    const DEFAULT_PROCS = [
+      { id: 1, name: "P1", arrival: 0, burst: 7, priority: 3 },
+      { id: 2, name: "P2", arrival: 1, burst: 4, priority: 1 },
+      { id: 3, name: "P3", arrival: 2, burst: 9, priority: 4 },
+      { id: 4, name: "P4", arrival: 3, burst: 5, priority: 2 },
+      { id: 5, name: "P5", arrival: 4, burst: 2, priority: 1 },
+      { id: 6, name: "P6", arrival: 6, burst: 6, priority: 3 }
+    ];
+    const CONVOY_PROCS = [
+      { id: 1, name: "P1", arrival: 0, burst: 16, priority: 3 },
+      { id: 2, name: "P2", arrival: 1, burst: 3, priority: 1 },
+      { id: 3, name: "P3", arrival: 2, burst: 3, priority: 1 },
+      { id: 4, name: "P4", arrival: 3, burst: 2, priority: 2 },
+      { id: 5, name: "P5", arrival: 4, burst: 4, priority: 2 },
+      { id: 6, name: "P6", arrival: 5, burst: 3, priority: 1 }
+    ];
+    const BANKER_ALLOC = [[0,1,0],[2,0,0],[3,0,2],[2,1,1],[0,0,2]];
+    const BANKER_MAX = [[7,5,3],[3,2,2],[9,0,2],[2,2,2],[4,3,3]];
+    const BANKER_TOTAL = [10, 5, 7];
+
+    const state = {
+      procs: clone(DEFAULT_PROCS),
+      algo: "FCFS",
+      quantum: 2,
+      playT: 0,
+      playing: false,
+      playTimer: null,
+      speed: 280,
+      sim: null,
+      allSims: null,
+      banker: {
+        total: BANKER_TOTAL.slice(),
+        alloc: clone(BANKER_ALLOC),
+        max: clone(BANKER_MAX),
+        safety: null,
+        step: 0,
+        timer: null
+      },
+      vm: {
+        refs: BELADY.slice(),
+        frames: 3,
+        tlbN: 4,
+        step: 0,
+        playing: false,
+        timer: null,
+        pipeStage: 0,
+        fifo: null,
+        lru: null,
+        opt: null,
+        tlbSim: null
+      }
+    };
+
+    function clone(x) { return JSON.parse(JSON.stringify(x)); }
+    function $(id) { return document.getElementById(id); }
+    function colorOf(id) { return COLORS[(Math.abs(id) - 1) % COLORS.length]; }
+    function fmt(n, d) { return Number(n).toFixed(d == null ? 2 : d); }
+    function byArrivalThenId(a, b) { return a.arrival - b.arrival || a.id - b.id; }
+
+    function cloneProcs(procs) {
+      return procs.map((p) => ({
+        id: p.id, name: p.name, arrival: p.arrival, burst: p.burst, priority: p.priority,
+        remaining: p.burst, start: null, finish: null
+      }));
+    }
+
+    function mergeGantt(slices) {
+      const blocks = [];
+      for (const s of slices) {
+        const last = blocks[blocks.length - 1];
+        if (last && last.pid === s.pid && last.end === s.t) last.end = s.t + 1;
+        else blocks.push({ pid: s.pid, name: s.name, start: s.t, end: s.t + 1, queue: s.queue });
+      }
+      return blocks;
+    }
+
+    function metricsFrom(procs, slices) {
+      const n = procs.length;
+      const rows = procs.map((p) => {
+        const turnaround = (p.finish == null ? 0 : p.finish) - p.arrival;
+        const waiting = turnaround - p.burst;
+        const weighted = p.burst > 0 ? turnaround / p.burst : 0;
+        return {
+          id: p.id, name: p.name, arrival: p.arrival, burst: p.burst,
+          start: p.start, finish: p.finish, turnaround, waiting, weighted
+        };
+      });
+      const last = Math.max(0, ...procs.map((p) => p.finish || 0));
+      const busy = slices.filter((s) => s.pid !== null).length;
+      let ctx = 0, prev = undefined;
+      for (const s of slices) {
+        if (s.pid !== prev) {
+          if (prev !== undefined && prev !== null && s.pid !== null) ctx += 1;
+          prev = s.pid;
+        }
+      }
+      const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+      return {
+        rows, makespan: last, busy,
+        cpuUtil: last > 0 ? busy / last : 0,
+        contextSwitches: ctx,
+        avgTurnaround: n ? sum("turnaround") / n : 0,
+        avgWaiting: n ? sum("waiting") / n : 0,
+        avgWeighted: n ? sum("weighted") / n : 0
+      };
+    }
+
+    function pack(algo, procs, slices, extra) {
+      return Object.assign({
+        algo, procs, slices, gantt: mergeGantt(slices), metrics: metricsFrom(procs, slices)
+      }, extra || {});
+    }
+
+    function pickReady(procs, t, cmp) {
+      const ready = procs.filter((p) => p.arrival <= t && p.remaining > 0);
+      if (!ready.length) return null;
+      ready.sort(cmp);
+      return ready[0];
+    }
+
+    function simulateFCFS(input) {
+      const procs = cloneProcs(input).sort(byArrivalThenId);
+      const slices = [];
+      let t = 0;
+      for (const p of procs) {
+        while (t < p.arrival) { slices.push({ t, pid: null, name: "IDLE" }); t += 1; }
+        p.start = t;
+        for (let i = 0; i < p.burst; i++) { slices.push({ t, pid: p.id, name: p.name }); t += 1; }
+        p.finish = t;
+      }
+      return pack("FCFS", procs, slices);
+    }
+
+    function simulateNonPreempt(input, name, cmp) {
+      const procs = cloneProcs(input);
+      const slices = [];
+      let t = 0, done = 0, guard = 0;
+      const n = procs.length;
+      while (done < n && guard++ < 100000) {
+        const p = pickReady(procs, t, cmp);
+        if (!p) { slices.push({ t, pid: null, name: "IDLE" }); t += 1; continue; }
+        if (p.start === null) p.start = t;
+        while (p.remaining > 0) {
+          slices.push({ t, pid: p.id, name: p.name });
+          p.remaining -= 1; t += 1;
+        }
+        p.finish = t; done += 1;
+      }
+      return pack(name, procs, slices);
+    }
+
+    function simulateSJF(input) {
+      return simulateNonPreempt(input, "SJF", (a, b) => a.burst - b.burst || a.arrival - b.arrival || a.id - b.id);
+    }
+
+    function simulateSRTF(input) {
+      const procs = cloneProcs(input);
+      const slices = [];
+      let t = 0, done = 0, guard = 0, current = null;
+      const n = procs.length;
+      while (done < n && guard++ < 100000) {
+        const cand = pickReady(procs, t, (a, b) => a.remaining - b.remaining || a.arrival - b.arrival || a.id - b.id);
+        if (!cand) { slices.push({ t, pid: null, name: "IDLE" }); t += 1; current = null; continue; }
+        if (!(current && current.remaining > 0 && cand.remaining >= current.remaining)) current = cand;
+        if (current.start === null) current.start = t;
+        slices.push({ t, pid: current.id, name: current.name });
+        current.remaining -= 1; t += 1;
+        if (current.remaining === 0) { current.finish = t; done += 1; current = null; }
+      }
+      return pack("SRTF", procs, slices);
+    }
+
+    function simulateRR(input, quantum) {
+      const q = Math.max(1, quantum | 0);
+      const procs = cloneProcs(input);
+      const pending = procs.slice().sort(byArrivalThenId);
+      const queue = [];
+      const slices = [];
+      const snapshots = [];
+      let t = 0, done = 0, guard = 0, current = null, qleft = 0;
+      const n = procs.length;
+      const enqueueArrivals = (now) => {
+        while (pending.length && pending[0].arrival <= now) queue.push(pending.shift());
+      };
+      enqueueArrivals(0);
+      while (done < n && guard++ < 100000) {
+        if (!current) {
+          if (!queue.length) {
+            if (!pending.length) break;
+            slices.push({ t, pid: null, name: "IDLE" });
+            snapshots.push({ t, running: null, ready: queue.map((p) => p.id), qleft: 0 });
+            t += 1; enqueueArrivals(t); continue;
+          }
+          current = queue.shift();
+          qleft = q;
+          if (current.start === null) current.start = t;
+        }
+        snapshots.push({ t, running: current.id, ready: queue.map((p) => p.id), qleft });
+        slices.push({ t, pid: current.id, name: current.name });
+        current.remaining -= 1; qleft -= 1; t += 1;
+        enqueueArrivals(t);
+        if (current.remaining === 0) { current.finish = t; done += 1; current = null; }
+        else if (qleft === 0) { queue.push(current); current = null; }
+      }
+      return pack("RR", procs, slices, { quantum: q, snapshots });
+    }
+
+    function simulateMLFQ(input) {
+      const QUANTUM = [1, 2, 4];
+      const procs = cloneProcs(input);
+      const pending = procs.slice().sort(byArrivalThenId);
+      const queues = [[], [], []];
+      const level = new Map();
+      const savedQ = new Map();
+      const slices = [];
+      const events = [];
+      const snapshots = [];
+      let t = 0, done = 0, guard = 0, current = null, qleft = 0;
+      const n = procs.length;
+      const admit = (now) => {
+        while (pending.length && pending[0].arrival <= now) {
+          const p = pending.shift();
+          queues[0].push(p); level.set(p.id, 0);
+          events.push({ t: now, type: "admit", pid: p.id, name: p.name, queue: 0 });
+        }
+      };
+      const highest = () => {
+        for (let i = 0; i < 3; i++) if (queues[i].length) return i;
+        return -1;
+      };
+      const snap = () => snapshots.push({
+        t, running: current ? current.id : null,
+        queues: queues.map((q) => q.map((p) => p.id)),
+        level: current ? level.get(current.id) : null,
+        qleft
+      });
+      admit(0);
+      while (done < n && guard++ < 100000) {
+        const hi = highest();
+        if (current) {
+          const lv = level.get(current.id);
+          if (hi !== -1 && hi < lv) {
+            savedQ.set(current.id, qleft);
+            queues[lv].unshift(current);
+            events.push({ t, type: "preempt", pid: current.id, name: current.name, from: lv, to: hi });
+            current = null;
+          }
+        }
+        if (!current) {
+          const lv = highest();
+          if (lv === -1) {
+            if (!pending.length) break;
+            snap();
+            slices.push({ t, pid: null, name: "IDLE" });
+            t += 1; admit(t); continue;
+          }
+          current = queues[lv].shift();
+          qleft = savedQ.has(current.id) ? savedQ.get(current.id) : QUANTUM[lv];
+          savedQ.delete(current.id);
+          if (current.start === null) current.start = t;
+        }
+        const lv = level.get(current.id);
+        snap();
+        slices.push({ t, pid: current.id, name: current.name, queue: lv });
+        current.remaining -= 1; qleft -= 1; t += 1;
+        admit(t);
+        if (current.remaining === 0) {
+          current.finish = t; done += 1;
+          events.push({ t, type: "finish", pid: current.id, name: current.name, queue: lv });
+          current = null;
+        } else if (qleft === 0) {
+          const next = Math.min(2, lv + 1);
+          events.push({ t, type: next !== lv ? "demote" : "requeue", pid: current.id, name: current.name, from: lv, to: next, queue: lv });
+          level.set(current.id, next);
+          queues[next].push(current);
+          current = null;
+        }
+      }
+      return pack("MLFQ", procs, slices, { events, quantum: QUANTUM, snapshots });
+    }
+
+    function simulateAlgo(algo, procs, quantum) {
+      if (algo === "FCFS") return simulateFCFS(procs);
+      if (algo === "SJF") return simulateSJF(procs);
+      if (algo === "SRTF") return simulateSRTF(procs);
+      if (algo === "RR") return simulateRR(procs, quantum);
+      return simulateMLFQ(procs);
+    }
+
+    function simulateAll(procs, quantum) {
+      return {
+        FCFS: simulateFCFS(procs),
+        SJF: simulateSJF(procs),
+        SRTF: simulateSRTF(procs),
+        RR: simulateRR(procs, quantum),
+        MLFQ: simulateMLFQ(procs)
+      };
+    }
+
+    function vecLE(a, b) { return a.every((v, i) => v <= b[i]); }
+    function vecAdd(a, b) { return a.map((v, i) => v + b[i]); }
+    function vecSub(a, b) { return a.map((v, i) => v - b[i]); }
+    function bankerNeed(max, alloc) { return max.map((row, i) => row.map((v, j) => v - alloc[i][j])); }
+    function bankerAvailable(total, alloc) {
+      const sum = [0, 0, 0];
+      alloc.forEach((r) => { sum[0] += r[0]; sum[1] += r[1]; sum[2] += r[2]; });
+      return vecSub(total, sum);
+    }
+
+    function bankerSafety(available, alloc, max, names) {
+      const n = alloc.length;
+      const need = bankerNeed(max, alloc);
+      const work = available.slice();
+      const finish = Array(n).fill(false);
+      const sequence = [];
+      const steps = [{ type: "init", work: work.slice(), finish: finish.slice(), text: "初始化 Work = Available = (" + work.join(",") + ")" }];
+      let last = -1, guard = 0;
+      while (sequence.length < n && guard++ < n * n + 8) {
+        let found = false;
+        for (let k = 1; k <= n; k++) {
+          const i = (last + k) % n;
+          const can = !finish[i] && vecLE(need[i], work);
+          steps.push({
+            type: "probe", i, name: names[i], need: need[i].slice(), work: work.slice(), can,
+            finish: finish.slice(),
+            text: "探测 " + names[i] + "：Need=(" + need[i].join(",") + ") ≤ Work=(" + work.join(",") + ") ？" + (finish[i] ? " 已完成" : (can ? " 是" : " 否"))
+          });
+          if (can) {
+            for (let j = 0; j < work.length; j++) work[j] += alloc[i][j];
+            finish[i] = true; sequence.push(i); last = i; found = true;
+            steps.push({
+              type: "run", i, name: names[i], work: work.slice(), finish: finish.slice(), sequence: sequence.slice(),
+              text: names[i] + " 可执行并释放资源，Work ← (" + work.join(",") + ")，序列 " + sequence.map((x) => names[x]).join(" → ")
+            });
+            break;
+          }
+        }
+        if (!found) break;
+      }
+      const safe = sequence.length === n;
+      steps.push({
+        type: "done", safe, sequence: sequence.slice(), work: work.slice(),
+        text: safe ? ("系统安全，安全序列 " + sequence.map((x) => names[x]).join(" → ")) : "找不到更多可执行进程，系统处于不安全状态"
+      });
+      return { safe, sequence, namesSeq: sequence.map((i) => names[i]), need, steps, work };
+    }
+
+    function bankerRequest(available, alloc, max, pid, request, names) {
+      const need = bankerNeed(max, alloc);
+      if (request.some((v) => v < 0)) return { ok: false, reason: "请求向量不能为负" };
+      if (!vecLE(request, need[pid])) return { ok: false, reason: names[pid] + " 请求超过 Need=(" + need[pid].join(",") + ")，拒绝" };
+      if (!vecLE(request, available)) return { ok: false, reason: "请求超过 Available=(" + available.join(",") + ")，进程等待" };
+      const avail2 = vecSub(available, request);
+      const alloc2 = clone(alloc);
+      alloc2[pid] = vecAdd(alloc2[pid], request);
+      const safety = bankerSafety(avail2, alloc2, max, names);
+      if (!safety.safe) return { ok: false, reason: "试分配后不存在安全序列，回滚并拒绝，防止死锁", safety, avail2, alloc2 };
+      return { ok: true, reason: "试分配后仍安全，批准请求。新安全序列 " + safety.namesSeq.join(" → "), safety, available: avail2, alloc: alloc2 };
+    }
+
+    function padFrames(frames, n) {
+      const out = frames.slice();
+      while (out.length < n) out.push(null);
+      return out;
+    }
+
+    function simulateFIFO(refs, framesN) {
+      const frames = [], queue = [], history = [];
+      let faults = 0;
+      for (let i = 0; i < refs.length; i++) {
+        const page = refs[i];
+        const hit = frames.includes(page);
+        let evicted = null;
+        if (!hit) {
+          faults += 1;
+          if (frames.length < framesN) { frames.push(page); queue.push(page); }
+          else {
+            evicted = queue.shift();
+            frames[frames.indexOf(evicted)] = page;
+            queue.push(page);
+          }
+        }
+        history.push({ i, page, hit, fault: !hit, evicted, frames: padFrames(frames, framesN) });
+      }
+      return { algo: "FIFO", faults, hits: refs.length - faults, history, faultRate: refs.length ? faults / refs.length : 0 };
+    }
+
+    function simulateLRU(refs, framesN) {
+      const frames = [], recency = [], history = [];
+      let faults = 0;
+      for (let i = 0; i < refs.length; i++) {
+        const page = refs[i];
+        const hit = frames.includes(page);
+        let evicted = null;
+        if (hit) {
+          recency.splice(recency.indexOf(page), 1);
+          recency.push(page);
+        } else {
+          faults += 1;
+          if (frames.length < framesN) { frames.push(page); recency.push(page); }
+          else {
+            evicted = recency.shift();
+            frames[frames.indexOf(evicted)] = page;
+            recency.push(page);
+          }
+        }
+        history.push({ i, page, hit, fault: !hit, evicted, frames: padFrames(frames, framesN) });
+      }
+      return { algo: "LRU", faults, hits: refs.length - faults, history, faultRate: refs.length ? faults / refs.length : 0 };
+    }
+
+    function simulateOPT(refs, framesN) {
+      const frames = [], history = [];
+      let faults = 0;
+      for (let i = 0; i < refs.length; i++) {
+        const page = refs[i];
+        const hit = frames.includes(page);
+        let evicted = null;
+        if (!hit) {
+          faults += 1;
+          if (frames.length < framesN) frames.push(page);
+          else {
+            let victimIdx = 0, farthest = -1;
+            for (let f = 0; f < frames.length; f++) {
+              let next = Infinity;
+              for (let k = i + 1; k < refs.length; k++) if (refs[k] === frames[f]) { next = k; break; }
+              if (next > farthest) { farthest = next; victimIdx = f; }
+            }
+            evicted = frames[victimIdx];
+            frames[victimIdx] = page;
+          }
+        }
+        history.push({ i, page, hit, fault: !hit, evicted, frames: padFrames(frames, framesN) });
+      }
+      return { algo: "OPT", faults, hits: refs.length - faults, history, faultRate: refs.length ? faults / refs.length : 0 };
+    }
+
+    function simulateTLBPath(refs, framesN, tlbN, repl) {
+      const tlb = [];
+      let stamp = 0, tlbHit = 0, tlbMiss = 0, time = 0;
+      const steps = [];
+      for (let i = 0; i < refs.length; i++) {
+        const vpn = refs[i];
+        const offset = (i * 37 + 13) % PAGE_SIZE;
+        const va = vpn * PAGE_SIZE + offset;
+        const rec = repl.history[i];
+        stamp += 1;
+        let hitTLB = false, pfn = null;
+        const tlbIdx = tlb.findIndex((e) => e.vpn === vpn);
+        const pageResident = rec.frames.includes(vpn) && !rec.fault ? true : rec.hit;
+        if (tlbIdx >= 0 && rec.hit) {
+          hitTLB = true; tlbHit += 1; pfn = tlb[tlbIdx].pfn; tlb[tlbIdx].stamp = stamp;
+        } else {
+          tlbMiss += 1;
+          if (rec.evicted !== null && rec.evicted !== undefined) {
+            const ev = tlb.findIndex((e) => e.vpn === rec.evicted);
+            if (ev >= 0) tlb.splice(ev, 1);
+          }
+          pfn = rec.frames.indexOf(vpn);
+          if (tlb.length >= tlbN) {
+            tlb.sort((a, b) => a.stamp - b.stamp);
+            tlb.shift();
+          }
+          const exist = tlb.findIndex((e) => e.vpn === vpn);
+          if (exist >= 0) tlb.splice(exist, 1);
+          tlb.push({ vpn, pfn, stamp });
+        }
+        let cost;
+        if (hitTLB) cost = T_TLB + T_MEM;
+        else if (!rec.fault) cost = T_TLB + T_MEM + T_MEM;
+        else cost = T_TLB + T_MEM + T_FAULT + T_MEM;
+        time += cost;
+        steps.push({
+          i, va, vpn, offset, hitTLB, fault: rec.fault, pfn, pa: pfn * PAGE_SIZE + offset,
+          frames: rec.frames.slice(), tlb: tlb.map((e) => ({ vpn: e.vpn, pfn: e.pfn, stamp: e.stamp })),
+          cost, evicted: rec.evicted, pageResident
+        });
+      }
+      return {
+        tlbHit, tlbMiss, tlbHitRate: refs.length ? tlbHit / refs.length : 0,
+        emat: refs.length ? time / refs.length : 0, steps
+      };
+    }
+
+    function parseSeq(text) {
+      const parts = String(text).split(/[^0-9]+/).filter(Boolean).map((x) => parseInt(x, 10));
+      if (!parts.length) throw new Error("引用串为空");
+      if (parts.some((n) => n < 0 || n > 15)) throw new Error("页号必须在 0..15");
+      return parts;
+    }
+
+    function validateProcs(procs) {
+      if (!procs.length) return "至少保留 1 个进程";
+      for (const p of procs) {
+        if (!Number.isFinite(p.arrival) || p.arrival < 0) return p.name + " 到达时间非法";
+        if (!Number.isFinite(p.burst) || p.burst < 1) return p.name + " Burst 必须 ≥ 1";
+        if (!Number.isFinite(p.priority) || p.priority < 1) return p.name + " 优先级必须 ≥ 1";
+      }
+      return "";
+    }
+
+    function recomputeSchedule(keepPlay) {
+      const err = validateProcs(state.procs);
+      $("procErr").textContent = err;
+      if (err) return;
+      state.allSims = simulateAll(state.procs, state.quantum);
+      state.sim = state.allSims[state.algo];
+      if (!keepPlay) state.playT = state.sim.metrics.makespan;
+      if (state.playT > state.sim.metrics.makespan) state.playT = state.sim.metrics.makespan;
+      renderSchedule();
+    }
+
+    function renderProcTable() {
+      const tb = $("procTable").querySelector("tbody");
+      tb.innerHTML = state.procs.map((p, idx) => (
+        "<tr>" +
+        "<td><span class='chip'><i class='dot' style='background:" + colorOf(p.id) + "'></i>" + p.name + "</span></td>" +
+        "<td><input data-k='arrival' data-i='" + idx + "' type='number' min='0' value='" + p.arrival + "'></td>" +
+        "<td><input data-k='burst' data-i='" + idx + "' type='number' min='1' value='" + p.burst + "'></td>" +
+        "<td><input data-k='priority' data-i='" + idx + "' type='number' min='1' value='" + p.priority + "'></td>" +
+        "<td><button class='btn danger' data-del='" + idx + "' type='button'>删</button></td>" +
+        "</tr>"
+      )).join("");
+    }
+
+    function renderGantt() {
+      const sim = state.sim;
+      const wrap = $("ganttWrap");
+      if (!sim) { wrap.innerHTML = ""; return; }
+      const makespan = Math.max(1, sim.metrics.makespan);
+      const unit = makespan > 40 ? 18 : (makespan > 24 ? 22 : 28);
+      const labelEvery = makespan > 40 ? 5 : (makespan > 20 ? 2 : 1);
+      const left = 46, top = 28, rowH = 36;
+      const width = left + makespan * unit + 16;
+      const height = top + rowH + 28;
+      const tShow = state.playT;
+      let svg = "<svg class='gantt-svg' width='" + width + "' height='" + height + "' viewBox='0 0 " + width + " " + height + "'>";
+      svg += "<rect x='0' y='0' width='" + width + "' height='" + height + "' fill='#0b1422'/>";
+      for (let t = 0; t <= makespan; t++) {
+        const x = left + t * unit;
+        svg += "<line x1='" + x + "' y1='" + (top - 8) + "' x2='" + x + "' y2='" + (top + rowH) + "' stroke='#24344c'/>";
+        if (t % labelEvery === 0 || t === makespan) svg += "<text x='" + x + "' y='16' fill='#8ea0b8' font-size='10' text-anchor='middle'>" + t + "</text>";
+      }
+      svg += "<text x='8' y='" + (top + 22) + "' fill='#8ea0b8' font-size='12'>CPU</text>";
+      sim.gantt.forEach((b) => {
+        if (b.start >= tShow) return;
+        const visEnd = Math.min(b.end, tShow);
+        const x = left + b.start * unit;
+        const w = Math.max(1, (visEnd - b.start) * unit - 2);
+        const fill = b.pid == null ? "#3a465c" : colorOf(b.pid);
+        svg += "<rect class='gblk' data-start='" + b.start + "' data-end='" + b.end + "' data-name='" + b.name + "' data-pid='" + (b.pid == null ? "" : b.pid) + "' x='" + (x + 1) + "' y='" + top + "' width='" + w + "' height='" + (rowH - 8) + "' rx='5' fill='" + fill + "'></rect>";
+        if (w > 18) svg += "<text x='" + (x + w / 2) + "' y='" + (top + 18) + "' text-anchor='middle' font-size='11' fill='#081018' font-weight='700'>" + b.name + "</text>";
+      });
+      const px = left + tShow * unit;
+      svg += "<line x1='" + px + "' y1='" + (top - 10) + "' x2='" + px + "' y2='" + (top + rowH) + "' stroke='#f5b942' stroke-width='2'/>";
+      svg += "</svg>";
+      wrap.innerHTML = svg;
+      wrap.querySelectorAll(".gblk").forEach((el) => {
+        el.addEventListener("mousemove", (ev) => {
+          const tip = $("tip");
+          const start = el.getAttribute("data-start");
+          const end = el.getAttribute("data-end");
+          const name = el.getAttribute("data-name");
+          tip.style.display = "block";
+          tip.style.left = (ev.clientX + 12) + "px";
+          tip.style.top = (ev.clientY + 12) + "px";
+          tip.innerHTML = "<b>" + name + "</b><br>开始 " + start + " → 结束 " + end +
+            "<br>持续 " + (end - start) + " 单位<br>全程上下文切换 " + sim.metrics.contextSwitches + " 次";
+        });
+        el.addEventListener("mouseleave", () => { $("tip").style.display = "none"; });
+      });
+      $("ganttLegend").innerHTML = state.procs.map((p) =>
+        "<span class='chip'><i class='dot' style='background:" + colorOf(p.id) + "'></i>" + p.name + "</span>"
+      ).join("") + "<span class='chip'><i class='dot' style='background:#3a465c'></i>IDLE</span>";
+    }
+
+    function renderMetrics() {
+      const m = state.sim.metrics;
+      $("metricBox").innerHTML = [
+        ["平均周转", fmt(m.avgTurnaround)],
+        ["平均等待", fmt(m.avgWaiting)],
+        ["平均带权周转", fmt(m.avgWeighted)],
+        ["CPU 利用率", fmt(m.cpuUtil * 100, 1) + "%"]
+      ].map((x) => "<div class='metric'><span class='muted'>" + x[0] + "</span><b>" + x[1] + "</b></div>").join("");
+      $("metricTable").querySelector("tbody").innerHTML = m.rows.map((r) =>
+        "<tr><td>" + r.name + "</td><td>" + r.arrival + "</td><td>" + r.burst + "</td><td>" +
+        (r.start == null ? "-" : r.start) + "</td><td>" + (r.finish == null ? "-" : r.finish) + "</td><td>" +
+        r.turnaround + "</td><td>" + r.waiting + "</td><td>" + fmt(r.weighted) + "</td></tr>"
+      ).join("");
+      $("clockLabel").textContent = "t = " + state.playT + " / " + m.makespan + " · 切换 " + m.contextSwitches + " 次";
+    }
+
+    function renderCompare() {
+      const all = state.allSims;
+      const names = ["FCFS", "SJF", "SRTF", "RR", "MLFQ"];
+      $("cmpTable").querySelector("tbody").innerHTML = names.map((k) => {
+        const m = all[k].metrics;
+        return "<tr" + (k === state.algo ? " class='hl'" : "") + "><td>" + k + (k === "RR" ? "(q=" + state.quantum + ")" : "") +
+          "</td><td>" + fmt(m.avgTurnaround) + "</td><td>" + fmt(m.avgWaiting) + "</td><td>" + fmt(m.avgWeighted) +
+          "</td><td>" + fmt(m.cpuUtil * 100, 1) + "%</td><td>" + m.contextSwitches + "</td><td>" + m.makespan + "</td></tr>";
+      }).join("");
+      const maxW = Math.max(0.01, ...names.map((k) => all[k].metrics.avgWaiting));
+      $("waitBars").innerHTML = names.map((k) => {
+        const w = all[k].metrics.avgWaiting;
+        return "<div class='bar-row'><span>" + k + "</span><div class='bar'><span style='width:" + (w / maxW * 100) + "%'></span></div><span>" + fmt(w) + "</span></div>";
+      }).join("");
+    }
+
+    function renderMLFQ() {
+      const panel = $("mlfqPanel");
+      if (state.algo !== "MLFQ") { panel.style.display = "none"; return; }
+      panel.style.display = "block";
+      const sim = state.sim;
+      const snap = (sim.snapshots || []).filter((s) => s.t < state.playT).pop() || { queues: [[], [], []], running: null, level: null, qleft: 0 };
+      const titles = ["Q0 最高优先 · q=1", "Q1 · q=2", "Q2 最低优先 · q=4"];
+      $("mlfqQueues").innerHTML = titles.map((title, i) => {
+        const ids = (snap.queues[i] || []).slice();
+        if (snap.running != null && snap.level === i) ids.unshift(snap.running);
+        const chips = ids.map((id) => {
+          const p = state.procs.find((x) => x.id === id);
+          const run = snap.running === id ? " · RUN" : "";
+          return "<span class='pid' style='background:" + colorOf(id) + "'>" + (p ? p.name : id) + run + "</span>";
+        }).join("") || "<span class='muted'>空</span>";
+        return "<div class='qbox'><h3>" + title + "</h3><div class='plist'>" + chips + "</div></div>";
+      }).join("");
+      const evs = (sim.events || []).filter((e) => e.t <= state.playT).slice(-12);
+      $("mlfqLog").innerHTML = evs.map((e) => {
+        if (e.type === "admit") return "t=" + e.t + "  " + e.name + " 进入 Q0";
+        if (e.type === "demote") return "t=" + e.t + "  " + e.name + " 用尽 Q" + e.from + " 时间片 → 降级到 Q" + e.to;
+        if (e.type === "preempt") return "t=" + e.t + "  Q" + e.to + " 抢占，" + e.name + " 回到 Q" + e.from;
+        if (e.type === "finish") return "t=" + e.t + "  " + e.name + " 完成";
+        return "t=" + e.t + "  " + e.name + " 在 Q" + e.queue + " 重新排队";
+      }).join("<br>") || "等待调度事件…";
+    }
+
+    function renderSchedule() {
+      $("algoTitle").textContent = state.algo + (state.algo === "RR" ? " · q=" + state.quantum : "");
+      renderGantt();
+      renderMetrics();
+      renderCompare();
+      renderMLFQ();
+    }
+
+    function bankerNames() { return state.banker.alloc.map((_, i) => "P" + i); }
+
+    function renderBanker() {
+      const b = state.banker;
+      const avail = bankerAvailable(b.total, b.alloc);
+      const need = bankerNeed(b.max, b.alloc);
+      const names = bankerNames();
+      let html = "<table><thead><tr><th>进程</th><th>Allocation A B C</th><th>Max A B C</th><th>Need A B C</th></tr></thead><tbody>";
+      names.forEach((name, i) => {
+        html += "<tr data-bi='" + i + "'><td>" + name + "</td>";
+        html += "<td>" + [0,1,2].map((j) => "<input data-mat='alloc' data-i='" + i + "' data-j='" + j + "' type='number' min='0' value='" + b.alloc[i][j] + "' style='width:46px;display:inline-block;margin:0 2px'>").join("") + "</td>";
+        html += "<td>" + [0,1,2].map((j) => "<input data-mat='max' data-i='" + i + "' data-j='" + j + "' type='number' min='0' value='" + b.max[i][j] + "' style='width:46px;display:inline-block;margin:0 2px'>").join("") + "</td>";
+        html += "<td>" + need[i].join(" ") + "</td></tr>";
+      });
+      html += "</tbody></table>";
+      html += "<p class='muted'>Available = (" + avail.join(", ") + ")</p>";
+      $("bankerMats").innerHTML = html;
+      $("reqPid").innerHTML = names.map((n, i) => "<option value='" + i + "'>" + n + "</option>").join("");
+      const err = [];
+      if (avail.some((v) => v < 0)) err.push("Allocation 总和超过 Total，Available 为负");
+      b.alloc.forEach((r, i) => r.forEach((v, j) => { if (v > b.max[i][j]) err.push(names[i] + " Allocation 超过 Max"); }));
+      $("bankerErr").textContent = err[0] || "";
+    }
+
+    function highlightBankerRow(i, cls) {
+      $("bankerMats").querySelectorAll("tr[data-bi]").forEach((tr) => tr.classList.remove("hl", "bad"));
+      if (i == null) return;
+      const tr = $("bankerMats").querySelector("tr[data-bi='" + i + "']");
+      if (tr) tr.classList.add(cls || "hl");
+    }
+
+    function applySafetyStep() {
+      const s = state.banker.safety;
+      if (!s) return;
+      const step = s.steps[Math.min(state.banker.step, s.steps.length - 1)];
+      $("safetyStatus").textContent = step.text;
+      $("safetyLog").innerHTML = s.steps.slice(0, state.banker.step + 1).map((x) => x.text).join("<br>");
+      if (step.type === "probe") highlightBankerRow(step.i, step.can ? "hl" : "bad");
+      else if (step.type === "run") highlightBankerRow(step.i, "hl");
+      else highlightBankerRow(null);
+    }
+
+    function runSafety(animate) {
+      const b = state.banker;
+      const avail = bankerAvailable(b.total, b.alloc);
+      if (avail.some((v) => v < 0)) { $("safetyStatus").textContent = "Available 非法，无法检测"; return; }
+      b.safety = bankerSafety(avail, b.alloc, b.max, bankerNames());
+      b.step = 0;
+      if (b.timer) { clearInterval(b.timer); b.timer = null; }
+      applySafetyStep();
+      if (animate) {
+        b.timer = setInterval(() => {
+          if (b.step >= b.safety.steps.length - 1) { clearInterval(b.timer); b.timer = null; return; }
+          b.step += 1; applySafetyStep();
+        }, 280);
+      } else {
+        b.step = b.safety.steps.length - 1;
+        applySafetyStep();
+      }
+    }
+
+    function currentVMSim() {
+      const refs = state.vm.refs, f = state.vm.frames, tlbN = state.vm.tlbN;
+      state.vm.fifo = simulateFIFO(refs, f);
+      state.vm.lru = simulateLRU(refs, f);
+      state.vm.opt = simulateOPT(refs, f);
+      state.vm.tlbSim = {
+        FIFO: simulateTLBPath(refs, f, tlbN, state.vm.fifo),
+        LRU: simulateTLBPath(refs, f, tlbN, state.vm.lru),
+        OPT: simulateTLBPath(refs, f, tlbN, state.vm.opt)
+      };
+    }
+
+    function renderBelady() {
+      const banner = $("beladyBanner");
+      const same = state.vm.refs.join(",") === BELADY.join(",");
+      if (!same) { banner.classList.remove("show"); banner.textContent = ""; return; }
+      const f3 = simulateFIFO(BELADY, 3).faults;
+      const f4 = simulateFIFO(BELADY, 4).faults;
+      banner.classList.add("show");
+      banner.textContent = "Belady 异常：同一序列 [1,2,3,4,1,2,5,1,2,3,4,5] 下，FIFO 在 3 帧缺页 " + f3 +
+        " 次，切换到 4 帧后缺页反升至 " + f4 + " 次。当前页框 = " + state.vm.frames +
+        "，当前 FIFO 缺页 = " + state.vm.fifo.faults + "。";
+    }
+
+    function renderPipe() {
+      const refs = state.vm.refs;
+      const idx = Math.max(0, Math.min(state.vm.step, refs.length) - 1);
+      const path = state.vm.tlbSim.LRU.steps[idx];
+      const stage = state.vm.pipeStage;
+      const stages = [
+        { title: "1. 拆分地址", body: path ? ("VA=" + path.va + " (0x" + path.va.toString(16) + ")<br>VPN=" + path.vpn + " Offset=" + path.offset) : "等待访问" },
+        { title: "2. 查询 TLB", body: path ? (path.hitTLB ? "命中，直接得到 PFN=" + path.pfn : "未命中，转入页表") : "—" },
+        { title: "3. 查询页表", body: path ? (path.fault ? "Valid=0，缺页" : "Valid=1，PFN=" + path.pfn) : "—" },
+        { title: "4. 缺页 / 置换", body: path ? (path.fault ? ("Page Fault，按 LRU 装入页 " + path.vpn + (path.evicted != null ? "，淘汰 " + path.evicted : "")) : "无需置换") : "—" },
+        { title: "5. 回填并形成 PA", body: path ? ("TLB 更新 VPN " + path.vpn + " → PFN " + path.pfn + "<br>PA=" + path.pa) : "—" }
+      ];
+      $("pipe").innerHTML = stages.map((s, i) => {
+        let cls = "stage";
+        if (i === stage) cls += " on";
+        if (path && i === 1) cls += path.hitTLB ? " hit" : " miss";
+        if (path && (i === 2 || i === 3) && path.fault) cls += " fault";
+        if (path && i === 1 && path.hitTLB) cls += " hit";
+        return "<div class='" + cls + "'><h3>" + s.title + "</h3><p>" + s.body + "</p></div>";
+      }).join("");
+    }
+
+    function renderTLBTables() {
+      const idx = Math.max(0, state.vm.step - 1);
+      const path = state.vm.tlbSim.LRU.steps[idx];
+      const tlbBody = $("tlbTable").querySelector("tbody");
+      const ptBody = $("ptTable").querySelector("tbody");
+      if (!path) {
+        tlbBody.innerHTML = "<tr><td colspan='3' class='muted'>尚无访问</td></tr>";
+        ptBody.innerHTML = "";
+        return;
+      }
+      tlbBody.innerHTML = path.tlb.map((e) => "<tr class='" + (e.vpn === path.vpn ? "hl" : "") + "'><td>" + e.vpn + "</td><td>" + e.pfn + "</td><td>" + e.stamp + "</td></tr>").join("")
+        || "<tr><td colspan='3'>空</td></tr>";
+      const frames = path.frames;
+      const rows = [];
+      for (let vpn = 0; vpn <= 8; vpn++) {
+        const pfn = frames.indexOf(vpn);
+        const valid = pfn >= 0 ? 1 : 0;
+        rows.push("<tr class='" + (vpn === path.vpn ? (path.fault ? "bad" : "hl") : "") + "'><td>" + vpn + "</td><td>" + valid + "</td><td>" + (valid ? pfn : "-") + "</td></tr>");
+      }
+      ptBody.innerHTML = rows.join("");
+      $("tlbLog").textContent = "步骤 " + state.vm.step + "：VPN " + path.vpn + (path.hitTLB ? " TLB 命中" : " TLB 未命中") +
+        (path.fault ? "，缺页中断" : "，页表有效") + "，PA=" + path.pa + "，本次耗时 " + path.cost + " ns";
+    }
+
+    function renderReplMatrix(sim, tlbSim) {
+      const refs = state.vm.refs;
+      const step = state.vm.step;
+      let head = "<tr><th>引用</th>" + refs.map((p, i) => "<th class='" + (i === step - 1 ? "hl" : "") + "'>" + p + "</th>").join("") + "</tr>";
+      let body = "";
+      for (let f = 0; f < state.vm.frames; f++) {
+        body += "<tr><th>F" + f + "</th>" + sim.history.map((h, i) => {
+          const v = h.frames[f];
+          const mark = i === step - 1 ? " hl" : "";
+          return "<td class='" + mark + "'>" + (v == null ? "" : v) + "</td>";
+        }).join("") + "</tr>";
+      }
+      body += "<tr><th>结果</th>" + sim.history.map((h, i) =>
+        "<td class='" + (h.hit ? "cell-hit" : "cell-fault") + (i === step - 1 ? " hl" : "") + "'>" + (h.hit ? "命中" : "缺页") + "</td>"
+      ).join("") + "</tr>";
+      return "<div class='algo-card'><h3>" + sim.algo + "</h3>" +
+        "<p class='muted'>缺页 " + sim.faults + " / " + refs.length + " · 缺页率 " + fmt(sim.faultRate * 100, 1) +
+        "% · TLB 命中率 " + fmt(tlbSim.tlbHitRate * 100, 1) + "% · EMAT " + fmt(tlbSim.emat / 1000, 2) + " μs</p>" +
+        "<div class='matrix'><table>" + head + body + "</table></div></div>";
+    }
+
+    function renderVM() {
+      currentVMSim();
+      if (state.vm.step > state.vm.refs.length) state.vm.step = state.vm.refs.length;
+      $("vmStepLabel").textContent = "步骤 " + state.vm.step + " / " + state.vm.refs.length;
+      $("tlbLabel").textContent = String(state.vm.tlbN);
+      document.querySelectorAll(".frameBtn").forEach((b) => b.classList.toggle("active", Number(b.dataset.frames) === state.vm.frames));
+      const lru = state.vm.tlbSim.LRU;
+      $("vmMetrics").innerHTML = [
+        ["当前步", String(state.vm.step)],
+        ["全程 LRU 缺页", String(state.vm.lru.faults)],
+        ["全程 TLB 命中率", fmt(lru.tlbHitRate * 100, 1) + "%"],
+        ["全程 LRU EMAT", fmt(lru.emat / 1000, 2) + " μs"]
+      ].map((x) => "<div class='metric'><span class='muted'>" + x[0] + "</span><b>" + x[1] + "</b></div>").join("");
+      $("replCmp").innerHTML =
+        renderReplMatrix(state.vm.fifo, state.vm.tlbSim.FIFO) +
+        renderReplMatrix(state.vm.lru, state.vm.tlbSim.LRU) +
+        renderReplMatrix(state.vm.opt, state.vm.tlbSim.OPT);
+      renderBelady();
+      renderPipe();
+      renderTLBTables();
+      if (state.vm.step > 0) {
+        const path = lru.steps[state.vm.step - 1];
+        $("vaInput").value = "0x" + path.va.toString(16).toUpperCase();
+      }
+    }
+
+    function stopPlay() {
+      state.playing = false;
+      if (state.playTimer) { clearInterval(state.playTimer); state.playTimer = null; }
+    }
+
+    function bind() {
+      $("tab1").onclick = () => { $("tab1").classList.add("active"); $("tab2").classList.remove("active"); $("lab1").classList.add("active"); $("lab2").classList.remove("active"); };
+      $("tab2").onclick = () => { $("tab2").classList.add("active"); $("tab1").classList.remove("active"); $("lab2").classList.add("active"); $("lab1").classList.remove("active"); renderVM(); };
+
+      $("procTable").addEventListener("input", (ev) => {
+        const t = ev.target;
+        if (!t.dataset.k) return;
+        const i = Number(t.dataset.i);
+        state.procs[i][t.dataset.k] = Number(t.value);
+        recomputeSchedule(true);
+      });
+      $("procTable").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-del]");
+        if (!btn) return;
+        state.procs.splice(Number(btn.dataset.del), 1);
+        renderProcTable();
+        recomputeSchedule(false);
+      });
+      $("btnAddProc").onclick = () => {
+        const id = state.procs.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+        state.procs.push({ id, name: "P" + id, arrival: 0, burst: 3, priority: 2 });
+        renderProcTable(); recomputeSchedule(false);
+      };
+      $("btnRand").onclick = () => {
+        state.procs = Array.from({ length: 6 }, (_, i) => ({
+          id: i + 1, name: "P" + (i + 1),
+          arrival: Math.floor(Math.random() * 6),
+          burst: 1 + Math.floor(Math.random() * 10),
+          priority: 1 + Math.floor(Math.random() * 5)
+        }));
+        renderProcTable(); recomputeSchedule(false);
+      };
+      $("btnConvoy").onclick = () => { state.procs = clone(CONVOY_PROCS); renderProcTable(); recomputeSchedule(false); };
+      $("btnResetProc").onclick = () => { state.procs = clone(DEFAULT_PROCS); renderProcTable(); recomputeSchedule(false); };
+
+      $("algoBtns").onclick = (ev) => {
+        const btn = ev.target.closest("button[data-algo]");
+        if (!btn) return;
+        state.algo = btn.dataset.algo;
+        [...$("algoBtns").children].forEach((b) => b.classList.toggle("active", b === btn));
+        const hints = {
+          FCFS: "FCFS：按到达次序非抢占执行，可能出现护航效应。",
+          SJF: "SJF：就绪队列中选 Burst 最短者，非抢占。",
+          SRTF: "SRTF：抢占式最短剩余时间，新进程到达时若剩余更短则立即切换。",
+          RR: "RR：时间片轮转。到期瞬间新到达进程先入就绪队列，随后当前进程回到队尾。",
+          MLFQ: "MLFQ：三级队列 q=1/2/4，用尽时间片降级，高队列可抢占低队列。"
+        };
+        $("algoHint").textContent = hints[state.algo];
+        recomputeSchedule(true);
+      };
+      $("qSlider").oninput = () => {
+        state.quantum = Number($("qSlider").value);
+        $("qLabel").textContent = String(state.quantum);
+        recomputeSchedule(true);
+      };
+      $("speedSlider").oninput = () => { state.speed = Number($("speedSlider").value); if (state.playing) { stopPlay(); $("btnPlay").click(); } };
+      $("btnPlay").onclick = () => {
+        if (!state.sim) return;
+        stopPlay();
+        state.playing = true;
+        if (state.playT >= state.sim.metrics.makespan) state.playT = 0;
+        state.playTimer = setInterval(() => {
+          state.playT += 1;
+          if (state.playT >= state.sim.metrics.makespan) { state.playT = state.sim.metrics.makespan; stopPlay(); }
+          renderSchedule();
+        }, state.speed);
+      };
+      $("btnPause").onclick = stopPlay;
+      $("btnFinish").onclick = () => { stopPlay(); state.playT = state.sim.metrics.makespan; renderSchedule(); };
+      $("btnRewind").onclick = () => { stopPlay(); state.playT = 0; renderSchedule(); };
+
+      ["totA", "totB", "totC"].forEach((id, j) => {
+        $(id).oninput = () => { state.banker.total[j] = Number($(id).value); renderBanker(); };
+      });
+      $("bankerMats").addEventListener("input", (ev) => {
+        const t = ev.target;
+        if (!t.dataset.mat) return;
+        state.banker[t.dataset.mat][Number(t.dataset.i)][Number(t.dataset.j)] = Number(t.value);
+        renderBanker();
+      });
+      $("btnBankerReset").onclick = () => {
+        state.banker.total = BANKER_TOTAL.slice();
+        state.banker.alloc = clone(BANKER_ALLOC);
+        state.banker.max = clone(BANKER_MAX);
+        $("totA").value = 10; $("totB").value = 5; $("totC").value = 7;
+        renderBanker();
+        $("safetyLog").innerHTML = "";
+        $("safetyStatus").textContent = "已恢复经典矩阵。";
+      };
+      $("btnSafety").onclick = () => runSafety(true);
+      $("btnSafetyStep").onclick = () => {
+        if (!state.banker.safety) {
+          const avail = bankerAvailable(state.banker.total, state.banker.alloc);
+          state.banker.safety = bankerSafety(avail, state.banker.alloc, state.banker.max, bankerNames());
+          state.banker.step = 0;
+          applySafetyStep();
+          return;
+        }
+        state.banker.step = Math.min(state.banker.safety.steps.length - 1, state.banker.step + 1);
+        applySafetyStep();
+      };
+      $("btnSafetyReset").onclick = () => {
+        if (state.banker.timer) clearInterval(state.banker.timer);
+        state.banker.safety = null; state.banker.step = 0;
+        $("safetyLog").innerHTML = "";
+        $("safetyStatus").textContent = "已复位。";
+        highlightBankerRow(null);
+      };
+      $("btnReqSafe").onclick = () => { $("reqPid").value = "1"; $("reqA").value = 1; $("reqB").value = 0; $("reqC").value = 2; };
+      $("btnReqUnsafe").onclick = () => { $("reqPid").value = "4"; $("reqA").value = 3; $("reqB").value = 3; $("reqC").value = 0; };
+      $("btnRequest").onclick = () => {
+        const pid = Number($("reqPid").value);
+        const req = [Number($("reqA").value), Number($("reqB").value), Number($("reqC").value)];
+        const avail = bankerAvailable(state.banker.total, state.banker.alloc);
+        const res = bankerRequest(avail, state.banker.alloc, state.banker.max, pid, req, bankerNames());
+        $("reqResult").innerHTML = "<span class='" + (res.ok ? "ok" : "no") + "'>" + res.reason + "</span>";
+        if (res.ok) {
+          state.banker.alloc = res.alloc;
+          renderBanker();
+          state.banker.safety = res.safety;
+          state.banker.step = res.safety.steps.length - 1;
+          applySafetyStep();
+        } else if (res.safety) {
+          state.banker.safety = res.safety;
+          state.banker.step = res.safety.steps.length - 1;
+          applySafetyStep();
+        }
+      };
+
+      $("btnSeqApply").onclick = () => {
+        try { state.vm.refs = parseSeq($("seqInput").value); $("seqErr").textContent = ""; state.vm.step = 0; state.vm.pipeStage = 0; renderVM(); }
+        catch (e) { $("seqErr").textContent = e.message; }
+      };
+      $("btnSeqBelady").onclick = () => { $("seqInput").value = BELADY.join(","); $("btnSeqApply").click(); state.vm.frames = 3; renderVM(); };
+      $("btnSeqLocal").onclick = () => { $("seqInput").value = LOCALITY.join(","); $("btnSeqApply").click(); };
+      $("btnSeqRand").onclick = () => {
+        const arr = Array.from({ length: 18 }, () => 1 + Math.floor(Math.random() * 7));
+        $("seqInput").value = arr.join(","); $("btnSeqApply").click();
+      };
+      document.querySelectorAll(".frameBtn").forEach((b) => {
+        b.onclick = () => { state.vm.frames = Number(b.dataset.frames); state.vm.step = Math.min(state.vm.step, state.vm.refs.length); renderVM(); };
+      });
+      $("tlbSlider").oninput = () => { state.vm.tlbN = Number($("tlbSlider").value); renderVM(); };
+      $("btnVmNext").onclick = () => { state.vm.step = Math.min(state.vm.refs.length, state.vm.step + 1); state.vm.pipeStage = 0; renderVM(); };
+      $("btnVmPrev").onclick = () => { state.vm.step = Math.max(0, state.vm.step - 1); state.vm.pipeStage = 0; renderVM(); };
+      $("btnVmEnd").onclick = () => { state.vm.step = state.vm.refs.length; renderVM(); };
+      $("btnVmPlay").onclick = () => {
+        if (state.vm.timer) { clearInterval(state.vm.timer); state.vm.timer = null; $("btnVmPlay").textContent = "分步播放"; return; }
+        $("btnVmPlay").textContent = "停止播放";
+        if (state.vm.step >= state.vm.refs.length) state.vm.step = 0;
+        state.vm.timer = setInterval(() => {
+          if (state.vm.step >= state.vm.refs.length) { clearInterval(state.vm.timer); state.vm.timer = null; $("btnVmPlay").textContent = "分步播放"; return; }
+          state.vm.step += 1; state.vm.pipeStage = 4; renderVM();
+        }, 520);
+      };
+      $("btnPipeStep").onclick = () => { state.vm.pipeStage = (state.vm.pipeStage + 1) % 5; renderPipe(); };
+      $("btnTranslate").onclick = () => {
+        const raw = $("vaInput").value.trim();
+        const va = raw.startsWith("0x") || raw.startsWith("0X") ? parseInt(raw, 16) : parseInt(raw, 10);
+        if (!Number.isFinite(va) || va < 0) { $("seqErr").textContent = "虚拟地址非法"; return; }
+        const vpn = Math.floor(va / PAGE_SIZE);
+        const refs = state.vm.refs.slice();
+        if (state.vm.step <= 0) refs[0] = vpn;
+        else refs[state.vm.step - 1] = vpn;
+        state.vm.refs = refs;
+        $("seqInput").value = refs.join(",");
+        if (state.vm.step === 0) state.vm.step = 1;
+        state.vm.pipeStage = 0;
+        renderVM();
+      };
+    }
+
+    function selfTest() {
+      const belady3 = simulateFIFO(BELADY, 3).faults;
+      const belady4 = simulateFIFO(BELADY, 4).faults;
+      const lruHit = simulateLRU([1, 2, 3, 1, 4], 3).history[4].evicted;
+      const banker = bankerSafety([3, 3, 2], BANKER_ALLOC, BANKER_MAX, ["P0", "P1", "P2", "P3", "P4"]);
+      const report = {
+        belady3, belady4, lruEvictAfterHit: lruHit,
+        bankerSafe: banker.safe, bankerSeq: banker.namesSeq.join("→")
+      };
+      console.log("OSKernel self-test", report);
+      return report;
+    }
+
+    window.OSKernel = {
+      simulateFCFS, simulateSJF, simulateSRTF, simulateRR, simulateMLFQ, simulateAll,
+      bankerSafety, bankerRequest, simulateFIFO, simulateLRU, simulateOPT, simulateTLBPath,
+      selfTest, state
+    };
+
+    bind();
+    renderProcTable();
+    recomputeSchedule(false);
+    renderBanker();
+    $("seqInput").value = BELADY.join(",");
+    renderVM();
+    selfTest();
+  })();
+  </script>
+</body>
+</html>

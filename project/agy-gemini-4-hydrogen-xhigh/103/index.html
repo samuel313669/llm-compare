@@ -1,0 +1,3801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>OSKernel Lab · 操作系统进程调度、死锁与虚拟内存分页双实验室</title>
+  <style>
+    @layer reset, tokens, base, layout, components, utilities;
+
+    @layer reset {
+      html {
+        box-sizing: border-box;
+        font-size: 16px;
+      }
+      *, *::before, *::after {
+        box-sizing: inherit;
+      }
+      body {
+        margin: 0;
+        min-block-size: 100dvb;
+      }
+      button, input, select {
+        font: inherit;
+        color: inherit;
+      }
+      svg, canvas {
+        display: block;
+      }
+    }
+
+    @layer tokens {
+      :root {
+        color-scheme: dark;
+
+        --bg-canvas: #080d17;
+        --bg-surface-1: #0f1624;
+        --bg-surface-2: #151f32;
+        --bg-surface-3: #1c2840;
+        --bg-elevated: #1f2d47;
+
+        --border-subtle: #25334d;
+        --border-strong: #374b70;
+
+        --text-primary: #f1f5f9;
+        --text-secondary: #9fb0c9;
+        --text-muted: #7688a3;
+
+        --accent-cyan: #38bdf8;
+        --accent-cyan-dim: rgba(56, 189, 248, 0.16);
+        --accent-emerald: #34d399;
+        --accent-emerald-dim: rgba(52, 211, 153, 0.16);
+        --accent-amber: #fbbf24;
+        --accent-amber-dim: rgba(251, 191, 36, 0.16);
+        --accent-rose: #fb7185;
+        --accent-rose-dim: rgba(251, 113, 133, 0.16);
+        --accent-violet: #a78bfa;
+        --accent-violet-dim: rgba(167, 139, 250, 0.16);
+
+        --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+        --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+        --radius-sm: 6px;
+        --radius-md: 10px;
+        --radius-lg: 14px;
+
+        --scrollbar-track: #0d1320;
+        --scrollbar-thumb: #334566;
+
+        accent-color: var(--accent-cyan);
+        scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      }
+
+      @supports not (scrollbar-color: auto) {
+        ::-webkit-scrollbar {
+          width: 10px;
+          height: 10px;
+        }
+        ::-webkit-scrollbar-track {
+          background: var(--scrollbar-track);
+        }
+        ::-webkit-scrollbar-thumb {
+          background: var(--scrollbar-thumb);
+          border-radius: 999px;
+        }
+      }
+    }
+
+    @layer base {
+      body {
+        font-family: var(--font-sans);
+        background:
+          radial-gradient(1200px 600px at 10% -10%, rgba(56, 189, 248, 0.08), transparent 60%),
+          radial-gradient(900px 500px at 90% 0%, rgba(167, 139, 250, 0.07), transparent 60%),
+          var(--bg-canvas);
+        color: var(--text-primary);
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      h1, h2, h3, h4, p {
+        margin: 0;
+      }
+
+      :where(button, input, select, [tabindex]):focus-visible {
+        outline: 2px solid var(--accent-cyan);
+        outline-offset: 2px;
+      }
+
+      .visually-hidden:where(:not(:focus-within, :active)) {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        width: 1px !important;
+        height: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+    }
+
+    @layer layout {
+      .app-header {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 30;
+        background: rgba(8, 13, 23, 0.92);
+        backdrop-filter: blur(12px);
+        border-block-end: 1px solid var(--border-subtle);
+        padding: 12px 24px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-inline-size: 0;
+      }
+
+      .brand-mark {
+        inline-size: 38px;
+        block-size: 38px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(167, 139, 250, 0.22));
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+
+      .brand-title {
+        font-size: 1.05rem;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+      }
+
+      .brand-sub {
+        font-size: 0.78rem;
+        color: var(--text-secondary);
+      }
+
+      .lab-tablist {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--bg-surface-1);
+        border: 1px solid var(--border-subtle);
+        padding: 4px;
+        border-radius: 11px;
+        overflow-x: auto;
+        max-inline-size: 100%;
+      }
+
+      .lab-tab {
+        position: relative;
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-block-size: 36px;
+        padding: 7px 16px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 0.86rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: color 0.16s ease, background-color 0.16s ease;
+        white-space: nowrap;
+      }
+
+      .lab-tab:hover:not([aria-selected="true"]) {
+        color: var(--text-primary);
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      .lab-tab[aria-selected="true"] {
+        color: var(--accent-cyan);
+        background: var(--accent-cyan-dim);
+        border-color: rgba(56, 189, 248, 0.38);
+      }
+
+      .lab-tab[aria-selected="true"]::after {
+        content: "";
+        position: absolute;
+        inset-inline: 14px;
+        inset-block-end: -4px;
+        border-block-end: 2px solid var(--accent-cyan);
+      }
+
+      .header-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .main-shell {
+        max-inline-size: 1680px;
+        margin-inline: auto;
+        padding: 18px 24px 32px;
+      }
+
+      .tabpanel-shell {
+        display: grid;
+      }
+
+      .tabpanel-shell[hidden] {
+        display: none;
+      }
+
+      .dual-grid {
+        display: grid;
+        grid-template-columns: minmax(435px, 505px) minmax(0, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+
+      .col-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-inline-size: 0;
+      }
+
+      @media (max-width: 1180px) {
+        .dual-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      @media (max-width: 720px) {
+        .app-header {
+          padding: 10px 14px;
+        }
+        .main-shell {
+          padding: 12px 14px 24px;
+        }
+      }
+    }
+
+    @layer components {
+      .panel {
+        background: var(--bg-surface-1);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-lg);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-inline-size: 0;
+      }
+
+      .panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding-block-end: 10px;
+        border-block-end: 1px solid var(--border-subtle);
+      }
+
+      .panel-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .panel-title {
+        font-size: 0.96rem;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .panel-sub {
+        font-size: 0.76rem;
+        color: var(--text-secondary);
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.73rem;
+        font-weight: 600;
+        font-family: var(--font-mono);
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-surface-2);
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .badge-cyan {
+        color: var(--accent-cyan);
+        background: var(--accent-cyan-dim);
+        border-color: rgba(56, 189, 248, 0.35);
+      }
+
+      .badge-emerald {
+        color: var(--accent-emerald);
+        background: var(--accent-emerald-dim);
+        border-color: rgba(52, 211, 153, 0.35);
+      }
+
+      .badge-amber {
+        color: var(--accent-amber);
+        background: var(--accent-amber-dim);
+        border-color: rgba(251, 191, 36, 0.35);
+      }
+
+      .badge-rose {
+        color: var(--accent-rose);
+        background: var(--accent-rose-dim);
+        border-color: rgba(251, 113, 133, 0.35);
+      }
+
+      .badge-violet {
+        color: var(--accent-violet);
+        background: var(--accent-violet-dim);
+        border-color: rgba(167, 139, 250, 0.35);
+      }
+
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        align-items: center;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-block-size: 32px;
+        padding: 5px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-surface-2);
+        color: var(--text-primary);
+        font-size: 0.79rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+        white-space: nowrap;
+      }
+
+      .btn:hover:not(:disabled) {
+        background: var(--bg-elevated);
+        border-color: var(--accent-cyan);
+      }
+
+      .btn:active:not(:disabled) {
+        transform: translateY(1px);
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .btn-primary {
+        background: rgba(56, 189, 248, 0.18);
+        border-color: rgba(56, 189, 248, 0.55);
+        color: #e0f2fe;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: rgba(56, 189, 248, 0.28);
+      }
+
+      .btn-emerald {
+        background: rgba(52, 211, 153, 0.16);
+        border-color: rgba(52, 211, 153, 0.5);
+        color: #d1fae5;
+      }
+
+      .btn-amber {
+        background: rgba(251, 191, 36, 0.15);
+        border-color: rgba(251, 191, 36, 0.48);
+        color: #fef3c7;
+      }
+
+      .btn-rose {
+        background: rgba(251, 113, 133, 0.15);
+        border-color: rgba(251, 113, 133, 0.45);
+        color: #ffe4e6;
+      }
+
+      .btn-sm {
+        min-block-size: 27px;
+        padding: 3px 8px;
+        font-size: 0.74rem;
+      }
+
+      .seg-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+        padding: 4px;
+        border-radius: 10px;
+      }
+
+      .seg-btn {
+        min-block-size: 29px;
+        padding: 4px 9px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 0.76rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.14s ease;
+        white-space: nowrap;
+      }
+
+      .seg-btn:hover:not([aria-pressed="true"]) {
+        color: var(--text-primary);
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      .seg-btn[aria-pressed="true"] {
+        background: var(--accent-cyan-dim);
+        border-color: rgba(56, 189, 248, 0.48);
+        color: var(--accent-cyan);
+      }
+
+      .control-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+      }
+
+      .slider-wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-size: 0.8rem;
+        color: var(--text-secondary);
+      }
+
+      input[type="range"] {
+        inline-size: 130px;
+        cursor: pointer;
+      }
+
+      .table-wrapper {
+        overflow: auto;
+        max-inline-size: 100%;
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        container-type: inline-size;
+      }
+
+      table {
+        inline-size: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 0.78rem;
+        font-variant-numeric: tabular-nums;
+      }
+
+      caption {
+        text-align: start;
+        padding: 8px 11px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        color: var(--text-secondary);
+        background: var(--bg-surface-3);
+        border-block-end: 1px solid var(--border-subtle);
+      }
+
+      th, td {
+        padding: 6px 5px;
+        text-align: center;
+        border-block-end: 1px solid rgba(37, 51, 77, 0.75);
+        border-inline-end: 1px solid rgba(37, 51, 77, 0.4);
+        white-space: nowrap;
+      }
+
+      th:last-child, td:last-child {
+        border-inline-end: none;
+      }
+
+      tbody tr:last-child td, tbody tr:last-child th {
+        border-block-end: none;
+      }
+
+      thead th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--bg-surface-3);
+        color: var(--text-secondary);
+        font-weight: 600;
+        font-size: 0.73rem;
+      }
+
+      tbody th {
+        position: sticky;
+        inset-inline-start: 0;
+        z-index: 1;
+        background: var(--bg-surface-2);
+        font-weight: 700;
+      }
+
+      .num-input {
+        inline-size: 44px;
+        padding: 3px 3px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-canvas);
+        color: var(--text-primary);
+        text-align: center;
+        font-family: var(--font-mono);
+        font-size: 0.76rem;
+      }
+
+      .num-input-sm {
+        inline-size: 40px;
+      }
+
+      .text-input, .select-input {
+        padding: 6px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-canvas);
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+      }
+
+      .pid-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-family: var(--font-mono);
+        font-weight: 700;
+        font-size: 0.74rem;
+        border: 1px solid currentColor;
+      }
+
+      .add-proc-form {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+        gap: 8px;
+        align-items: end;
+        padding: 10px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        border: 1px dashed var(--border-strong);
+      }
+
+      .field-col {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        font-size: 0.71rem;
+        color: var(--text-secondary);
+      }
+
+      .field-col input, .field-col select {
+        inline-size: 100%;
+      }
+
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+        gap: 10px;
+      }
+
+      .kpi-card {
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .kpi-label {
+        font-size: 0.72rem;
+        color: var(--text-secondary);
+      }
+
+      .kpi-val {
+        font-family: var(--font-mono);
+        font-size: 1.08rem;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .kpi-hint {
+        font-size: 0.7rem;
+        color: var(--text-muted);
+      }
+
+      /* Gantt Chart */
+      .gantt-stage {
+        position: relative;
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        padding: 12px;
+        overflow-x: auto;
+      }
+
+      .gantt-track-wrap {
+        position: relative;
+        min-inline-size: 620px;
+      }
+
+      .gantt-row {
+        display: flex;
+        align-items: stretch;
+        block-size: 46px;
+        border-radius: 8px;
+        background: var(--bg-canvas);
+        border: 1px solid var(--border-subtle);
+        overflow: hidden;
+      }
+
+      .gantt-seg {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--font-mono);
+        font-size: 0.76rem;
+        font-weight: 700;
+        border-inline-end: 1px solid rgba(8, 13, 23, 0.7);
+        cursor: pointer;
+        transition: filter 0.14s ease, opacity 0.14s ease;
+        user-select: none;
+        min-inline-size: 0;
+        overflow: hidden;
+      }
+
+      .gantt-seg:hover {
+        filter: brightness(1.18);
+      }
+
+      .gantt-seg.future {
+        opacity: 0.18;
+      }
+
+      .gantt-seg-sub {
+        font-size: 0.64rem;
+        font-weight: 600;
+        opacity: 0.88;
+      }
+
+      .gantt-ruler {
+        display: flex;
+        position: relative;
+        block-size: 22px;
+        margin-block-start: 4px;
+        font-family: var(--font-mono);
+        font-size: 0.68rem;
+        color: var(--text-muted);
+      }
+
+      .gantt-tick-label {
+        position: absolute;
+        transform: translateX(-50%);
+        top: 2px;
+      }
+
+      .gantt-playhead {
+        position: absolute;
+        inset-block-start: -4px;
+        inset-block-end: 20px;
+        inline-size: 2px;
+        background: var(--accent-cyan);
+        box-shadow: 0 0 8px var(--accent-cyan);
+        pointer-events: none;
+        z-index: 4;
+      }
+
+      .gantt-tooltip {
+        margin-block-start: 8px;
+        padding: 7px 11px;
+        border-radius: 8px;
+        background: var(--bg-canvas);
+        border: 1px solid var(--border-subtle);
+        font-size: 0.77rem;
+        color: var(--text-secondary);
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-family: var(--font-mono);
+      }
+
+      /* Process State & Queues */
+      .fsm-strip {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 9px 12px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+        font-size: 0.75rem;
+      }
+
+      .fsm-node {
+        padding: 3px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-canvas);
+        color: var(--text-secondary);
+        font-weight: 600;
+      }
+
+      .fsm-node.active {
+        border-color: var(--accent-cyan);
+        color: var(--accent-cyan);
+        background: var(--accent-cyan-dim);
+      }
+
+      .queues-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+        gap: 10px;
+      }
+
+      .queue-box {
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-block-size: 98px;
+      }
+
+      .queue-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.76rem;
+        font-weight: 700;
+        color: var(--text-secondary);
+      }
+
+      .queue-items {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .queue-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        font-family: var(--font-mono);
+        font-size: 0.74rem;
+        font-weight: 600;
+        background: var(--bg-canvas);
+        border: 1px solid var(--border-strong);
+      }
+
+      .mlfq-lanes {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .mlfq-lane {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 7px;
+        background: var(--bg-canvas);
+        border: 1px solid var(--border-subtle);
+        min-block-size: 36px;
+        flex-wrap: wrap;
+      }
+
+      .mlfq-tag {
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        font-weight: 700;
+        min-inline-size: 64px;
+      }
+
+      .event-log {
+        max-block-size: 132px;
+        overflow-y: auto;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--bg-canvas);
+        border: 1px solid var(--border-subtle);
+        font-family: var(--font-mono);
+        font-size: 0.73rem;
+        color: var(--text-secondary);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        overscroll-behavior: contain;
+      }
+
+      /* Comparison Bars */
+      .bar-cell {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        justify-content: flex-start;
+      }
+
+      .bar-track {
+        flex: 1 1 80px;
+        min-inline-size: 60px;
+        block-size: 8px;
+        border-radius: 999px;
+        background: var(--bg-canvas);
+        overflow: hidden;
+      }
+
+      .bar-fill {
+        block-size: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--accent-cyan), var(--accent-violet));
+      }
+
+      .row-highlight {
+        background: rgba(56, 189, 248, 0.08);
+      }
+
+      /* Banker's Section */
+      .banker-seq {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 10px 12px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+      }
+
+      .seq-node {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 8px;
+        font-family: var(--font-mono);
+        font-weight: 700;
+        font-size: 0.82rem;
+        background: var(--accent-emerald-dim);
+        border: 1px solid rgba(52, 211, 153, 0.45);
+        color: var(--accent-emerald);
+      }
+
+      .banker-row-testing {
+        background: rgba(251, 191, 36, 0.14) !important;
+      }
+
+      .banker-row-finished {
+        background: rgba(52, 211, 153, 0.1) !important;
+      }
+
+      .verdict-box {
+        padding: 10px 12px;
+        border-radius: var(--radius-md);
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-surface-2);
+        font-size: 0.8rem;
+        line-height: 1.5;
+      }
+
+      .verdict-box.safe {
+        border-color: rgba(52, 211, 153, 0.5);
+        background: rgba(52, 211, 153, 0.08);
+      }
+
+      .verdict-box.unsafe {
+        border-color: rgba(251, 113, 133, 0.55);
+        background: rgba(251, 113, 133, 0.09);
+      }
+
+      .verdict-box.warn {
+        border-color: rgba(251, 191, 36, 0.55);
+        background: rgba(251, 191, 36, 0.09);
+      }
+
+      /* Lab 2: Virtual Memory & MMU */
+      .mmu-pipeline {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+      }
+
+      .mmu-stage {
+        position: relative;
+        padding: 10px 12px;
+        border-radius: 9px;
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-canvas);
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+      }
+
+      .mmu-stage.state-hit {
+        border-color: rgba(52, 211, 153, 0.65);
+        background: rgba(52, 211, 153, 0.07);
+      }
+
+      .mmu-stage.state-miss {
+        border-color: rgba(251, 191, 36, 0.65);
+        background: rgba(251, 191, 36, 0.07);
+      }
+
+      .mmu-stage.state-fault {
+        border-color: rgba(251, 113, 133, 0.7);
+        background: rgba(251, 113, 133, 0.08);
+      }
+
+      .mmu-stage.state-active {
+        border-color: rgba(56, 189, 248, 0.65);
+        background: rgba(56, 189, 248, 0.07);
+      }
+
+      .mmu-stage.state-bypass {
+        opacity: 0.45;
+        border-style: dashed;
+      }
+
+      .mmu-stage-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 0.79rem;
+        font-weight: 700;
+      }
+
+      .va-split {
+        display: grid;
+        grid-template-columns: 1fr 1.6fr;
+        gap: 6px;
+        font-family: var(--font-mono);
+        font-size: 0.78rem;
+      }
+
+      .va-part {
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-surface-2);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      /* Belady Banner */
+      .belady-banner {
+        padding: 12px 14px;
+        border-radius: var(--radius-md);
+        border: 1px solid rgba(251, 113, 133, 0.6);
+        background: linear-gradient(135deg, rgba(251, 113, 133, 0.14), rgba(251, 191, 36, 0.08));
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .belady-banner.normal {
+        border-color: rgba(52, 211, 153, 0.4);
+        background: rgba(52, 211, 153, 0.06);
+      }
+
+      /* VM Matrix */
+      .vm-algo-card {
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .vm-cell-new {
+        background: rgba(56, 189, 248, 0.22);
+        color: #e0f2fe;
+        font-weight: 700;
+      }
+
+      .vm-cell-hit {
+        background: rgba(52, 211, 153, 0.12);
+        color: #a7f3d0;
+      }
+
+      .vm-col-active {
+        box-shadow: inset 0 0 0 2px var(--accent-cyan);
+      }
+
+      .vm-status-hit {
+        color: var(--accent-emerald);
+        background: var(--accent-emerald-dim);
+        font-weight: 700;
+      }
+
+      .vm-status-fault {
+        color: var(--accent-rose);
+        background: var(--accent-rose-dim);
+        font-weight: 700;
+      }
+
+      .step-col-btn {
+        background: transparent;
+        border: none;
+        padding: 2px 6px;
+        border-radius: 5px;
+        cursor: pointer;
+        font-weight: 700;
+        font-family: var(--font-mono);
+        color: inherit;
+      }
+
+      .step-col-btn:hover {
+        background: rgba(56, 189, 248, 0.2);
+      }
+
+      .chart-box {
+        background: var(--bg-surface-2);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 12px;
+      }
+
+      .mono {
+        font-family: var(--font-mono);
+      }
+
+      .muted {
+        color: var(--text-secondary);
+      }
+
+      .small {
+        font-size: 0.76rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+          <rect x="4" y="4" width="16" height="16" rx="3" stroke="#38bdf8" stroke-width="1.8"/>
+          <rect x="8.5" y="8.5" width="7" height="7" rx="1.2" fill="#38bdf8" fill-opacity="0.28" stroke="#a78bfa" stroke-width="1.5"/>
+          <path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div>
+        <h1 class="brand-title">OSKernel Lab · 操作系统内核仿真双实验室</h1>
+        <p class="brand-sub">进程调度与银行家死锁规避 · 虚拟内存分页、TLB 快表与 Belady 异常实验室</p>
+      </div>
+    </div>
+
+    <div class="lab-tablist" role="tablist" aria-label="实验室模块切换">
+      <button type="button" class="lab-tab" role="tab" id="tab-cpu" aria-selected="true" tabindex="0" data-tab="cpu">
+        <span>实验室一：CPU 进程调度与银行家死锁检测</span>
+      </button>
+      <button type="button" class="lab-tab" role="tab" id="tab-vm" aria-selected="false" tabindex="-1" data-tab="vm">
+        <span>实验室二：虚拟内存分页、TLB 快表与页面置换</span>
+      </button>
+    </div>
+
+    <div class="header-meta">
+      <span class="badge badge-emerald">零外部依赖 · 100% 本地仿真</span>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <!-- ==================== LAB 1: CPU SCHEDULING & BANKER ==================== -->
+    <section id="panel-cpu" class="tabpanel-shell" role="tabpanel" aria-labelledby="tab-cpu">
+      <div class="dual-grid">
+        <!-- LEFT COLUMN: WORKLOAD & BANKER CONTROLS -->
+        <div class="col-stack">
+          <section class="panel" aria-labelledby="cpu-workload-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="cpu-workload-heading">进程工作负载与调度算法配置</h2>
+              </div>
+              <span class="badge badge-cyan" id="proc-count-badge">6 个进程</span>
+            </div>
+
+            <div class="btn-row" aria-label="工作负载预设">
+              <button type="button" class="btn btn-sm" id="preset-cpu-default">默认 6 进程</button>
+              <button type="button" class="btn btn-sm btn-amber" id="preset-cpu-convoy">短作业插队 (护航效应)</button>
+              <button type="button" class="btn btn-sm btn-emerald" id="preset-cpu-io">I/O 阻塞混跑</button>
+              <button type="button" class="btn btn-sm" id="preset-cpu-random">随机生成负载</button>
+            </div>
+
+            <div>
+              <div class="small muted" style="margin-block-end: 6px;">选择实时推演算法：</div>
+              <div class="seg-group" role="group" aria-label="CPU 调度算法选择" id="algo-selector">
+                <button type="button" class="seg-btn" data-algo="FCFS" aria-pressed="true">FCFS 先来先服务</button>
+                <button type="button" class="seg-btn" data-algo="SJF" aria-pressed="false">SJF 短作业</button>
+                <button type="button" class="seg-btn" data-algo="SRTF" aria-pressed="false">SRTF 抢占</button>
+                <button type="button" class="seg-btn" data-algo="RR" aria-pressed="false">RR 时间片轮转</button>
+                <button type="button" class="seg-btn" data-algo="MLFQ" aria-pressed="false">MLFQ 三级反馈</button>
+              </div>
+            </div>
+
+            <div class="control-bar" id="algo-param-bar">
+              <div class="slider-wrap">
+                <label for="rr-quantum">RR 时间片量子 <strong class="mono" id="rr-quantum-val">q = 2</strong></label>
+                <input type="range" id="rr-quantum" min="1" max="6" step="1" value="2">
+              </div>
+              <span class="badge badge-violet" id="mlfq-rule-badge">MLFQ: Q0(q=1) → Q1(q=2) → Q2(q=4)</span>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="proc-table-cap" class="table-wrapper">
+              <table>
+                <caption id="proc-table-cap">可编辑进程表（修改数值即时重算全部 5 种算法）</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">PID</th>
+                    <th scope="col">到达</th>
+                    <th scope="col">Burst</th>
+                    <th scope="col">优先级</th>
+                    <th scope="col" title="运行多少CPU单位后触发I/O (0为无)">I/O@</th>
+                    <th scope="col" title="I/O阻塞时长">阻塞时长</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="proc-tbody"></tbody>
+              </table>
+            </div>
+
+            <form class="add-proc-form" id="add-proc-form" aria-label="提交新进程">
+              <div class="field-col">
+                <label for="new-pid">进程 PID</label>
+                <input type="text" id="new-pid" class="text-input" value="P7" maxlength="6" required>
+              </div>
+              <div class="field-col">
+                <label for="new-arrival">到达时间</label>
+                <input type="number" id="new-arrival" class="num-input" value="3" min="0" max="50" required>
+              </div>
+              <div class="field-col">
+                <label for="new-burst">CPU Burst</label>
+                <input type="number" id="new-burst" class="num-input" value="3" min="1" max="30" required>
+              </div>
+              <div class="field-col">
+                <label for="new-prio">优先级</label>
+                <input type="number" id="new-prio" class="num-input" value="2" min="1" max="9" required>
+              </div>
+              <div class="field-col">
+                <label for="new-io-at">I/O@进度</label>
+                <input type="number" id="new-io-at" class="num-input" value="0" min="0" max="29">
+              </div>
+              <div class="field-col">
+                <label for="new-io-dur">阻塞时长</label>
+                <input type="number" id="new-io-dur" class="num-input" value="0" min="0" max="15">
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-submit-proc">+ 提交进程</button>
+            </form>
+          </section>
+
+          <!-- BANKER'S ALGORITHM CONTROL PANEL -->
+          <section class="panel" aria-labelledby="banker-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="banker-heading">银行家算法 (Banker's Algorithm) 矩阵与资源请求</h2>
+              </div>
+              <span class="badge badge-emerald" id="banker-state-badge">安全状态</span>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="preset-banker-classic">经典安全 (P1→P3→P4→P0→P2)</button>
+              <button type="button" class="btn btn-sm btn-rose" id="preset-banker-unsafe">不安全/死锁风险态</button>
+              <button type="button" class="btn btn-sm" id="preset-banker-random">随机资源场景</button>
+            </div>
+
+            <div class="control-bar">
+              <div class="btn-row">
+                <span class="small muted">可用向量 Available:</span>
+                <label class="small mono">A <input type="number" class="num-input num-input-sm" id="avail-0" min="0" max="30" value="3"></label>
+                <label class="small mono">B <input type="number" class="num-input num-input-sm" id="avail-1" min="0" max="30" value="3"></label>
+                <label class="small mono">C <input type="number" class="num-input num-input-sm" id="avail-2" min="0" max="30" value="2"></label>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm btn-emerald" id="btn-banker-anim">运行安全检测</button>
+                <button type="button" class="btn btn-sm" id="btn-banker-step">单步检测</button>
+                <button type="button" class="btn btn-sm" id="btn-banker-reset">重置检测</button>
+              </div>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="banker-table-cap" class="table-wrapper">
+              <table>
+                <caption id="banker-table-cap">Allocation / Max / Need (= Max - Allocation) 矩阵</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">进程</th>
+                    <th scope="col">Allocation (A,B,C)</th>
+                    <th scope="col">Max (A,B,C)</th>
+                    <th scope="col">Need (A,B,C)</th>
+                    <th scope="col">状态</th>
+                  </tr>
+                </thead>
+                <tbody id="banker-tbody"></tbody>
+              </table>
+            </div>
+
+            <form class="add-proc-form" id="banker-req-form" aria-label="发起新资源请求测试">
+              <div class="field-col">
+                <label for="req-pid">申请进程</label>
+                <select id="req-pid" class="select-input">
+                  <option value="0">P0</option>
+                  <option value="1" selected>P1</option>
+                  <option value="2">P2</option>
+                  <option value="3">P3</option>
+                  <option value="4">P4</option>
+                </select>
+              </div>
+              <div class="field-col">
+                <label for="req-a">Req A</label>
+                <input type="number" id="req-a" class="num-input" value="1" min="0" max="20">
+              </div>
+              <div class="field-col">
+                <label for="req-b">Req B</label>
+                <input type="number" id="req-b" class="num-input" value="0" min="0" max="20">
+              </div>
+              <div class="field-col">
+                <label for="req-c">Req C</label>
+                <input type="number" id="req-c" class="num-input" value="2" min="0" max="20">
+              </div>
+              <button type="submit" class="btn btn-primary" id="btn-submit-req">提交资源申请</button>
+            </form>
+
+            <div class="btn-row">
+              <span class="small muted">快捷测试用例：</span>
+              <button type="button" class="btn btn-sm btn-emerald" id="quick-req-safe">P1 请求 (1,0,2) 安全批准</button>
+              <button type="button" class="btn btn-sm btn-rose" id="quick-req-unsafe">P0 请求 (2,3,0) 不安全拒绝</button>
+              <button type="button" class="btn btn-sm btn-amber" id="quick-req-wait">P0 请求 (4,0,0) 资源不足</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- RIGHT COLUMN: GANTT, QUEUES, COMPARISON, BANKER TRACE -->
+        <div class="col-stack">
+          <section class="panel" aria-labelledby="gantt-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="gantt-heading">动态调度甘特图 (Gantt Chart) 与实时时钟推进</h2>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm btn-primary" id="cpu-play-btn">播放动画</button>
+                <button type="button" class="btn btn-sm" id="cpu-step-btn">单步 +1t</button>
+                <button type="button" class="btn btn-sm btn-emerald" id="cpu-finish-btn">瞬间算完</button>
+                <button type="button" class="btn btn-sm" id="cpu-reset-btn">重置 t=0</button>
+                <button type="button" class="btn btn-sm btn-rose" id="cpu-inject-io-btn" title="让当前时刻正在CPU上运行的进程立即进入I/O阻塞2个时间单位">触发当前进程 I/O 阻塞 (2t)</button>
+                <select id="cpu-speed-select" class="select-input" aria-label="播放速度">
+                  <option value="520">1x 速度</option>
+                  <option value="260" selected>2x 速度</option>
+                  <option value="110">4x 速度</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <span class="kpi-label">当前算法 / 进度时钟</span>
+                <span class="kpi-val" id="kpi-clock">FCFS · t = 0</span>
+                <span class="kpi-hint" id="kpi-makespan">总完工时刻 --</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">平均周转 / 带权周转</span>
+                <span class="kpi-val" id="kpi-tat">--</span>
+                <span class="kpi-hint" id="kpi-wtat">带权周转 --</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">平均等待时间</span>
+                <span class="kpi-val" id="kpi-wt">--</span>
+                <span class="kpi-hint">就绪队列总等待均值</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">CPU 利用率 / 上下文切换</span>
+                <span class="kpi-val" id="kpi-util">--</span>
+                <span class="kpi-hint" id="kpi-cs">上下文切换 -- 次</span>
+              </div>
+            </div>
+
+            <div class="gantt-stage">
+              <div class="gantt-track-wrap" id="gantt-wrap">
+                <div class="gantt-row" id="gantt-row" role="img" aria-label="CPU 调度甘特图时间轴"></div>
+                <div class="gantt-ruler" id="gantt-ruler"></div>
+                <div class="gantt-playhead" id="gantt-playhead" style="left: 0%;"></div>
+              </div>
+              <div class="gantt-tooltip" id="gantt-tooltip" aria-live="polite">
+                <span>悬停或点击任意甘特图区块查看起止时间、队列层级与累计上下文切换次数</span>
+                <span id="gantt-hover-detail">当前快照时刻: t = 0</span>
+              </div>
+            </div>
+
+            <div class="fsm-strip" aria-label="进程五状态转换图">
+              <span class="small muted">状态转换：</span>
+              <span class="fsm-node" id="fsm-new">新建 NEW</span>
+              <span class="muted">→</span>
+              <span class="fsm-node" id="fsm-ready">就绪 READY</span>
+              <span class="muted">⇄</span>
+              <span class="fsm-node" id="fsm-running">运行 RUNNING</span>
+              <span class="muted">→</span>
+              <span class="fsm-node" id="fsm-done">完成 TERMINATED</span>
+              <span class="muted">|</span>
+              <span class="fsm-node" id="fsm-blocked">阻塞 BLOCKED (I/O)</span>
+            </div>
+
+            <div class="queues-grid" id="queues-grid">
+              <div class="queue-box">
+                <div class="queue-head">
+                  <span>CPU 运行中 (Running)</span>
+                  <span class="badge badge-cyan" id="running-badge">IDLE</span>
+                </div>
+                <div class="queue-items" id="queue-running"></div>
+              </div>
+              <div class="queue-box" style="grid-column: span 2;">
+                <div class="queue-head">
+                  <span id="ready-queue-title">就绪队列 (Ready Queue)</span>
+                  <span class="badge badge-amber" id="ready-count-badge">0 个等待</span>
+                </div>
+                <div id="queue-ready"></div>
+              </div>
+              <div class="queue-box">
+                <div class="queue-head">
+                  <span>阻塞队列 (I/O Blocked)</span>
+                  <span class="badge badge-rose" id="blocked-count-badge">0 个阻塞</span>
+                </div>
+                <div class="queue-items" id="queue-blocked"></div>
+              </div>
+            </div>
+
+            <div>
+              <div class="small muted" style="margin-block-end: 5px;">调度内核事件轨迹 (Kernel Scheduler Trace)：</div>
+              <div class="event-log" id="cpu-event-log" aria-live="polite"></div>
+            </div>
+          </section>
+
+          <!-- ALL 5 ALGORITHMS COMPARISON -->
+          <section class="panel" aria-labelledby="compare-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="compare-heading">同数据集全 5 算法指标横向对比与进程明细</h2>
+              </div>
+              <span class="badge badge-emerald" id="best-algo-badge">最优平均等待: --</span>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="algo-cmp-cap" class="table-wrapper">
+              <table>
+                <caption id="algo-cmp-cap">FCFS / SJF / SRTF / RR / MLFQ 全算法对比表</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">调度算法</th>
+                    <th scope="col">平均周转 (TAT)</th>
+                    <th scope="col">平均等待 (WT)</th>
+                    <th scope="col">平均带权周转</th>
+                    <th scope="col">CPU 利用率</th>
+                    <th scope="col">上下文切换</th>
+                    <th scope="col" style="min-inline-size: 130px;">等待耗时柱状对比</th>
+                  </tr>
+                </thead>
+                <tbody id="algo-compare-tbody"></tbody>
+              </table>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="proc-detail-cap" class="table-wrapper">
+              <table>
+                <caption id="proc-detail-cap">当前算法各进程调度结果明细 (<span id="detail-algo-name">FCFS</span>)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">PID</th>
+                    <th scope="col">到达 AT</th>
+                    <th scope="col">运行 Burst</th>
+                    <th scope="col">完成 CT</th>
+                    <th scope="col">周转 TAT</th>
+                    <th scope="col">等待 WT</th>
+                    <th scope="col">带权周转</th>
+                  </tr>
+                </thead>
+                <tbody id="proc-detail-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- BANKER VISUALIZATION -->
+          <section class="panel" aria-labelledby="banker-trace-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="banker-trace-heading">银行家算法安全序列搜索过程与防死锁裁决</h2>
+              </div>
+              <div class="btn-row">
+                <span class="badge badge-cyan" id="banker-work-badge">Work = [3, 3, 2]</span>
+                <span class="badge" id="banker-step-badge">Step 0 / 0</span>
+              </div>
+            </div>
+
+            <div class="verdict-box safe" id="banker-verdict">
+              正在显示经典银行家安全状态检测结果。
+            </div>
+
+            <div>
+              <div class="small muted" style="margin-block-end: 6px;">安全序列生成链路 (Safe Sequence)：</div>
+              <div class="banker-seq" id="banker-seq-chain"></div>
+            </div>
+
+            <div>
+              <div class="small muted" style="margin-block-end: 5px;">安全检测分步搜索日志 (Need[i] ≤ Work 验证)：</div>
+              <div class="event-log" id="banker-trace-log" aria-live="polite"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== LAB 2: VIRTUAL MEMORY, TLB & PAGE REPLACEMENT ==================== -->
+    <section id="panel-vm" class="tabpanel-shell" role="tabpanel" aria-labelledby="tab-vm" hidden>
+      <div class="dual-grid">
+        <!-- LEFT COLUMN: VM CONTROLS & STEP-BY-STEP MMU/TLB PIPELINE -->
+        <div class="col-stack">
+          <section class="panel" aria-labelledby="vm-config-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="vm-config-heading">页号访问序列与硬件内存参数</h2>
+              </div>
+              <span class="badge badge-cyan" id="vm-seq-len-badge">12 次访存</span>
+            </div>
+
+            <div class="btn-row" aria-label="访存序列预设">
+              <button type="button" class="btn btn-sm btn-rose" id="preset-vm-belady">Belady 异常序列 [1,2,3,4,1,2,5,1,2,3,4,5]</button>
+              <button type="button" class="btn btn-sm btn-emerald" id="preset-vm-locality">局部性工作集序列</button>
+              <button type="button" class="btn btn-sm" id="preset-vm-loop">循环顺序扫描</button>
+              <button type="button" class="btn btn-sm" id="preset-vm-random">随机生成序列</button>
+            </div>
+
+            <form class="btn-row" id="vm-seq-form" style="align-items: stretch;">
+              <label for="vm-seq-input" class="visually-hidden">页号访问序列</label>
+              <input type="text" id="vm-seq-input" class="text-input" style="flex: 1 1 200px;" value="1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5" aria-label="输入页号序列（逗号或空格分隔）">
+              <button type="submit" class="btn btn-primary" id="btn-apply-vm-seq">应用序列</button>
+            </form>
+
+            <div style="display: grid; grid-template-columns: 0.92fr 1.08fr; gap: 8px;">
+              <div>
+                <div class="small muted" style="margin-block-end: 5px;">物理页框数 (Frames)：</div>
+                <div class="seg-group" role="group" aria-label="物理页框数" id="vm-frame-selector">
+                  <button type="button" class="seg-btn" data-frames="3" aria-pressed="true">3 帧</button>
+                  <button type="button" class="seg-btn" data-frames="4" aria-pressed="false">4 帧</button>
+                  <button type="button" class="seg-btn" data-frames="5" aria-pressed="false">5 帧</button>
+                  <button type="button" class="seg-btn" data-frames="6" aria-pressed="false">6 帧</button>
+                </div>
+              </div>
+              <div>
+                <div class="small muted" style="margin-block-end: 5px;">TLB 快表容量 (Entries)：</div>
+                <div class="seg-group" role="group" aria-label="TLB 容量" id="vm-tlb-selector">
+                  <button type="button" class="seg-btn" data-tlb="0" aria-pressed="false">0(关)</button>
+                  <button type="button" class="seg-btn" data-tlb="2" aria-pressed="true">2 项</button>
+                  <button type="button" class="seg-btn" data-tlb="3" aria-pressed="false">3 项</button>
+                  <button type="button" class="seg-btn" data-tlb="4" aria-pressed="false">4 项</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="control-bar">
+              <div class="btn-row">
+                <span class="small muted">MMU 流水线算法：</span>
+                <div class="seg-group" role="group" aria-label="MMU 演练置换策略" id="vm-mmu-algo-selector">
+                  <button type="button" class="seg-btn" data-vmalgo="FIFO" aria-pressed="true">FIFO</button>
+                  <button type="button" class="seg-btn" data-vmalgo="LRU" aria-pressed="false">LRU</button>
+                  <button type="button" class="seg-btn" data-vmalgo="OPT" aria-pressed="false">OPT</button>
+                </div>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm" id="vm-prev-btn">上一步</button>
+                <button type="button" class="btn btn-sm btn-primary" id="vm-play-btn">自动演示</button>
+                <button type="button" class="btn btn-sm" id="vm-next-btn">下一步</button>
+                <button type="button" class="btn btn-sm" id="vm-reset-btn">重置</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- STEP-BY-STEP MMU & TLB TRANSLATION PIPELINE -->
+          <section class="panel" aria-labelledby="mmu-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="mmu-heading">分步地址转换与 TLB / 缺页中断流水线</h2>
+              </div>
+              <span class="badge badge-cyan" id="mmu-step-badge">Step 1 / 12</span>
+            </div>
+
+            <div class="mmu-pipeline" id="mmu-pipeline">
+              <div class="mmu-stage state-active" id="mmu-stage-va">
+                <div class="mmu-stage-head">
+                  <span>1. CPU 虚拟地址拆分 (4 KB 页 · 12-bit Offset)</span>
+                  <span class="badge badge-cyan" id="mmu-va-hex">VA: 0x1059</span>
+                </div>
+                <div class="va-split">
+                  <div class="va-part"><span class="muted">页号 VPN</span><strong id="mmu-vpn-val">1 (0x1)</strong></div>
+                  <div class="va-part"><span class="muted">页内偏移 Offset</span><strong id="mmu-offset-val">0x059</strong></div>
+                </div>
+              </div>
+
+              <div class="mmu-stage" id="mmu-stage-tlb">
+                <div class="mmu-stage-head">
+                  <span>2. 查询 TLB 快表 (Associative Cache)</span>
+                  <span class="badge" id="mmu-tlb-badge">TLB 未命中</span>
+                </div>
+                <div class="small muted" id="mmu-tlb-desc">未在快表中命中 VPN，转入慢速页表查询。</div>
+              </div>
+
+              <div class="mmu-stage" id="mmu-stage-pt">
+                <div class="mmu-stage-head">
+                  <span>3. 查询多级/驻留页表 (Valid 位检查)</span>
+                  <span class="badge" id="mmu-pt-badge">Valid = 0</span>
+                </div>
+                <div class="small muted" id="mmu-pt-desc">页面未驻留物理内存，触发缺页中断 (Page Fault)。</div>
+              </div>
+
+              <div class="mmu-stage" id="mmu-stage-pf">
+                <div class="mmu-stage-head">
+                  <span>4. 缺页中断处理、置换并回填 TLB</span>
+                  <span class="badge" id="mmu-pf-badge">装入 Frame 0</span>
+                </div>
+                <div class="small muted" id="mmu-pf-desc">分配空闲页框并更新页表 Valid=1，同时回填 TLB。</div>
+              </div>
+
+              <div class="mmu-stage state-active" id="mmu-stage-pa">
+                <div class="mmu-stage-head">
+                  <span>5. 合成物理地址访问内存 (PA = PFN + Offset)</span>
+                  <span class="badge badge-emerald" id="mmu-pa-hex">PA: 0x0059</span>
+                </div>
+                <div class="small muted mono" id="mmu-pa-desc">物理页框 PFN 0 × 4096 + 0x059</div>
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div tabindex="0" role="region" aria-labelledby="tlb-cap" class="table-wrapper">
+                <table>
+                  <caption id="tlb-cap">TLB 快表当前内容</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">槽位</th>
+                      <th scope="col">VPN</th>
+                      <th scope="col">PFN</th>
+                      <th scope="col">状态</th>
+                    </tr>
+                  </thead>
+                  <tbody id="vm-tlb-tbody"></tbody>
+                </table>
+              </div>
+
+              <div tabindex="0" role="region" aria-labelledby="frames-cap" class="table-wrapper">
+                <table>
+                  <caption id="frames-cap">物理页框表 (Frames)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">PFN</th>
+                      <th scope="col">驻留 VPN</th>
+                      <th scope="col">装入/最近访问</th>
+                    </tr>
+                  </thead>
+                  <tbody id="vm-frames-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="pt-cap" class="table-wrapper">
+              <table>
+                <caption id="pt-cap">进程页表快照 (Page Table · 涉及页号)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">虚拟页号 VPN</th>
+                    <th scope="col">物理页框 PFN</th>
+                    <th scope="col">有效位 Valid</th>
+                    <th scope="col">状态说明</th>
+                  </tr>
+                </thead>
+                <tbody id="vm-pt-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- RIGHT COLUMN: BELADY BANNER, METRICS, CHARTS, 3-ALGO MATRIX -->
+        <div class="col-stack">
+          <section class="panel" aria-labelledby="vm-summary-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="vm-summary-heading">三大置换算法效能对比与 Belady 异常分析</h2>
+              </div>
+              <span class="badge badge-violet" id="vm-emat-formula">EMAT 模型: TLB 10ns · Mem 100ns · 缺页 10,000ns</span>
+            </div>
+
+            <div class="belady-banner" id="belady-banner">
+              <div>
+                <div style="font-weight: 700; font-size: 0.88rem; color: #ffe4e6;" id="belady-title">
+                  Belady 异常奇观检测：FIFO 在 3 帧 → 4 帧时缺页数反升！
+                </div>
+                <div class="small" style="color: #fecdd3; margin-block-start: 2px;" id="belady-desc">
+                  当前序列在物理页框从 3 帧增至 4 帧时，FIFO 缺页数从 9 次反升至 10 次 (+1 次)；而栈算法 LRU (10→8) 与 OPT (7→6) 保持单调递减。
+                </div>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm" id="btn-jump-3f">切至 3 帧对比</button>
+                <button type="button" class="btn btn-sm btn-rose" id="btn-jump-4f">切至 4 帧触发反升</button>
+              </div>
+            </div>
+
+            <div class="kpi-grid" id="vm-kpi-grid"></div>
+
+            <div class="chart-box">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-block-end: 8px; flex-wrap: wrap; gap: 8px;">
+                <span style="font-size: 0.82rem; font-weight: 700;">物理页框数 (3 / 4 / 5 / 6 帧) 缺页次数对比曲线</span>
+                <div class="btn-row small">
+                  <span class="badge badge-rose">● FIFO</span>
+                  <span class="badge badge-cyan">● LRU</span>
+                  <span class="badge badge-emerald">● OPT</span>
+                </div>
+              </div>
+              <svg id="belady-chart-svg" viewBox="0 0 680 185" width="100%" role="img" aria-label="3到6物理页框下 FIFO LRU OPT 缺页数对比折线图"></svg>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="vm-matrix-heading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title" id="vm-matrix-heading">FIFO / LRU / OPT 同屏页框历史对比矩阵</h2>
+              </div>
+              <span class="small muted">点击任意列步号可同步左侧 MMU/TLB 分步地址转换动画</span>
+            </div>
+
+            <div id="vm-matrices-container" class="col-stack"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      /* ============================================================
+         CONSTANTS & UTILITIES
+      ============================================================ */
+      const PROCESS_COLORS = [
+        "#38bdf8", "#34d399", "#fbbf24", "#a78bfa",
+        "#f472b6", "#fb923c", "#2dd4bf", "#60a5fa"
+      ];
+      const MLFQ_QUANTA = [1, 2, 4];
+      const ALGO_LIST = ["FCFS", "SJF", "SRTF", "RR", "MLFQ"];
+      const ALGO_LABELS = {
+        FCFS: "FCFS 先来先服务",
+        SJF: "SJF 非抢占短作业",
+        SRTF: "SRTF 抢占剩余时间",
+        RR: "RR 时间片轮转",
+        MLFQ: "MLFQ 三级反馈队列"
+      };
+
+      function hexToRgba(hex, alpha) {
+        const clean = hex.replace("#", "");
+        const r = parseInt(clean.slice(0, 2), 16);
+        const g = parseInt(clean.slice(2, 4), 16);
+        const b = parseInt(clean.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+
+      function clampInt(val, min, max, fallback) {
+        const n = parseInt(val, 10);
+        if (Number.isNaN(n)) return fallback;
+        return Math.min(max, Math.max(min, n));
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      /* ============================================================
+         TAB SWITCHING (Accessible Tabs + Keyboard Arrow Navigation)
+      ============================================================ */
+      const tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
+      const tabPanels = {
+        cpu: document.getElementById("panel-cpu"),
+        vm: document.getElementById("panel-vm")
+      };
+
+      function selectTab(targetKey, shouldFocus = false) {
+        tabButtons.forEach((btn) => {
+          const isTarget = btn.dataset.tab === targetKey;
+          btn.setAttribute("aria-selected", String(isTarget));
+          btn.tabIndex = isTarget ? 0 : -1;
+          if (shouldFocus && isTarget) btn.focus();
+        });
+        Object.entries(tabPanels).forEach(([key, panel]) => {
+          panel.hidden = key !== targetKey;
+        });
+      }
+
+      tabButtons.forEach((btn, idx) => {
+        btn.addEventListener("click", () => selectTab(btn.dataset.tab, false));
+        btn.addEventListener("keydown", (e) => {
+          let nextIdx = -1;
+          if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabButtons.length;
+          else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = tabButtons.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            selectTab(tabButtons[nextIdx].dataset.tab, true);
+          }
+        });
+      });
+
+      /* ============================================================
+         LAB 1 STATE & PRESETS
+      ============================================================ */
+      const CPU_PRESETS = {
+        default: [
+          { pid: "P1", arrival: 0, burst: 7, priority: 2, ioAt: 0, ioDur: 0 },
+          { pid: "P2", arrival: 1, burst: 4, priority: 1, ioAt: 0, ioDur: 0 },
+          { pid: "P3", arrival: 2, burst: 1, priority: 3, ioAt: 0, ioDur: 0 },
+          { pid: "P4", arrival: 4, burst: 5, priority: 2, ioAt: 0, ioDur: 0 },
+          { pid: "P5", arrival: 5, burst: 2, priority: 4, ioAt: 0, ioDur: 0 },
+          { pid: "P6", arrival: 6, burst: 3, priority: 1, ioAt: 0, ioDur: 0 }
+        ],
+        convoy: [
+          { pid: "P1", arrival: 0, burst: 14, priority: 4, ioAt: 0, ioDur: 0 },
+          { pid: "P2", arrival: 1, burst: 2, priority: 1, ioAt: 0, ioDur: 0 },
+          { pid: "P3", arrival: 2, burst: 1, priority: 1, ioAt: 0, ioDur: 0 },
+          { pid: "P4", arrival: 3, burst: 2, priority: 2, ioAt: 0, ioDur: 0 },
+          { pid: "P5", arrival: 4, burst: 1, priority: 1, ioAt: 0, ioDur: 0 },
+          { pid: "P6", arrival: 5, burst: 2, priority: 2, ioAt: 0, ioDur: 0 }
+        ],
+        io: [
+          { pid: "P1", arrival: 0, burst: 6, priority: 2, ioAt: 2, ioDur: 3 },
+          { pid: "P2", arrival: 1, burst: 5, priority: 1, ioAt: 2, ioDur: 2 },
+          { pid: "P3", arrival: 2, burst: 3, priority: 3, ioAt: 0, ioDur: 0 },
+          { pid: "P4", arrival: 3, burst: 4, priority: 2, ioAt: 1, ioDur: 3 },
+          { pid: "P5", arrival: 5, burst: 2, priority: 4, ioAt: 0, ioDur: 0 },
+          { pid: "P6", arrival: 7, burst: 3, priority: 1, ioAt: 0, ioDur: 0 }
+        ]
+      };
+
+      const cpuState = {
+        processes: CPU_PRESETS.default.map((p, i) => ({
+          ...p,
+          color: PROCESS_COLORS[i % PROCESS_COLORS.length]
+        })),
+        algo: "FCFS",
+        rrQuantum: 2,
+        manualIoEvents: [], // { tick, pid, dur }
+        simByAlgo: {},
+        currentTick: 0,
+        playing: false,
+        timerId: null,
+        hoverSegIdx: null
+      };
+
+      /* ============================================================
+         CPU SCHEDULER ENGINE (5 CLASSIC ALGORITHMS)
+      ============================================================ */
+      function simulateCPU(processesInput, algo, rrQuantum, manualIoEvents = []) {
+        if (!processesInput.length) {
+          return {
+            algo,
+            timeline: [],
+            segments: [],
+            snapshots: [{
+              tick: 0,
+              running: null,
+              ready: [],
+              mlfq: [[], [], []],
+              blocked: [],
+              newProcs: [],
+              done: [],
+              events: ["无进程负载，请添加或加载预设进程。"]
+            }],
+            perProcess: [],
+            metrics: { avgTat: 0, avgWt: 0, avgWtat: 0, cpuUtil: 0, contextSwitches: 0, makespan: 0 },
+            events: []
+          };
+        }
+
+        const procs = processesInput.map((p, idx) => ({
+          idx,
+          pid: p.pid,
+          color: p.color || PROCESS_COLORS[idx % PROCESS_COLORS.length],
+          arrival: Math.max(0, Math.floor(p.arrival)),
+          burst: Math.max(1, Math.floor(p.burst)),
+          priority: Math.max(1, Math.floor(p.priority || 1)),
+          ioAt: Math.max(0, Math.floor(p.ioAt || 0)),
+          ioDur: Math.max(0, Math.floor(p.ioDur || 0)),
+          remCpu: Math.max(1, Math.floor(p.burst)),
+          cpuDone: 0,
+          ioTriggered: false,
+          ioRem: 0,
+          state: "NEW",
+          queueLevel: 0,
+          sliceUsed: 0,
+          readyWait: 0,
+          finishTime: null,
+          startTime: null,
+          enqueueSeq: 0
+        }));
+
+        const manualMap = new Map();
+        for (const ev of manualIoEvents) {
+          manualMap.set(`${ev.tick}::${ev.pid}`, ev.dur);
+        }
+
+        let seqCounter = 1;
+        const readyQueue = [];
+        const mlfqQueues = [[], [], []];
+        const blockedQueue = [];
+        let running = null;
+
+        const timeline = [];
+        const snapshots = [];
+        const allEvents = [];
+        let contextSwitches = 0;
+        let lastActivePid = null;
+        let prevTickPid = null;
+
+        function pushToReady(proc, level = 0) {
+          proc.state = "READY";
+          proc.enqueueSeq = seqCounter++;
+          if (algo === "MLFQ") {
+            proc.queueLevel = level;
+            mlfqQueues[level].push(proc);
+          } else {
+            readyQueue.push(proc);
+          }
+        }
+
+        function pickNextReady() {
+          if (algo === "MLFQ") {
+            for (let lvl = 0; lvl < 3; lvl++) {
+              if (mlfqQueues[lvl].length > 0) {
+                return mlfqQueues[lvl].shift();
+              }
+            }
+            return null;
+          }
+          if (readyQueue.length === 0) return null;
+          if (algo === "FCFS" || algo === "RR") {
+            return readyQueue.shift();
+          }
+          // SJF / SRTF: minimum remaining CPU burst, tie-break by arrival then idx
+          let bestIdx = 0;
+          for (let i = 1; i < readyQueue.length; i++) {
+            const a = readyQueue[i];
+            const b = readyQueue[bestIdx];
+            if (
+              a.remCpu < b.remCpu ||
+              (a.remCpu === b.remCpu && (a.arrival < b.arrival || (a.arrival === b.arrival && a.idx < b.idx)))
+            ) {
+              bestIdx = i;
+            }
+          }
+          return readyQueue.splice(bestIdx, 1)[0];
+        }
+
+        const MAX_TICKS = 400;
+        let t = 0;
+
+        while (t < MAX_TICKS) {
+          const tickEvents = [];
+
+          // 1. Check I/O completions at tick t
+          const woke = [];
+          for (let i = blockedQueue.length - 1; i >= 0; i--) {
+            if (blockedQueue[i].ioRem <= 0) {
+              woke.push(blockedQueue.splice(i, 1)[0]);
+            }
+          }
+          woke.sort((a, b) => a.idx - b.idx);
+          for (const p of woke) {
+            p.sliceUsed = 0;
+            pushToReady(p, 0); // MLFQ gives interactive boost back to Q0
+            tickEvents.push(`t=${t}: ${p.pid} 完成 I/O 阻塞 → 进入就绪队列${algo === "MLFQ" ? " Q0" : ""}`);
+          }
+
+          // 2. Admit arrivals at tick t
+          const arriving = procs
+            .filter((p) => p.state === "NEW" && p.arrival === t)
+            .sort((a, b) => a.idx - b.idx);
+          for (const p of arriving) {
+            p.sliceUsed = 0;
+            pushToReady(p, 0);
+            tickEvents.push(`t=${t}: ${p.pid} 到达系统 (Burst=${p.burst}) → 就绪队列${algo === "MLFQ" ? " Q0" : ""}`);
+          }
+
+          // 3. Check if all finished
+          if (procs.every((p) => p.state === "DONE")) {
+            snapshots.push({
+              tick: t,
+              running: null,
+              ready: [],
+              mlfq: [[], [], []],
+              blocked: [],
+              newProcs: [],
+              done: procs.map((p) => ({ pid: p.pid, color: p.color, ct: p.finishTime })),
+              events: tickEvents.length ? tickEvents : [`t=${t}: 全部进程调度完成！`]
+            });
+            allEvents.push(...tickEvents);
+            break;
+          }
+
+          // 4. Preemption / Quantum expiry check at boundary t
+          if (running !== null) {
+            if (algo === "RR" && running.sliceUsed >= rrQuantum) {
+              running.sliceUsed = 0;
+              const expired = running;
+              running = null;
+              pushToReady(expired, 0);
+              tickEvents.push(`t=${t}: ${expired.pid} 耗尽时间片 q=${rrQuantum} → 退回就绪队列尾`);
+            } else if (algo === "MLFQ") {
+              const qLim = MLFQ_QUANTA[running.queueLevel];
+              if (running.sliceUsed >= qLim) {
+                const oldLvl = running.queueLevel;
+                const newLvl = Math.min(2, oldLvl + 1);
+                running.sliceUsed = 0;
+                const demoted = running;
+                running = null;
+                pushToReady(demoted, newLvl);
+                if (newLvl > oldLvl) {
+                  tickEvents.push(`t=${t}: ${demoted.pid} 耗尽 Q${oldLvl}(q=${qLim}) 时间片 → 降级惩罚至 Q${newLvl}`);
+                } else {
+                  tickEvents.push(`t=${t}: ${demoted.pid} 耗尽 Q2(q=${qLim}) 时间片 → 轮转回 Q2 队尾`);
+                }
+              } else {
+                // Check higher-priority queue preemption
+                let higherNonEmpty = false;
+                for (let lvl = 0; lvl < running.queueLevel; lvl++) {
+                  if (mlfqQueues[lvl].length > 0) {
+                    higherNonEmpty = true;
+                    break;
+                  }
+                }
+                if (higherNonEmpty) {
+                  const preempted = running;
+                  running = null;
+                  preempted.sliceUsed = 0;
+                  pushToReady(preempted, preempted.queueLevel);
+                  tickEvents.push(`t=${t}: 高优先级队列到达，抢占 Q${preempted.queueLevel} 中的 ${preempted.pid}`);
+                }
+              }
+            } else if (algo === "SRTF" && readyQueue.length > 0) {
+              let bestReady = readyQueue[0];
+              for (let i = 1; i < readyQueue.length; i++) {
+                const cand = readyQueue[i];
+                if (
+                  cand.remCpu < bestReady.remCpu ||
+                  (cand.remCpu === bestReady.remCpu && (cand.arrival < bestReady.arrival || (cand.arrival === bestReady.arrival && cand.idx < bestReady.idx)))
+                ) {
+                  bestReady = cand;
+                }
+              }
+              if (bestReady.remCpu < running.remCpu) {
+                const preempted = running;
+                running = null;
+                pushToReady(preempted, 0);
+                tickEvents.push(`t=${t}: ${bestReady.pid} (剩余 ${bestReady.remCpu}) 抢占 ${preempted.pid} (剩余 ${preempted.remCpu})`);
+              }
+            }
+          }
+
+          // 5. Dispatch if CPU free
+          if (running === null) {
+            const next = pickNextReady();
+            if (next) {
+              running = next;
+              running.state = "RUNNING";
+              running.sliceUsed = 0;
+              if (running.startTime === null) running.startTime = t;
+              if (lastActivePid !== null && lastActivePid !== running.pid) {
+                contextSwitches++;
+              }
+              lastActivePid = running.pid;
+              if (prevTickPid !== running.pid) {
+                tickEvents.push(`t=${t}: 调度分派 ${running.pid} 上 CPU${algo === "MLFQ" ? ` (Q${running.queueLevel})` : ""}`);
+              }
+            }
+          }
+
+          prevTickPid = running ? running.pid : null;
+
+          // 6. Save snapshot BEFORE executing tick [t, t+1)
+          snapshots.push({
+            tick: t,
+            running: running
+              ? {
+                  pid: running.pid,
+                  color: running.color,
+                  remCpu: running.remCpu,
+                  burst: running.burst,
+                  level: algo === "MLFQ" ? running.queueLevel : null,
+                  sliceUsed: running.sliceUsed,
+                  sliceLimit: algo === "RR" ? rrQuantum : algo === "MLFQ" ? MLFQ_QUANTA[running.queueLevel] : null
+                }
+              : null,
+            ready: readyQueue.map((p) => ({ pid: p.pid, color: p.color, remCpu: p.remCpu, priority: p.priority })),
+            mlfq: mlfqQueues.map((q) => q.map((p) => ({ pid: p.pid, color: p.color, remCpu: p.remCpu }))),
+            blocked: blockedQueue.map((p) => ({ pid: p.pid, color: p.color, ioRem: p.ioRem, remCpu: p.remCpu })),
+            newProcs: procs.filter((p) => p.state === "NEW").map((p) => ({ pid: p.pid, color: p.color, arrival: p.arrival })),
+            done: procs.filter((p) => p.state === "DONE").map((p) => ({ pid: p.pid, color: p.color, ct: p.finishTime })),
+            events: [...tickEvents]
+          });
+          allEvents.push(...tickEvents);
+
+          // 7. Advance 1 tick [t, t+1)
+          for (const p of readyQueue) p.readyWait++;
+          for (const q of mlfqQueues) for (const p of q) p.readyWait++;
+          for (const p of blockedQueue) p.ioRem--;
+
+          if (running !== null) {
+            running.remCpu--;
+            running.cpuDone++;
+            running.sliceUsed++;
+            timeline.push({
+              tick: t,
+              pid: running.pid,
+              color: running.color,
+              level: algo === "MLFQ" ? running.queueLevel : null,
+              remAfter: running.remCpu,
+              csCount: contextSwitches
+            });
+
+            const manualDur = manualMap.get(`${t}::${running.pid}`) || 0;
+            const autoIoHit =
+              !running.ioTriggered &&
+              running.ioAt > 0 &&
+              running.ioDur > 0 &&
+              running.cpuDone === running.ioAt;
+
+            if (running.remCpu === 0) {
+              running.state = "DONE";
+              running.finishTime = t + 1;
+              allEvents.push(`t=${t + 1}: ${running.pid} 执行完毕 (CT=${t + 1})`);
+              running = null;
+            } else if (manualDur > 0 || autoIoHit) {
+              const dur = manualDur > 0 ? manualDur : running.ioDur;
+              if (autoIoHit) running.ioTriggered = true;
+              running.state = "BLOCKED";
+              running.ioRem = dur;
+              blockedQueue.push(running);
+              allEvents.push(`t=${t + 1}: ${running.pid} 发起 I/O 请求 → 转入阻塞队列 (${dur}t)`);
+              running = null;
+            }
+          } else {
+            timeline.push({
+              tick: t,
+              pid: null,
+              color: null,
+              level: null,
+              remAfter: 0,
+              csCount: contextSwitches
+            });
+          }
+
+          t++;
+        }
+
+        // Compress timeline into Gantt blocks
+        const segments = [];
+        for (const unit of timeline) {
+          const last = segments[segments.length - 1];
+          if (last && last.pid === unit.pid && last.level === unit.level && last.end === unit.tick) {
+            last.end = unit.tick + 1;
+            last.remAfter = unit.remAfter;
+            last.csCount = unit.csCount;
+          } else {
+            segments.push({
+              pid: unit.pid,
+              color: unit.color,
+              level: unit.level,
+              start: unit.tick,
+              end: unit.tick + 1,
+              remAfter: unit.remAfter,
+              csCount: unit.csCount
+            });
+          }
+        }
+
+        const makespan = timeline.length;
+        const busyTicks = timeline.filter((u) => u.pid !== null).length;
+
+        const perProcess = procs.map((p) => {
+          const ct = p.finishTime !== null ? p.finishTime : makespan;
+          const tat = ct - p.arrival;
+          const wt = p.readyWait;
+          const wtat = tat / p.burst;
+          return {
+            pid: p.pid,
+            color: p.color,
+            arrival: p.arrival,
+            burst: p.burst,
+            priority: p.priority,
+            ct,
+            tat,
+            wt,
+            wtat
+          };
+        });
+
+        const n = perProcess.length;
+        const avgTat = perProcess.reduce((s, p) => s + p.tat, 0) / n;
+        const avgWt = perProcess.reduce((s, p) => s + p.wt, 0) / n;
+        const avgWtat = perProcess.reduce((s, p) => s + p.wtat, 0) / n;
+        const cpuUtil = makespan > 0 ? (busyTicks / makespan) * 100 : 0;
+
+        return {
+          algo,
+          timeline,
+          segments,
+          snapshots,
+          perProcess,
+          metrics: { avgTat, avgWt, avgWtat, cpuUtil, contextSwitches, makespan },
+          events: allEvents
+        };
+      }
+
+      /* ============================================================
+         LAB 1: RECOMPUTE & RENDER
+      ============================================================ */
+      function recomputeAllCPU(jumpToEnd = true) {
+        ALGO_LIST.forEach((algo) => {
+          cpuState.simByAlgo[algo] = simulateCPU(
+            cpuState.processes,
+            algo,
+            cpuState.rrQuantum,
+            cpuState.manualIoEvents
+          );
+        });
+        const curSim = cpuState.simByAlgo[cpuState.algo];
+        if (jumpToEnd) {
+          cpuState.currentTick = curSim.metrics.makespan;
+        } else {
+          cpuState.currentTick = Math.min(cpuState.currentTick, curSim.metrics.makespan);
+        }
+        renderCPU();
+      }
+
+      function renderProcessTable() {
+        const tbody = document.getElementById("proc-tbody");
+        document.getElementById("proc-count-badge").textContent = `${cpuState.processes.length} 个进程`;
+        tbody.innerHTML = cpuState.processes
+          .map(
+            (p, idx) => `
+          <tr>
+            <th scope="row">
+              <span class="pid-pill" style="color:${p.color}; background:${hexToRgba(p.color, 0.14)};">${escapeHtml(p.pid)}</span>
+            </th>
+            <td><input type="number" class="num-input proc-edit" data-idx="${idx}" data-field="arrival" value="${p.arrival}" min="0" max="50" aria-label="${escapeHtml(p.pid)} 到达时间"></td>
+            <td><input type="number" class="num-input proc-edit" data-idx="${idx}" data-field="burst" value="${p.burst}" min="1" max="30" aria-label="${escapeHtml(p.pid)} Burst"></td>
+            <td><input type="number" class="num-input proc-edit" data-idx="${idx}" data-field="priority" value="${p.priority}" min="1" max="9" aria-label="${escapeHtml(p.pid)} 优先级"></td>
+            <td><input type="number" class="num-input proc-edit" data-idx="${idx}" data-field="ioAt" value="${p.ioAt}" min="0" max="${Math.max(0, p.burst - 1)}" aria-label="${escapeHtml(p.pid)} IO触发进度"></td>
+            <td><input type="number" class="num-input proc-edit" data-idx="${idx}" data-field="ioDur" value="${p.ioDur}" min="0" max="15" aria-label="${escapeHtml(p.pid)} IO阻塞时长"></td>
+            <td>
+              <button type="button" class="btn btn-sm btn-rose proc-del" data-idx="${idx}" ${cpuState.processes.length <= 1 ? "disabled" : ""} aria-label="删除 ${escapeHtml(p.pid)}">删除</button>
+            </td>
+          </tr>`
+          )
+          .join("");
+      }
+
+      function renderCPU() {
+        const sim = cpuState.simByAlgo[cpuState.algo];
+        const makespan = sim.metrics.makespan;
+        const tick = Math.min(cpuState.currentTick, makespan);
+
+        // Algo selector states
+        document.querySelectorAll("#algo-selector .seg-btn").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.algo === cpuState.algo));
+        });
+        document.getElementById("rr-quantum-val").textContent = `q = ${cpuState.rrQuantum}`;
+
+        // KPIs
+        document.getElementById("kpi-clock").textContent = `${cpuState.algo} · t = ${tick}`;
+        document.getElementById("kpi-makespan").textContent = `总完工时刻: ${makespan} (进度 ${makespan ? Math.round((tick / makespan) * 100) : 100}%)`;
+        document.getElementById("kpi-tat").textContent = `${sim.metrics.avgTat.toFixed(2)} t`;
+        document.getElementById("kpi-wtat").textContent = `带权周转: ${sim.metrics.avgWtat.toFixed(2)}`;
+        document.getElementById("kpi-wt").textContent = `${sim.metrics.avgWt.toFixed(2)} t`;
+        document.getElementById("kpi-util").textContent = `${sim.metrics.cpuUtil.toFixed(1)}%`;
+        document.getElementById("kpi-cs").textContent = `上下文切换: ${sim.metrics.contextSwitches} 次`;
+
+        // Gantt Chart
+        const ganttRow = document.getElementById("gantt-row");
+        const ganttRuler = document.getElementById("gantt-ruler");
+        const playhead = document.getElementById("gantt-playhead");
+        const wrap = document.getElementById("gantt-wrap");
+        const safeSpan = Math.max(1, makespan);
+        wrap.style.minInlineSize = `${Math.max(620, safeSpan * 26)}px`;
+
+        ganttRow.innerHTML = sim.segments
+          .map((seg, idx) => {
+            const widthPct = ((seg.end - seg.start) / safeSpan) * 100;
+            const isFuture = seg.start >= tick;
+            const isPartial = seg.start < tick && seg.end > tick;
+            const bg = seg.pid
+              ? hexToRgba(seg.color, isFuture ? 0.14 : 0.28)
+              : "rgba(100, 116, 139, 0.1)";
+            const borderTop = seg.pid ? `3px solid ${seg.color}` : "3px solid #475569";
+            const textColor = seg.pid ? seg.color : "#94a3b8";
+            const qLabel = seg.level !== null ? `Q${seg.level} · ` : "";
+            return `
+              <div class="gantt-seg ${isFuture ? "future" : ""}" data-seg-idx="${idx}"
+                   style="width:${widthPct}%; background:${bg}; border-block-start:${borderTop}; color:${textColor};"
+                   title="${seg.pid || "IDLE"} [${seg.start}, ${seg.end})">
+                <span>${seg.pid || "IDLE"}</span>
+                <span class="gantt-seg-sub">${qLabel}${seg.start}-${seg.end}${isPartial ? "▸" : ""}</span>
+              </div>
+            `;
+          })
+          .join("");
+
+        // Tick ruler markers
+        const boundarySet = new Set([0, makespan]);
+        sim.segments.forEach((s) => {
+          boundarySet.add(s.start);
+          boundarySet.add(s.end);
+        });
+        ganttRuler.innerHTML = Array.from(boundarySet)
+          .sort((a, b) => a - b)
+          .map((b) => {
+            const pct = (b / safeSpan) * 100;
+            return `<span class="gantt-tick-label" style="left:${pct}%;">${b}</span>`;
+          })
+          .join("");
+
+        playhead.style.left = `${(tick / safeSpan) * 100}%`;
+        document.getElementById("gantt-hover-detail").textContent = `当前快照时刻: t = ${tick} / ${makespan}`;
+
+        // Snapshot & Queues at currentTick
+        const snap = sim.snapshots[Math.min(tick, sim.snapshots.length - 1)];
+        const runningBox = document.getElementById("queue-running");
+        const runningBadge = document.getElementById("running-badge");
+        const readyBox = document.getElementById("queue-ready");
+        const readyBadge = document.getElementById("ready-count-badge");
+        const blockedBox = document.getElementById("queue-blocked");
+        const blockedBadge = document.getElementById("blocked-count-badge");
+
+        // FSM state highlight
+        document.getElementById("fsm-new").classList.toggle("active", snap.newProcs.length > 0);
+        document.getElementById("fsm-running").classList.toggle("active", snap.running !== null);
+        document.getElementById("fsm-done").classList.toggle("active", snap.done.length > 0);
+        document.getElementById("fsm-blocked").classList.toggle("active", snap.blocked.length > 0);
+
+        if (snap.running) {
+          const r = snap.running;
+          runningBadge.textContent = r.pid;
+          runningBadge.className = "badge badge-cyan";
+          const sliceInfo = r.sliceLimit ? ` · 时间片 ${r.sliceUsed}/${r.sliceLimit}` : "";
+          const lvlInfo = r.level !== null ? ` · Q${r.level}` : "";
+          runningBox.innerHTML = `
+            <div class="queue-chip" style="border-color:${r.color}; color:${r.color};">
+              <span>${escapeHtml(r.pid)}</span>
+              <span class="muted">剩余 ${r.remCpu}t${lvlInfo}${sliceInfo}</span>
+            </div>`;
+        } else {
+          runningBadge.textContent = tick >= makespan ? "全部完工" : "IDLE";
+          runningBadge.className = tick >= makespan ? "badge badge-emerald" : "badge";
+          runningBox.innerHTML = `<span class="small muted">${tick >= makespan ? "所有进程已完成" : "CPU 空闲等待就绪/I/O唤醒"}</span>`;
+        }
+
+        if (cpuState.algo === "MLFQ") {
+          document.getElementById("ready-queue-title").textContent = "MLFQ 三级反馈就绪队列 (高→低优先级)";
+          const totalReady = snap.mlfq.reduce((s, q) => s + q.length, 0);
+          readyBadge.textContent = `${totalReady} 个等待`;
+          document.getElementById("fsm-ready").classList.toggle("active", totalReady > 0);
+          readyBox.innerHTML = `<div class="mlfq-lanes">
+            ${snap.mlfq
+              .map(
+                (q, lvl) => `
+              <div class="mlfq-lane">
+                <span class="mlfq-tag" style="color:${lvl === 0 ? "var(--accent-emerald)" : lvl === 1 ? "var(--accent-amber)" : "var(--accent-rose)"};">Q${lvl} (q=${MLFQ_QUANTA[lvl]})</span>
+                ${
+                  q.length
+                    ? q
+                        .map(
+                          (item) =>
+                            `<span class="queue-chip" style="color:${item.color}; border-color:${item.color};">${escapeHtml(item.pid)} <span class="muted">剩${item.remCpu}t</span></span>`
+                        )
+                        .join("")
+                    : `<span class="small muted">空</span>`
+                }
+              </div>`
+              )
+              .join("")}
+          </div>`;
+        } else {
+          document.getElementById("ready-queue-title").textContent = "就绪队列 (Ready Queue)";
+          readyBadge.textContent = `${snap.ready.length} 个等待`;
+          document.getElementById("fsm-ready").classList.toggle("active", snap.ready.length > 0);
+          readyBox.innerHTML = snap.ready.length
+            ? `<div class="queue-items">${snap.ready
+                .map(
+                  (item) =>
+                    `<span class="queue-chip" style="color:${item.color}; border-color:${item.color};">${escapeHtml(item.pid)} <span class="muted">剩${item.remCpu}t</span></span>`
+                )
+                .join("")}</div>`
+            : `<span class="small muted">就绪队列为空</span>`;
+        }
+
+        blockedBadge.textContent = `${snap.blocked.length} 个阻塞`;
+        blockedBox.innerHTML = snap.blocked.length
+          ? snap.blocked
+              .map(
+                (b) =>
+                  `<span class="queue-chip" style="color:${b.color}; border-color:var(--accent-rose);">${escapeHtml(b.pid)} <span style="color:var(--accent-rose);">I/O 剩${b.ioRem}t</span></span>`
+              )
+              .join("")
+          : `<span class="small muted">无 I/O 阻塞进程</span>`;
+
+        // Enable manual IO inject only when a process is running at tick < makespan
+        const canInjectIo = tick < makespan && snap.running !== null;
+        document.getElementById("cpu-inject-io-btn").disabled = !canInjectIo;
+
+        // Kernel Events Log up to current tick
+        const logEl = document.getElementById("cpu-event-log");
+        const visibleEvents = [];
+        for (let i = 0; i <= Math.min(tick, sim.snapshots.length - 1); i++) {
+          for (const ev of sim.snapshots[i].events) visibleEvents.push(ev);
+        }
+        const filteredEvents = visibleEvents.length ? visibleEvents : sim.events;
+        logEl.innerHTML = filteredEvents
+          .slice(-30)
+          .map((line) => `<div>${escapeHtml(line)}</div>`)
+          .join("");
+        logEl.scrollTop = logEl.scrollHeight;
+
+        // Comparison Table (All 5 algorithms)
+        const maxWt = Math.max(0.01, ...ALGO_LIST.map((a) => cpuState.simByAlgo[a].metrics.avgWt));
+        let bestAlgo = ALGO_LIST[0];
+        ALGO_LIST.forEach((a) => {
+          if (cpuState.simByAlgo[a].metrics.avgWt < cpuState.simByAlgo[bestAlgo].metrics.avgWt) {
+            bestAlgo = a;
+          }
+        });
+        document.getElementById("best-algo-badge").textContent =
+          `最低平均等待: ${bestAlgo} (${cpuState.simByAlgo[bestAlgo].metrics.avgWt.toFixed(2)}t)`;
+
+        document.getElementById("algo-compare-tbody").innerHTML = ALGO_LIST.map((a) => {
+          const m = cpuState.simByAlgo[a].metrics;
+          const pct = Math.max(6, Math.round((m.avgWt / maxWt) * 100));
+          const isCur = a === cpuState.algo;
+          const nameLabel = a === "RR" ? `RR (q=${cpuState.rrQuantum})` : ALGO_LABELS[a];
+          return `
+            <tr class="${isCur ? "row-highlight" : ""}">
+              <th scope="row" style="text-align:start; color:${isCur ? "var(--accent-cyan)" : "var(--text-primary)"};">
+                ${nameLabel}${a === bestAlgo ? ' <span class="badge badge-emerald">最优</span>' : ""}
+              </th>
+              <td class="mono">${m.avgTat.toFixed(2)}</td>
+              <td class="mono"><strong>${m.avgWt.toFixed(2)}</strong></td>
+              <td class="mono">${m.avgWtat.toFixed(2)}</td>
+              <td class="mono">${m.cpuUtil.toFixed(1)}%</td>
+              <td class="mono">${m.contextSwitches}</td>
+              <td>
+                <div class="bar-cell">
+                  <div class="bar-track"><div class="bar-fill" style="width:${pct}%;"></div></div>
+                  <span class="mono small">${m.avgWt.toFixed(2)}</span>
+                </div>
+              </td>
+            </tr>`;
+        }).join("");
+
+        // Per-process detail table
+        document.getElementById("detail-algo-name").textContent =
+          cpuState.algo === "RR" ? `RR (q=${cpuState.rrQuantum})` : cpuState.algo;
+        document.getElementById("proc-detail-tbody").innerHTML = sim.perProcess
+          .map(
+            (p) => `
+          <tr>
+            <th scope="row"><span class="pid-pill" style="color:${p.color}; background:${hexToRgba(p.color, 0.14)};">${escapeHtml(p.pid)}</span></th>
+            <td class="mono">${p.arrival}</td>
+            <td class="mono">${p.burst}</td>
+            <td class="mono">${p.ct}</td>
+            <td class="mono">${p.tat}</td>
+            <td class="mono">${p.wt}</td>
+            <td class="mono">${p.wtat.toFixed(2)}</td>
+          </tr>`
+          )
+          .join("");
+      }
+
+      /* ============================================================
+         LAB 1 EVENTS: PROCESS EDIT / PLAYBACK / PRESETS
+      ============================================================ */
+      document.getElementById("proc-tbody").addEventListener("input", (e) => {
+        const el = e.target;
+        if (!el.classList.contains("proc-edit")) return;
+        const idx = parseInt(el.dataset.idx, 10);
+        const field = el.dataset.field;
+        const proc = cpuState.processes[idx];
+        if (!proc) return;
+        if (field === "arrival") proc.arrival = clampInt(el.value, 0, 50, proc.arrival);
+        else if (field === "burst") {
+          proc.burst = clampInt(el.value, 1, 30, proc.burst);
+          if (proc.ioAt >= proc.burst) proc.ioAt = 0;
+        } else if (field === "priority") proc.priority = clampInt(el.value, 1, 9, proc.priority);
+        else if (field === "ioAt") proc.ioAt = clampInt(el.value, 0, Math.max(0, proc.burst - 1), 0);
+        else if (field === "ioDur") proc.ioDur = clampInt(el.value, 0, 15, 0);
+        cpuState.manualIoEvents = [];
+        stopCPUPlayback();
+        recomputeAllCPU(true);
+      });
+
+      document.getElementById("proc-tbody").addEventListener("click", (e) => {
+        const btn = e.target.closest(".proc-del");
+        if (!btn || cpuState.processes.length <= 1) return;
+        const idx = parseInt(btn.dataset.idx, 10);
+        cpuState.processes.splice(idx, 1);
+        cpuState.manualIoEvents = [];
+        stopCPUPlayback();
+        renderProcessTable();
+        recomputeAllCPU(true);
+      });
+
+      document.getElementById("add-proc-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const pidInput = document.getElementById("new-pid");
+        let pid = pidInput.value.trim() || `P${cpuState.processes.length + 1}`;
+        if (cpuState.processes.some((p) => p.pid === pid)) {
+          pid = `P${cpuState.processes.length + 1}`;
+        }
+        const arrival = clampInt(document.getElementById("new-arrival").value, 0, 50, 0);
+        const burst = clampInt(document.getElementById("new-burst").value, 1, 30, 3);
+        const priority = clampInt(document.getElementById("new-prio").value, 1, 9, 2);
+        let ioAt = clampInt(document.getElementById("new-io-at").value, 0, Math.max(0, burst - 1), 0);
+        const ioDur = clampInt(document.getElementById("new-io-dur").value, 0, 15, 0);
+        if (ioAt >= burst) ioAt = 0;
+
+        cpuState.processes.push({
+          pid,
+          arrival,
+          burst,
+          priority,
+          ioAt,
+          ioDur,
+          color: PROCESS_COLORS[cpuState.processes.length % PROCESS_COLORS.length]
+        });
+        pidInput.value = `P${cpuState.processes.length + 1}`;
+        cpuState.manualIoEvents = [];
+        stopCPUPlayback();
+        renderProcessTable();
+        recomputeAllCPU(true);
+      });
+
+      document.getElementById("algo-selector").addEventListener("click", (e) => {
+        const btn = e.target.closest(".seg-btn");
+        if (!btn) return;
+        cpuState.algo = btn.dataset.algo;
+        stopCPUPlayback();
+        cpuState.currentTick = cpuState.simByAlgo[cpuState.algo].metrics.makespan;
+        renderCPU();
+      });
+
+      document.getElementById("rr-quantum").addEventListener("input", (e) => {
+        cpuState.rrQuantum = clampInt(e.target.value, 1, 6, 2);
+        stopCPUPlayback();
+        recomputeAllCPU(true);
+      });
+
+      function loadCPUPreset(key) {
+        stopCPUPlayback();
+        cpuState.manualIoEvents = [];
+        if (key === "random") {
+          cpuState.processes = Array.from({ length: 6 }, (_, i) => {
+            const burst = 1 + Math.floor(Math.random() * 8);
+            const hasIo = Math.random() < 0.3 && burst > 2;
+            return {
+              pid: `P${i + 1}`,
+              arrival: i === 0 ? 0 : Math.floor(Math.random() * 8),
+              burst,
+              priority: 1 + Math.floor(Math.random() * 4),
+              ioAt: hasIo ? 1 + Math.floor(Math.random() * (burst - 1)) : 0,
+              ioDur: hasIo ? 2 + Math.floor(Math.random() * 2) : 0,
+              color: PROCESS_COLORS[i % PROCESS_COLORS.length]
+            };
+          });
+        } else {
+          cpuState.processes = CPU_PRESETS[key].map((p, i) => ({
+            ...p,
+            color: PROCESS_COLORS[i % PROCESS_COLORS.length]
+          }));
+        }
+        document.getElementById("new-pid").value = `P${cpuState.processes.length + 1}`;
+        renderProcessTable();
+        recomputeAllCPU(true);
+      }
+
+      document.getElementById("preset-cpu-default").addEventListener("click", () => loadCPUPreset("default"));
+      document.getElementById("preset-cpu-convoy").addEventListener("click", () => loadCPUPreset("convoy"));
+      document.getElementById("preset-cpu-io").addEventListener("click", () => loadCPUPreset("io"));
+      document.getElementById("preset-cpu-random").addEventListener("click", () => loadCPUPreset("random"));
+
+      function stopCPUPlayback() {
+        cpuState.playing = false;
+        if (cpuState.timerId !== null) {
+          clearInterval(cpuState.timerId);
+          cpuState.timerId = null;
+        }
+        document.getElementById("cpu-play-btn").textContent = "播放动画";
+      }
+
+      function startCPUPlayback() {
+        const makespan = cpuState.simByAlgo[cpuState.algo].metrics.makespan;
+        if (cpuState.currentTick >= makespan) cpuState.currentTick = 0;
+        cpuState.playing = true;
+        document.getElementById("cpu-play-btn").textContent = "暂停播放";
+        const delay = parseInt(document.getElementById("cpu-speed-select").value, 10) || 260;
+        cpuState.timerId = setInterval(() => {
+          const ms = cpuState.simByAlgo[cpuState.algo].metrics.makespan;
+          if (cpuState.currentTick < ms) {
+            cpuState.currentTick++;
+            renderCPU();
+          } else {
+            stopCPUPlayback();
+          }
+        }, delay);
+        renderCPU();
+      }
+
+      document.getElementById("cpu-play-btn").addEventListener("click", () => {
+        if (cpuState.playing) stopCPUPlayback();
+        else startCPUPlayback();
+      });
+
+      document.getElementById("cpu-speed-select").addEventListener("change", () => {
+        if (cpuState.playing) {
+          stopCPUPlayback();
+          startCPUPlayback();
+        }
+      });
+
+      document.getElementById("cpu-step-btn").addEventListener("click", () => {
+        stopCPUPlayback();
+        const ms = cpuState.simByAlgo[cpuState.algo].metrics.makespan;
+        if (cpuState.currentTick >= ms) cpuState.currentTick = 0;
+        else cpuState.currentTick++;
+        renderCPU();
+      });
+
+      document.getElementById("cpu-finish-btn").addEventListener("click", () => {
+        stopCPUPlayback();
+        cpuState.currentTick = cpuState.simByAlgo[cpuState.algo].metrics.makespan;
+        renderCPU();
+      });
+
+      document.getElementById("cpu-reset-btn").addEventListener("click", () => {
+        stopCPUPlayback();
+        cpuState.currentTick = 0;
+        renderCPU();
+      });
+
+      document.getElementById("cpu-inject-io-btn").addEventListener("click", () => {
+        stopCPUPlayback();
+        const sim = cpuState.simByAlgo[cpuState.algo];
+        const t = cpuState.currentTick;
+        const snap = sim.snapshots[Math.min(t, sim.snapshots.length - 1)];
+        if (!snap || !snap.running || snap.running.remCpu <= 1) return;
+        cpuState.manualIoEvents.push({ tick: t, pid: snap.running.pid, dur: 2 });
+        recomputeAllCPU(false);
+        cpuState.currentTick = Math.min(t + 1, cpuState.simByAlgo[cpuState.algo].metrics.makespan);
+        renderCPU();
+      });
+
+      document.getElementById("gantt-row").addEventListener("mouseover", (e) => {
+        const segEl = e.target.closest(".gantt-seg");
+        if (!segEl) return;
+        const idx = parseInt(segEl.dataset.segIdx, 10);
+        const seg = cpuState.simByAlgo[cpuState.algo].segments[idx];
+        if (!seg) return;
+        const qTxt = seg.level !== null ? ` · 队列 Q${seg.level}` : "";
+        document.getElementById("gantt-hover-detail").textContent =
+          `${seg.pid || "IDLE"} | 起止 [${seg.start}, ${seg.end}) 时长 ${seg.end - seg.start}t${qTxt} | 剩余 ${seg.remAfter}t | 累计切换 ${seg.csCount} 次`;
+      });
+
+      document.getElementById("gantt-row").addEventListener("click", (e) => {
+        const segEl = e.target.closest(".gantt-seg");
+        if (!segEl) return;
+        stopCPUPlayback();
+        const idx = parseInt(segEl.dataset.segIdx, 10);
+        const seg = cpuState.simByAlgo[cpuState.algo].segments[idx];
+        if (!seg) return;
+        cpuState.currentTick = seg.start;
+        renderCPU();
+      });
+
+      /* ============================================================
+         BANKER'S ALGORITHM ENGINE & UI
+      ============================================================ */
+      const BANKER_PRESETS = {
+        classic: {
+          available: [3, 3, 2],
+          allocation: [
+            [0, 1, 0],
+            [2, 0, 0],
+            [3, 0, 2],
+            [2, 1, 1],
+            [0, 0, 2]
+          ],
+          max: [
+            [7, 5, 3],
+            [3, 2, 2],
+            [9, 0, 2],
+            [2, 2, 2],
+            [4, 3, 3]
+          ]
+        },
+        unsafe: {
+          available: [1, 0, 1],
+          allocation: [
+            [2, 1, 0],
+            [1, 2, 1],
+            [2, 0, 2],
+            [1, 1, 1],
+            [1, 1, 0]
+          ],
+          max: [
+            [5, 4, 2],
+            [4, 3, 3],
+            [6, 2, 4],
+            [3, 4, 3],
+            [4, 3, 2]
+          ]
+        }
+      };
+
+      const bankerState = {
+        available: [...BANKER_PRESETS.classic.available],
+        allocation: BANKER_PRESETS.classic.allocation.map((r) => [...r]),
+        max: BANKER_PRESETS.classic.max.map((r) => [...r]),
+        result: null,
+        stepCursor: 0,
+        animTimer: null,
+        lastRequestVerdict: null
+      };
+
+      function computeBankerSafety(alloc, maxMat, avail) {
+        const n = alloc.length;
+        const m = avail.length;
+        const need = alloc.map((row, i) => row.map((a, j) => Math.max(0, maxMat[i][j] - a)));
+        const work = [...avail];
+        const finish = Array(n).fill(false);
+        const safeSeq = [];
+        const steps = [];
+
+        let ptr = 0;
+        let checksSinceSuccess = 0;
+
+        while (safeSeq.length < n && checksSinceSuccess < n) {
+          if (!finish[ptr]) {
+            const canRun = need[ptr].every((v, j) => v <= work[j]);
+            const workBefore = [...work];
+            if (canRun) {
+              for (let j = 0; j < m; j++) work[j] += alloc[ptr][j];
+              finish[ptr] = true;
+              safeSeq.push(ptr);
+              checksSinceSuccess = 0;
+              steps.push({
+                pidIdx: ptr,
+                passed: true,
+                needRow: [...need[ptr]],
+                workBefore,
+                workAfter: [...work],
+                finishSnap: [...finish],
+                seqSnap: [...safeSeq],
+                note: `P${ptr} 满足 Need(${need[ptr].join(",")}) ≤ Work(${workBefore.join(",")}) → 回收 Allocation(${alloc[ptr].join(",")})，Work 更新为 [${work.join(", ")}]`
+              });
+            } else {
+              checksSinceSuccess++;
+              steps.push({
+                pidIdx: ptr,
+                passed: false,
+                needRow: [...need[ptr]],
+                workBefore,
+                workAfter: [...work],
+                finishSnap: [...finish],
+                seqSnap: [...safeSeq],
+                note: `P${ptr} 需要 Need(${need[ptr].join(",")}) > Work(${workBefore.join(",")}) → 暂不满足，继续扫描`
+              });
+            }
+          } else {
+            checksSinceSuccess++;
+          }
+          ptr = (ptr + 1) % n;
+        }
+
+        const safe = safeSeq.length === n;
+        const deadlockProcs = finish.map((f, i) => (f ? -1 : i)).filter((i) => i >= 0);
+        return { safe, safeSeq, deadlockProcs, need, steps };
+      }
+
+      function stopBankerAnim() {
+        if (bankerState.animTimer !== null) {
+          clearInterval(bankerState.animTimer);
+          bankerState.animTimer = null;
+        }
+      }
+
+      function runBankerCheck(showFullImmediately = true) {
+        stopBankerAnim();
+        bankerState.result = computeBankerSafety(
+          bankerState.allocation,
+          bankerState.max,
+          bankerState.available
+        );
+        bankerState.stepCursor = showFullImmediately ? bankerState.result.steps.length : 0;
+        renderBanker();
+      }
+
+      function renderBanker() {
+        const res = bankerState.result;
+        const totalSteps = res.steps.length;
+        const curIdx = Math.min(bankerState.stepCursor, totalSteps);
+        const activeStep = curIdx > 0 ? res.steps[curIdx - 1] : null;
+        const finishSnap = activeStep ? activeStep.finishSnap : Array(5).fill(false);
+        const seqSnap = activeStep ? activeStep.seqSnap : [];
+        const workNow = activeStep ? activeStep.workAfter : bankerState.available;
+
+        // Sync Available inputs
+        for (let j = 0; j < 3; j++) {
+          const inp = document.getElementById(`avail-${j}`);
+          if (document.activeElement !== inp) inp.value = bankerState.available[j];
+        }
+
+        document.getElementById("banker-work-badge").textContent = `Work = [${workNow.join(", ")}]`;
+        document.getElementById("banker-step-badge").textContent = `Step ${curIdx} / ${totalSteps}`;
+
+        const stateBadge = document.getElementById("banker-state-badge");
+        stateBadge.textContent = res.safe ? "系统处于安全状态" : "不安全状态 (死锁风险)";
+        stateBadge.className = res.safe ? "badge badge-emerald" : "badge badge-rose";
+
+        // Matrix rows
+        document.getElementById("banker-tbody").innerHTML = bankerState.allocation
+          .map((allocRow, i) => {
+            const maxRow = bankerState.max[i];
+            const needRow = res.need[i];
+            const isFinished = finishSnap[i];
+            const isTesting = activeStep && activeStep.pidIdx === i && !activeStep.passed;
+            const rowCls = isFinished ? "banker-row-finished" : isTesting ? "banker-row-testing" : "";
+            const statusHtml = isFinished
+              ? `<span class="badge badge-emerald">Finish=T</span>`
+              : isTesting
+              ? `<span class="badge badge-amber">等待资源</span>`
+              : `<span class="badge">Finish=F</span>`;
+            return `
+              <tr class="${rowCls}">
+                <th scope="row">P${i}</th>
+                <td>
+                  ${[0, 1, 2]
+                    .map(
+                      (j) =>
+                        `<input type="number" class="num-input num-input-sm banker-edit" data-mat="alloc" data-i="${i}" data-j="${j}" value="${allocRow[j]}" min="0" max="20" aria-label="P${i} Allocation 资源${j}">`
+                    )
+                    .join(" ")}
+                </td>
+                <td>
+                  ${[0, 1, 2]
+                    .map(
+                      (j) =>
+                        `<input type="number" class="num-input num-input-sm banker-edit" data-mat="max" data-i="${i}" data-j="${j}" value="${maxRow[j]}" min="0" max="20" aria-label="P${i} Max 资源${j}">`
+                    )
+                    .join(" ")}
+                </td>
+                <td class="mono">${needRow.join(" , ")}</td>
+                <td>${statusHtml}</td>
+              </tr>`;
+          })
+          .join("");
+
+        // Sequence Chain
+        const seqChain = document.getElementById("banker-seq-chain");
+        if (seqSnap.length > 0) {
+          seqChain.innerHTML = seqSnap
+            .map(
+              (pid, idx) =>
+                `${idx > 0 ? '<span class="muted mono">→</span>' : ""}<span class="seq-node">P${pid}</span>`
+            )
+            .join("");
+        } else if (curIdx === totalSteps && !res.safe) {
+          seqChain.innerHTML = `<span class="badge badge-rose">无安全序列 · 可能阻塞进程: ${res.deadlockProcs.map((i) => `P${i}`).join(", ")}</span>`;
+        } else {
+          seqChain.innerHTML = `<span class="small muted">点击“运行安全检测”或“单步检测”逐步构建安全序列...</span>`;
+        }
+
+        // Verdict Banner
+        const verdictEl = document.getElementById("banker-verdict");
+        if (bankerState.lastRequestVerdict) {
+          const v = bankerState.lastRequestVerdict;
+          verdictEl.className = `verdict-box ${v.cls}`;
+          verdictEl.innerHTML = v.html;
+        } else if (curIdx < totalSteps) {
+          verdictEl.className = "verdict-box warn";
+          verdictEl.innerHTML = `<strong>安全检测推进中 (${curIdx}/${totalSteps})：</strong>${activeStep ? escapeHtml(activeStep.note) : "准备从 Available 初始化 Work 向量。"}`;
+        } else if (res.safe) {
+          verdictEl.className = "verdict-box safe";
+          verdictEl.innerHTML = `<strong>安全检测通过：</strong>存在完整安全序列 <span class="mono">${res.safeSeq.map((i) => `P${i}`).join(" → ")}</span>，系统无死锁风险。`;
+        } else {
+          verdictEl.className = "verdict-box unsafe";
+          verdictEl.innerHTML = `<strong>检测到不安全状态：</strong>当前 Available=[${bankerState.available.join(", ")}] 无法满足剩余进程 [${res.deadlockProcs.map((i) => `P${i}`).join(", ")}] 的 Need 需求，继续分配可能导致死锁！`;
+        }
+
+        // Trace Log
+        const traceEl = document.getElementById("banker-trace-log");
+        const shownSteps = res.steps.slice(0, curIdx);
+        traceEl.innerHTML = shownSteps.length
+          ? shownSteps
+              .map(
+                (st, i) =>
+                  `<div style="color:${st.passed ? "var(--accent-emerald)" : "var(--accent-amber)"};">[${i + 1}] ${escapeHtml(st.note)}</div>`
+              )
+              .join("")
+          : `<div class="muted">等待执行检测步骤...</div>`;
+        traceEl.scrollTop = traceEl.scrollHeight;
+      }
+
+      document.getElementById("banker-tbody").addEventListener("input", (e) => {
+        const inp = e.target;
+        if (!inp.classList.contains("banker-edit")) return;
+        const mat = inp.dataset.mat;
+        const i = parseInt(inp.dataset.i, 10);
+        const j = parseInt(inp.dataset.j, 10);
+        const v = clampInt(inp.value, 0, 20, 0);
+        if (mat === "alloc") {
+          bankerState.allocation[i][j] = Math.min(v, bankerState.max[i][j]);
+        } else {
+          bankerState.max[i][j] = Math.max(v, bankerState.allocation[i][j]);
+        }
+        bankerState.lastRequestVerdict = null;
+        runBankerCheck(true);
+      });
+
+      [0, 1, 2].forEach((j) => {
+        document.getElementById(`avail-${j}`).addEventListener("input", (e) => {
+          bankerState.available[j] = clampInt(e.target.value, 0, 30, 0);
+          bankerState.lastRequestVerdict = null;
+          runBankerCheck(true);
+        });
+      });
+
+      document.getElementById("preset-banker-classic").addEventListener("click", () => {
+        bankerState.available = [...BANKER_PRESETS.classic.available];
+        bankerState.allocation = BANKER_PRESETS.classic.allocation.map((r) => [...r]);
+        bankerState.max = BANKER_PRESETS.classic.max.map((r) => [...r]);
+        bankerState.lastRequestVerdict = null;
+        runBankerCheck(true);
+      });
+
+      document.getElementById("preset-banker-unsafe").addEventListener("click", () => {
+        bankerState.available = [...BANKER_PRESETS.unsafe.available];
+        bankerState.allocation = BANKER_PRESETS.unsafe.allocation.map((r) => [...r]);
+        bankerState.max = BANKER_PRESETS.unsafe.max.map((r) => [...r]);
+        bankerState.lastRequestVerdict = null;
+        runBankerCheck(true);
+      });
+
+      document.getElementById("preset-banker-random").addEventListener("click", () => {
+        bankerState.allocation = Array.from({ length: 5 }, () => [
+          Math.floor(Math.random() * 3),
+          Math.floor(Math.random() * 3),
+          Math.floor(Math.random() * 2)
+        ]);
+        bankerState.max = bankerState.allocation.map((r) =>
+          r.map((a) => a + 1 + Math.floor(Math.random() * 4))
+        );
+        bankerState.available = [
+          2 + Math.floor(Math.random() * 3),
+          2 + Math.floor(Math.random() * 3),
+          1 + Math.floor(Math.random() * 3)
+        ];
+        bankerState.lastRequestVerdict = null;
+        runBankerCheck(true);
+      });
+
+      document.getElementById("btn-banker-anim").addEventListener("click", () => {
+        stopBankerAnim();
+        bankerState.lastRequestVerdict = null;
+        bankerState.result = computeBankerSafety(
+          bankerState.allocation,
+          bankerState.max,
+          bankerState.available
+        );
+        bankerState.stepCursor = 0;
+        renderBanker();
+        bankerState.animTimer = setInterval(() => {
+          if (bankerState.stepCursor < bankerState.result.steps.length) {
+            bankerState.stepCursor++;
+            renderBanker();
+          } else {
+            stopBankerAnim();
+          }
+        }, 380);
+      });
+
+      document.getElementById("btn-banker-step").addEventListener("click", () => {
+        stopBankerAnim();
+        bankerState.lastRequestVerdict = null;
+        if (!bankerState.result) runBankerCheck(false);
+        if (bankerState.stepCursor >= bankerState.result.steps.length) {
+          bankerState.stepCursor = 0;
+        } else {
+          bankerState.stepCursor++;
+        }
+        renderBanker();
+      });
+
+      document.getElementById("btn-banker-reset").addEventListener("click", () => {
+        stopBankerAnim();
+        bankerState.lastRequestVerdict = null;
+        bankerState.stepCursor = 0;
+        renderBanker();
+      });
+
+      function handleBankerRequest(pidIdx, req) {
+        stopBankerAnim();
+        const needRow = bankerState.max[pidIdx].map((m, j) => m - bankerState.allocation[pidIdx][j]);
+        const exceedNeed = req.some((r, j) => r > needRow[j]);
+        if (exceedNeed) {
+          bankerState.lastRequestVerdict = {
+            cls: "unsafe",
+            html: `<strong>请求异常拒绝：</strong>P${pidIdx} 申请 (${req.join(",")}) 超过其剩余需求 Need (${needRow.join(",")})！`
+          };
+          renderBanker();
+          return;
+        }
+
+        const exceedAvail = req.some((r, j) => r > bankerState.available[j]);
+        if (exceedAvail) {
+          bankerState.lastRequestVerdict = {
+            cls: "warn",
+            html: `<strong>请求阻塞等待：</strong>P${pidIdx} 申请 (${req.join(",")}) 超过当前可用 Available (${bankerState.available.join(",")})，必须阻塞等待。`
+          };
+          renderBanker();
+          return;
+        }
+
+        const tentAvail = bankerState.available.map((a, j) => a - req[j]);
+        const tentAlloc = bankerState.allocation.map((row, i) =>
+          i === pidIdx ? row.map((a, j) => a + req[j]) : [...row]
+        );
+        const tentResult = computeBankerSafety(tentAlloc, bankerState.max, tentAvail);
+
+        if (tentResult.safe) {
+          bankerState.available = tentAvail;
+          bankerState.allocation = tentAlloc;
+          bankerState.result = tentResult;
+          bankerState.stepCursor = tentResult.steps.length;
+          bankerState.lastRequestVerdict = {
+            cls: "safe",
+            html: `<strong>安全批准 (Request Granted)：</strong>已批准 P${pidIdx} 申请 (${req.join(",")})！新安全序列：<span class="mono">${tentResult.safeSeq.map((i) => `P${i}`).join(" → ")}</span>`
+          };
+        } else {
+          bankerState.lastRequestVerdict = {
+            cls: "unsafe",
+            html: `<strong>不安全拒绝防死锁 (Denied & Rolled Back)：</strong>若预分配 P${pidIdx} (${req.join(",")})，Available 将跌至 [${tentAvail.join(",")}]，导致 [${tentResult.deadlockProcs.map((i) => `P${i}`).join(", ")}] 无安全序列而陷入死锁！已自动回滚拒绝本次请求。`
+          };
+        }
+        renderBanker();
+      }
+
+      document.getElementById("banker-req-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const pidIdx = clampInt(document.getElementById("req-pid").value, 0, 4, 1);
+        const req = [
+          clampInt(document.getElementById("req-a").value, 0, 20, 0),
+          clampInt(document.getElementById("req-b").value, 0, 20, 0),
+          clampInt(document.getElementById("req-c").value, 0, 20, 0)
+        ];
+        handleBankerRequest(pidIdx, req);
+      });
+
+      document.getElementById("quick-req-safe").addEventListener("click", () => {
+        bankerState.available = [...BANKER_PRESETS.classic.available];
+        bankerState.allocation = BANKER_PRESETS.classic.allocation.map((r) => [...r]);
+        bankerState.max = BANKER_PRESETS.classic.max.map((r) => [...r]);
+        document.getElementById("req-pid").value = "1";
+        document.getElementById("req-a").value = "1";
+        document.getElementById("req-b").value = "0";
+        document.getElementById("req-c").value = "2";
+        handleBankerRequest(1, [1, 0, 2]);
+      });
+
+      document.getElementById("quick-req-unsafe").addEventListener("click", () => {
+        bankerState.available = [...BANKER_PRESETS.classic.available];
+        bankerState.allocation = BANKER_PRESETS.classic.allocation.map((r) => [...r]);
+        bankerState.max = BANKER_PRESETS.classic.max.map((r) => [...r]);
+        document.getElementById("req-pid").value = "0";
+        document.getElementById("req-a").value = "2";
+        document.getElementById("req-b").value = "3";
+        document.getElementById("req-c").value = "0";
+        handleBankerRequest(0, [2, 3, 0]);
+      });
+
+      document.getElementById("quick-req-wait").addEventListener("click", () => {
+        bankerState.available = [...BANKER_PRESETS.classic.available];
+        bankerState.allocation = BANKER_PRESETS.classic.allocation.map((r) => [...r]);
+        bankerState.max = BANKER_PRESETS.classic.max.map((r) => [...r]);
+        document.getElementById("req-pid").value = "0";
+        document.getElementById("req-a").value = "4";
+        document.getElementById("req-b").value = "0";
+        document.getElementById("req-c").value = "0";
+        handleBankerRequest(0, [4, 0, 0]);
+      });
+
+      /* ============================================================
+         LAB 2: VIRTUAL MEMORY, TLB & PAGE REPLACEMENT ENGINE
+      ============================================================ */
+      const VM_PRESETS = {
+        belady: [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5],
+        locality: [1, 2, 1, 3, 2, 1, 4, 5, 4, 6, 4, 5, 2, 1, 2, 3],
+        loop: [0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
+      };
+
+      const TLB_TIME_NS = 10;
+      const MEM_TIME_NS = 100;
+      const PF_TIME_NS = 10000;
+
+      const vmState = {
+        pages: [...VM_PRESETS.belady],
+        frameCount: 3,
+        tlbSize: 2,
+        mmuAlgo: "FIFO",
+        stepIdx: 0,
+        sims: {},
+        multiFrameCurve: {},
+        playing: false,
+        timerId: null
+      };
+
+      function simulateVM(pages, frameCount, tlbSize, algo) {
+        const frames = Array(frameCount).fill(null); // { vpn, loadedAt, lastUsed }
+        const tlb = []; // { vpn, pfn, lastUsed }
+        const steps = [];
+
+        let pageFaults = 0;
+        let tlbHits = 0;
+
+        for (let s = 0; s < pages.length; s++) {
+          const vpn = pages[s];
+          const offset = ((s * 0x137 + vpn * 0x59 + 0x42) & 0xfff);
+          const vaHex = `0x${((vpn << 12) | offset).toString(16).toUpperCase().padStart(4, "0")}`;
+          const offsetHex = `0x${offset.toString(16).toUpperCase().padStart(3, "0")}`;
+
+          let tlbHit = false;
+          let ptHit = false;
+          let pageFault = false;
+          let pfn = -1;
+          let evictedVpn = null;
+          let tlbEvictedVpn = null;
+          let tlbAction = "";
+
+          // Step 1: Check TLB
+          const tlbEntry = tlbSize > 0 ? tlb.find((e) => e.vpn === vpn) : null;
+          if (tlbEntry) {
+            tlbHit = true;
+            tlbHits++;
+            tlbEntry.lastUsed = s;
+            pfn = tlbEntry.pfn;
+            frames[pfn].lastUsed = s;
+            tlbAction = `TLB 命中 VPN ${vpn} → 直接获取 PFN ${pfn}，跳过页表！`;
+          } else {
+            // Step 2: Check Page Table (resident frames)
+            const residentIdx = frames.findIndex((f) => f !== null && f.vpn === vpn);
+            if (residentIdx !== -1) {
+              ptHit = true;
+              pfn = residentIdx;
+              frames[pfn].lastUsed = s;
+              tlbAction = tlbSize > 0 ? `TLB 未命中但页表 Valid=1 (PFN ${pfn})，已回填 TLB` : "TLB 已禁用，直接访问页表命中";
+            } else {
+              // Step 3: Page Fault & Replacement
+              pageFault = true;
+              pageFaults++;
+
+              const freeIdx = frames.findIndex((f) => f === null);
+              if (freeIdx !== -1) {
+                pfn = freeIdx;
+              } else {
+                if (algo === "FIFO") {
+                  let oldestIdx = 0;
+                  for (let i = 1; i < frameCount; i++) {
+                    if (frames[i].loadedAt < frames[oldestIdx].loadedAt) oldestIdx = i;
+                  }
+                  pfn = oldestIdx;
+                } else if (algo === "LRU") {
+                  let lruIdx = 0;
+                  for (let i = 1; i < frameCount; i++) {
+                    if (frames[i].lastUsed < frames[lruIdx].lastUsed) lruIdx = i;
+                  }
+                  pfn = lruIdx;
+                } else {
+                  // OPT
+                  let bestIdx = 0;
+                  let farthest = -1;
+                  for (let i = 0; i < frameCount; i++) {
+                    const nextPos = pages.indexOf(frames[i].vpn, s + 1);
+                    const dist = nextPos === -1 ? Infinity : nextPos;
+                    if (
+                      dist > farthest ||
+                      (dist === farthest && frames[i].loadedAt < frames[bestIdx].loadedAt)
+                    ) {
+                      farthest = dist;
+                      bestIdx = i;
+                    }
+                  }
+                  pfn = bestIdx;
+                }
+                evictedVpn = frames[pfn].vpn;
+                // Invalidate evicted VPN from TLB
+                const invIdx = tlb.findIndex((e) => e.vpn === evictedVpn);
+                if (invIdx !== -1) {
+                  tlb.splice(invIdx, 1);
+                }
+              }
+
+              frames[pfn] = { vpn, loadedAt: s, lastUsed: s };
+              tlbAction = tlbSize > 0 ? `缺页置换装入 PFN ${pfn} 并回填 TLB` : `缺页置换装入 PFN ${pfn}`;
+            }
+
+            // Refill TLB on miss
+            if (tlbSize > 0) {
+              if (tlb.length >= tlbSize) {
+                let tlbVictim = 0;
+                for (let i = 1; i < tlb.length; i++) {
+                  if (tlb[i].lastUsed < tlb[tlbVictim].lastUsed) tlbVictim = i;
+                }
+                tlbEvictedVpn = tlb[tlbVictim].vpn;
+                tlb.splice(tlbVictim, 1);
+              }
+              tlb.push({ vpn, pfn, lastUsed: s });
+            }
+          }
+
+          const paHex = `0x${((pfn << 12) | offset).toString(16).toUpperCase().padStart(4, "0")}`;
+
+          steps.push({
+            step: s,
+            vpn,
+            offsetHex,
+            vaHex,
+            paHex,
+            pfn,
+            tlbHit,
+            ptHit,
+            pageFault,
+            evictedVpn,
+            tlbEvictedVpn,
+            tlbAction,
+            framesSnap: frames.map((f) => (f ? { ...f } : null)),
+            tlbSnap: tlb.map((e) => ({ ...e }))
+          });
+        }
+
+        const total = Math.max(1, pages.length);
+        const pfRate = (pageFaults / total) * 100;
+        const tlbHitRate = tlbSize > 0 ? (tlbHits / total) * 100 : 0;
+
+        // Effective Memory Access Time (ns)
+        let ematNs = 0;
+        for (const st of steps) {
+          if (st.tlbHit) {
+            ematNs += TLB_TIME_NS + MEM_TIME_NS;
+          } else if (!st.pageFault) {
+            ematNs += (tlbSize > 0 ? TLB_TIME_NS : 0) + 2 * MEM_TIME_NS;
+          } else {
+            ematNs += (tlbSize > 0 ? TLB_TIME_NS : 0) + MEM_TIME_NS + PF_TIME_NS + MEM_TIME_NS;
+          }
+        }
+        ematNs /= total;
+
+        return {
+          algo,
+          frameCount,
+          tlbSize,
+          steps,
+          pageFaults,
+          hits: pages.length - pageFaults,
+          pfRate,
+          tlbHits,
+          tlbHitRate,
+          ematNs
+        };
+      }
+
+      function recomputeVM(resetStep = false) {
+        ["FIFO", "LRU", "OPT"].forEach((algo) => {
+          vmState.sims[algo] = simulateVM(vmState.pages, vmState.frameCount, vmState.tlbSize, algo);
+        });
+        vmState.multiFrameCurve = {};
+        [3, 4, 5, 6].forEach((k) => {
+          vmState.multiFrameCurve[k] = {
+            FIFO: simulateVM(vmState.pages, k, vmState.tlbSize, "FIFO").pageFaults,
+            LRU: simulateVM(vmState.pages, k, vmState.tlbSize, "LRU").pageFaults,
+            OPT: simulateVM(vmState.pages, k, vmState.tlbSize, "OPT").pageFaults
+          };
+        });
+        if (resetStep) vmState.stepIdx = 0;
+        else vmState.stepIdx = Math.min(vmState.stepIdx, Math.max(0, vmState.pages.length - 1));
+        renderVM();
+      }
+
+      function renderVM() {
+        document.getElementById("vm-seq-len-badge").textContent = `${vmState.pages.length} 次访存`;
+        document.querySelectorAll("#vm-frame-selector .seg-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", String(parseInt(b.dataset.frames, 10) === vmState.frameCount));
+        });
+        document.querySelectorAll("#vm-tlb-selector .seg-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", String(parseInt(b.dataset.tlb, 10) === vmState.tlbSize));
+        });
+        document.querySelectorAll("#vm-mmu-algo-selector .seg-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.vmalgo === vmState.mmuAlgo));
+        });
+
+        // Belady detection across 3..6 frames
+        const c = vmState.multiFrameCurve;
+        let beladyFound = null;
+        for (const k of [3, 4, 5]) {
+          if (c[k + 1].FIFO > c[k].FIFO) {
+            beladyFound = { from: k, to: k + 1, fFrom: c[k].FIFO, fTo: c[k + 1].FIFO };
+            break;
+          }
+        }
+        const beladyBanner = document.getElementById("belady-banner");
+        const beladyTitle = document.getElementById("belady-title");
+        const beladyDesc = document.getElementById("belady-desc");
+        if (beladyFound) {
+          beladyBanner.className = "belady-banner";
+          beladyTitle.style.color = "#ffe4e6";
+          beladyTitle.textContent = `触发经典 Belady 异常！FIFO 在 ${beladyFound.from} 帧 → ${beladyFound.to} 帧时缺页数从 ${beladyFound.fFrom} 次反升至 ${beladyFound.fTo} 次 (+${beladyFound.fTo - beladyFound.fFrom} 次)`;
+          beladyDesc.style.color = "#fecdd3";
+          beladyDesc.textContent = `物理页框增加反而导致缺页率上升！当前序列 ${beladyFound.from} 帧→${beladyFound.to} 帧下：FIFO ${beladyFound.fFrom}→${beladyFound.fTo}（异常上升），LRU ${c[beladyFound.from].LRU}→${c[beladyFound.to].LRU}，OPT ${c[beladyFound.from].OPT}→${c[beladyFound.to].OPT}（栈算法单调不增）。`;
+        } else {
+          beladyBanner.className = "belady-banner normal";
+          beladyTitle.style.color = "#d1fae5";
+          beladyTitle.textContent = `当前序列在 3~6 帧内未触发 Belady 异常（FIFO ${c[3].FIFO}→${c[4].FIFO}→${c[5].FIFO}→${c[6].FIFO} 单调不增）`;
+          beladyDesc.style.color = "#a7f3d0";
+          beladyDesc.textContent = `点击上方红色「Belady 异常序列 [1,2,3,4,1,2,5,1,2,3,4,5]」并切换 3 帧 vs 4 帧，即可见证 FIFO 缺页数从 9 次反升至 10 次的经典奇观。`;
+        }
+
+        // Summary KPI cards
+        document.getElementById("vm-kpi-grid").innerHTML = ["FIFO", "LRU", "OPT"]
+          .map((algo) => {
+            const sim = vmState.sims[algo];
+            const accent = algo === "FIFO" ? "var(--accent-rose)" : algo === "LRU" ? "var(--accent-cyan)" : "var(--accent-emerald)";
+            return `
+              <div class="kpi-card" style="border-block-start: 2px solid ${accent};">
+                <span class="kpi-label">${algo} (${vmState.frameCount} 帧)</span>
+                <span class="kpi-val" style="color:${accent};">缺页 ${sim.pageFaults} 次 (${sim.pfRate.toFixed(1)}%)</span>
+                <span class="kpi-hint">命中 ${sim.hits} · TLB 命中 ${sim.tlbHitRate.toFixed(1)}% · EMAT ${Math.round(sim.ematNs)} ns</span>
+              </div>`;
+          })
+          .join("");
+
+        // Multi-frame SVG Chart
+        renderBeladyChart();
+
+        // Step-by-step MMU Pipeline (for vmState.mmuAlgo)
+        renderMMUPipeline();
+
+        // Three-algorithm matrices
+        renderVMMatrices();
+      }
+
+      function renderBeladyChart() {
+        const svg = document.getElementById("belady-chart-svg");
+        const c = vmState.multiFrameCurve;
+        const framesList = [3, 4, 5, 6];
+        const maxFault = Math.max(
+          4,
+          ...framesList.flatMap((k) => [c[k].FIFO, c[k].LRU, c[k].OPT])
+        );
+
+        const padL = 46;
+        const padR = 30;
+        const padT = 22;
+        const padB = 34;
+        const w = 680;
+        const h = 185;
+        const plotW = w - padL - padR;
+        const plotH = h - padT - padB;
+
+        const xFor = (idx) => padL + (idx / 3) * plotW;
+        const yFor = (val) => padT + plotH - (val / maxFault) * plotH;
+
+        let gridSvg = "";
+        for (let tick = 0; tick <= 4; tick++) {
+          const val = Math.round((maxFault * tick) / 4);
+          const y = yFor(val);
+          gridSvg += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#24314a" stroke-dasharray="3,3"/>`;
+          gridSvg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#7688a3" font-size="11" font-family="monospace">${val}</text>`;
+        }
+
+        framesList.forEach((k, idx) => {
+          const x = xFor(idx);
+          const isCur = k === vmState.frameCount;
+          if (isCur) {
+            gridSvg += `<rect x="${x - 24}" y="${padT - 8}" width="48" height="${plotH + 14}" rx="6" fill="rgba(56,189,248,0.10)" stroke="rgba(56,189,248,0.4)"/>`;
+          }
+          gridSvg += `<text x="${x}" y="${h - 10}" text-anchor="middle" fill="${isCur ? "#38bdf8" : "#9fb0c9"}" font-weight="${isCur ? "700" : "500"}" font-size="12">${k} 帧</text>`;
+        });
+
+        const series = [
+          { key: "OPT", color: "#34d399" },
+          { key: "LRU", color: "#38bdf8" },
+          { key: "FIFO", color: "#fb7185" }
+        ];
+
+        let linesSvg = "";
+        series.forEach(({ key, color }) => {
+          const pts = framesList.map((k, idx) => `${xFor(idx)},${yFor(c[k][key])}`).join(" ");
+          linesSvg += `<polyline fill="none" stroke="${color}" stroke-width="2.6" points="${pts}"/>`;
+        });
+
+        framesList.forEach((k, idx) => {
+          const x = xFor(idx);
+          const vals = { OPT: c[k].OPT, LRU: c[k].LRU, FIFO: c[k].FIFO };
+          const allSame = vals.OPT === vals.LRU && vals.LRU === vals.FIFO;
+
+          series.forEach(({ key, color }) => {
+            const v = vals[key];
+            const y = yFor(v);
+            const isBeladyUp = key === "FIFO" && idx > 0 && c[k].FIFO > c[framesList[idx - 1]].FIFO;
+            linesSvg += `<circle cx="${x}" cy="${y}" r="${isBeladyUp ? 6 : 4.5}" fill="${isBeladyUp ? "#fb7185" : "#080d17"}" stroke="${color}" stroke-width="2.4"/>`;
+
+            if (allSame) {
+              if (key === "OPT") {
+                linesSvg += `<text x="${x}" y="${y - 11}" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="700" font-family="monospace">${v} (三者相同)</text>`;
+              }
+              return;
+            }
+
+            let dx = 0;
+            let dy = -11;
+            if (key === "OPT") {
+              dy = 16;
+              if (vals.OPT === vals.LRU) {
+                dx = -16;
+                dy = 15;
+              }
+            } else if (key === "LRU") {
+              if (vals.LRU > vals.FIFO) dy = -10;
+              else if (vals.LRU === vals.FIFO) { dx = -16; dy = -10; }
+              else dy = Math.abs(vals.FIFO - vals.LRU) <= 1 ? 15 : -10;
+            } else if (key === "FIFO") {
+              if (isBeladyUp) {
+                dy = -12;
+              } else if (vals.FIFO < vals.LRU && Math.abs(vals.LRU - vals.FIFO) <= 1) {
+                dx = 18;
+                dy = 4;
+              } else if (vals.FIFO === vals.LRU) {
+                dx = 16;
+                dy = -10;
+              }
+            }
+
+            linesSvg += `<text x="${x + dx}" y="${y + dy}" text-anchor="middle" fill="${color}" font-size="11" font-weight="700" font-family="monospace">${v}${isBeladyUp ? " ↑Belady!" : ""}</text>`;
+          });
+        });
+
+        svg.innerHTML = gridSvg + linesSvg;
+      }
+
+      function renderMMUPipeline() {
+        const sim = vmState.sims[vmState.mmuAlgo];
+        const st = sim.steps[vmState.stepIdx];
+        if (!st) return;
+
+        document.getElementById("mmu-step-badge").textContent =
+          `Step ${st.step + 1} / ${sim.steps.length} (${vmState.mmuAlgo})`;
+
+        document.getElementById("mmu-va-hex").textContent = `VA: ${st.vaHex}`;
+        document.getElementById("mmu-vpn-val").textContent = `${st.vpn} (0x${st.vpn.toString(16).toUpperCase()})`;
+        document.getElementById("mmu-offset-val").textContent = st.offsetHex;
+
+        const tlbStage = document.getElementById("mmu-stage-tlb");
+        const tlbBadge = document.getElementById("mmu-tlb-badge");
+        const tlbDesc = document.getElementById("mmu-tlb-desc");
+
+        const ptStage = document.getElementById("mmu-stage-pt");
+        const ptBadge = document.getElementById("mmu-pt-badge");
+        const ptDesc = document.getElementById("mmu-pt-desc");
+
+        const pfStage = document.getElementById("mmu-stage-pf");
+        const pfBadge = document.getElementById("mmu-pf-badge");
+        const pfDesc = document.getElementById("mmu-pf-desc");
+
+        if (st.tlbHit) {
+          tlbStage.className = "mmu-stage state-hit";
+          tlbBadge.className = "badge badge-emerald";
+          tlbBadge.textContent = `TLB 命中 (PFN ${st.pfn})`;
+          tlbDesc.textContent = st.tlbAction;
+
+          ptStage.className = "mmu-stage state-bypass";
+          ptBadge.className = "badge";
+          ptBadge.textContent = "快速旁路跳过";
+          ptDesc.textContent = "由于 TLB 快表命中，本次访存无需访问内存页表。";
+
+          pfStage.className = "mmu-stage state-bypass";
+          pfBadge.className = "badge";
+          pfBadge.textContent = "无需缺页处理";
+          pfDesc.textContent = "物理页框已就绪，直接合成物理地址。";
+        } else {
+          tlbStage.className = vmState.tlbSize > 0 ? "mmu-stage state-miss" : "mmu-stage state-bypass";
+          tlbBadge.className = vmState.tlbSize > 0 ? "badge badge-amber" : "badge";
+          tlbBadge.textContent = vmState.tlbSize > 0 ? "TLB 未命中" : "TLB 已关闭";
+          tlbDesc.textContent =
+            vmState.tlbSize > 0
+              ? `TLB 中未找到 VPN ${st.vpn}，下沉查询内存页表。`
+              : "TLB 容量为 0，所有访存直接查询页表。";
+
+          if (!st.pageFault) {
+            ptStage.className = "mmu-stage state-hit";
+            ptBadge.className = "badge badge-emerald";
+            ptBadge.textContent = `Valid = 1 · 页表命中 (PFN ${st.pfn})`;
+            ptDesc.textContent = `页表项有效，直接定位物理页框 PFN ${st.pfn}。`;
+
+            pfStage.className = vmState.tlbSize > 0 ? "mmu-stage state-active" : "mmu-stage state-bypass";
+            pfBadge.className = vmState.tlbSize > 0 ? "badge badge-cyan" : "badge";
+            pfBadge.textContent = vmState.tlbSize > 0 ? "回填 TLB" : "无置换";
+            pfDesc.textContent = st.tlbAction;
+          } else {
+            ptStage.className = "mmu-stage state-fault";
+            ptBadge.className = "badge badge-rose";
+            ptBadge.textContent = "Valid = 0 · 缺页中断！";
+            ptDesc.textContent = `VPN ${st.vpn} 不在物理内存中，CPU 陷入内核缺页异常处理。`;
+
+            pfStage.className = "mmu-stage state-fault";
+            pfBadge.className = "badge badge-rose";
+            pfBadge.textContent =
+              st.evictedVpn !== null
+                ? `置换淘汰 VPN ${st.evictedVpn} → 装入 PFN ${st.pfn}`
+                : `装入空闲页框 PFN ${st.pfn}`;
+            pfDesc.textContent =
+              (st.evictedVpn !== null
+                ? `按 ${vmState.mmuAlgo} 策略淘汰 VPN ${st.evictedVpn}（并失效其 TLB 缓存），`
+                : `分配空闲页框 PFN ${st.pfn}，`) +
+              `调入 VPN ${st.vpn}，置 Valid=1` +
+              (vmState.tlbSize > 0 ? `并回填 TLB${st.tlbEvictedVpn !== null ? ` (替换原 TLB 项 VPN ${st.tlbEvictedVpn})` : ""}。` : "。");
+          }
+        }
+
+        document.getElementById("mmu-pa-hex").textContent = `PA: ${st.paHex}`;
+        document.getElementById("mmu-pa-desc").textContent =
+          `物理页框 PFN ${st.pfn} × 4096 + 偏移 ${st.offsetHex} = ${st.paHex}`;
+
+        // TLB table
+        const tlbTbody = document.getElementById("vm-tlb-tbody");
+        if (vmState.tlbSize === 0) {
+          tlbTbody.innerHTML = `<tr><td colspan="4" class="muted">TLB 容量设为 0（已禁用）</td></tr>`;
+        } else {
+          tlbTbody.innerHTML = Array.from({ length: vmState.tlbSize }, (_, idx) => {
+            const e = st.tlbSnap[idx];
+            if (!e) return `<tr><th scope="row">T${idx}</th><td colspan="3" class="muted">空闲</td></tr>`;
+            const isCur = e.vpn === st.vpn;
+            return `<tr class="${isCur ? "row-highlight" : ""}">
+              <th scope="row">T${idx}</th>
+              <td class="mono"><strong>${e.vpn}</strong></td>
+              <td class="mono">${e.pfn}</td>
+              <td><span class="badge ${isCur ? "badge-emerald" : ""}">${isCur ? "刚刚访问/回填" : "Valid"}</span></td>
+            </tr>`;
+          }).join("");
+        }
+
+        // Physical Frames Table
+        document.getElementById("vm-frames-tbody").innerHTML = st.framesSnap
+          .map((f, pfn) => {
+            if (!f) return `<tr><th scope="row">F${pfn}</th><td class="muted">空闲</td><td class="muted">--</td></tr>`;
+            const isCur = pfn === st.pfn;
+            return `<tr class="${isCur ? "row-highlight" : ""}">
+              <th scope="row">F${pfn}</th>
+              <td class="mono"><strong>VPN ${f.vpn}</strong></td>
+              <td class="mono small">载入@${f.loadedAt + 1} / 用@${f.lastUsed + 1}</td>
+            </tr>`;
+          })
+          .join("");
+
+        // Page Table Snapshot
+        const uniqueVpns = Array.from(new Set(vmState.pages)).sort((a, b) => a - b);
+        document.getElementById("vm-pt-tbody").innerHTML = uniqueVpns
+          .map((v) => {
+            const pfn = st.framesSnap.findIndex((f) => f !== null && f.vpn === v);
+            const valid = pfn !== -1;
+            const isCur = v === st.vpn;
+            return `<tr class="${isCur ? "row-highlight" : ""}">
+              <th scope="row" class="mono">VPN ${v}</th>
+              <td class="mono">${valid ? `PFN ${pfn}` : "--"}</td>
+              <td><span class="badge ${valid ? "badge-emerald" : "badge-rose"}">${valid ? "Valid = 1" : "Valid = 0"}</span></td>
+              <td class="small muted">${isCur ? (st.pageFault ? "本次缺页调入" : "本次命中") : valid ? "驻留物理内存" : "在外存交换区"}</td>
+            </tr>`;
+          })
+          .join("");
+      }
+
+      function renderVMMatrices() {
+        const container = document.getElementById("vm-matrices-container");
+        container.innerHTML = ["FIFO", "LRU", "OPT"]
+          .map((algo) => {
+            const sim = vmState.sims[algo];
+            const accentBadge =
+              algo === "FIFO" ? "badge-rose" : algo === "LRU" ? "badge-cyan" : "badge-emerald";
+
+            const headerCols = sim.steps
+              .map(
+                (st) => `
+              <th scope="col" class="${st.step === vmState.stepIdx ? "vm-col-active" : ""}">
+                <button type="button" class="step-col-btn" data-step="${st.step}" title="点击跳转至第 ${st.step + 1} 步 (${st.vpn})">
+                  <div style="font-size:0.65rem; color:var(--text-muted);">#${st.step + 1}</div>
+                  <div>${st.vpn}</div>
+                </button>
+              </th>`
+              )
+              .join("");
+
+            const frameRows = Array.from({ length: vmState.frameCount }, (_, r) => {
+              const cells = sim.steps
+                .map((st) => {
+                  const slot = st.framesSnap[r];
+                  const isActiveCol = st.step === vmState.stepIdx;
+                  const isTargetSlot = st.pfn === r;
+                  let cls = isActiveCol ? "vm-col-active " : "";
+                  if (isTargetSlot && st.pageFault) cls += "vm-cell-new";
+                  else if (isTargetSlot && !st.pageFault) cls += "vm-cell-hit";
+                  return `<td class="mono ${cls}">${slot ? slot.vpn : "·"}</td>`;
+                })
+                .join("");
+              return `<tr><th scope="row">帧 ${r}</th>${cells}</tr>`;
+            }).join("");
+
+            const statusRow = sim.steps
+              .map((st) => {
+                const isActiveCol = st.step === vmState.stepIdx;
+                const cls = st.pageFault ? "vm-status-fault" : "vm-status-hit";
+                const label = st.pageFault
+                  ? `缺${st.evictedVpn !== null ? `(${st.evictedVpn})` : ""}`
+                  : st.tlbHit
+                  ? "TLB"
+                  : "命中";
+                return `<td class="${cls} ${isActiveCol ? "vm-col-active" : ""}" style="font-size:0.71rem;">${label}</td>`;
+              })
+              .join("");
+
+            return `
+              <div class="vm-algo-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                  <div class="btn-row">
+                    <span class="badge ${accentBadge}">${algo}</span>
+                    <span class="small muted">${
+                      algo === "FIFO" ? "先进先出队列置换" : algo === "LRU" ? "最近最久未使用置换" : "Belady 最优未来预知置换"
+                    }</span>
+                  </div>
+                  <div class="btn-row mono small">
+                    <span>缺页: <strong style="color:var(--accent-rose);">${sim.pageFaults}/${sim.steps.length}</strong></span>
+                    <span>缺页率: <strong>${sim.pfRate.toFixed(1)}%</strong></span>
+                    <span>TLB命中: <strong style="color:var(--accent-emerald);">${sim.tlbHitRate.toFixed(1)}%</strong></span>
+                    <span>EMAT: <strong>${Math.round(sim.ematNs)} ns</strong></span>
+                  </div>
+                </div>
+                <div tabindex="0" role="region" aria-label="${algo} 页框历史矩阵" class="table-wrapper">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">页框</th>
+                        ${headerCols}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${frameRows}
+                      <tr>
+                        <th scope="row">状态</th>
+                        ${statusRow}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>`;
+          })
+          .join("");
+      }
+
+      /* ============================================================
+         LAB 2 EVENTS
+      ============================================================ */
+      function stopVMPlayback() {
+        vmState.playing = false;
+        if (vmState.timerId !== null) {
+          clearInterval(vmState.timerId);
+          vmState.timerId = null;
+        }
+        document.getElementById("vm-play-btn").textContent = "自动演示";
+      }
+
+      function applyVMSeqInput() {
+        stopVMPlayback();
+        const raw = document.getElementById("vm-seq-input").value;
+        const nums = raw
+          .split(/[\s,，;；[\]]+/)
+          .map((s) => parseInt(s, 10))
+          .filter((n) => !Number.isNaN(n) && n >= 0 && n <= 15);
+        if (nums.length > 0) {
+          vmState.pages = nums.slice(0, 32);
+          document.getElementById("vm-seq-input").value = vmState.pages.join(", ");
+          recomputeVM(true);
+        }
+      }
+
+      document.getElementById("vm-seq-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        applyVMSeqInput();
+      });
+
+      document.getElementById("preset-vm-belady").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.pages = [...VM_PRESETS.belady];
+        document.getElementById("vm-seq-input").value = vmState.pages.join(", ");
+        recomputeVM(true);
+      });
+
+      document.getElementById("preset-vm-locality").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.pages = [...VM_PRESETS.locality];
+        document.getElementById("vm-seq-input").value = vmState.pages.join(", ");
+        recomputeVM(true);
+      });
+
+      document.getElementById("preset-vm-loop").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.pages = [...VM_PRESETS.loop];
+        document.getElementById("vm-seq-input").value = vmState.pages.join(", ");
+        recomputeVM(true);
+      });
+
+      document.getElementById("preset-vm-random").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.pages = Array.from({ length: 14 }, () => Math.floor(Math.random() * 7) + 1);
+        document.getElementById("vm-seq-input").value = vmState.pages.join(", ");
+        recomputeVM(true);
+      });
+
+      document.getElementById("vm-frame-selector").addEventListener("click", (e) => {
+        const btn = e.target.closest(".seg-btn");
+        if (!btn) return;
+        stopVMPlayback();
+        vmState.frameCount = parseInt(btn.dataset.frames, 10);
+        recomputeVM(false);
+      });
+
+      document.getElementById("btn-jump-3f").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.frameCount = 3;
+        recomputeVM(false);
+      });
+
+      document.getElementById("btn-jump-4f").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.frameCount = 4;
+        recomputeVM(false);
+      });
+
+      document.getElementById("vm-tlb-selector").addEventListener("click", (e) => {
+        const btn = e.target.closest(".seg-btn");
+        if (!btn) return;
+        stopVMPlayback();
+        vmState.tlbSize = parseInt(btn.dataset.tlb, 10);
+        recomputeVM(false);
+      });
+
+      document.getElementById("vm-mmu-algo-selector").addEventListener("click", (e) => {
+        const btn = e.target.closest(".seg-btn");
+        if (!btn) return;
+        vmState.mmuAlgo = btn.dataset.vmalgo;
+        renderVM();
+      });
+
+      document.getElementById("vm-prev-btn").addEventListener("click", () => {
+        stopVMPlayback();
+        if (vmState.stepIdx > 0) {
+          vmState.stepIdx--;
+          renderVM();
+        }
+      });
+
+      document.getElementById("vm-next-btn").addEventListener("click", () => {
+        stopVMPlayback();
+        if (vmState.stepIdx < vmState.pages.length - 1) {
+          vmState.stepIdx++;
+          renderVM();
+        }
+      });
+
+      document.getElementById("vm-reset-btn").addEventListener("click", () => {
+        stopVMPlayback();
+        vmState.stepIdx = 0;
+        renderVM();
+      });
+
+      document.getElementById("vm-play-btn").addEventListener("click", () => {
+        if (vmState.playing) {
+          stopVMPlayback();
+          return;
+        }
+        if (vmState.stepIdx >= vmState.pages.length - 1) vmState.stepIdx = 0;
+        vmState.playing = true;
+        document.getElementById("vm-play-btn").textContent = "暂停演示";
+        renderVM();
+        vmState.timerId = setInterval(() => {
+          if (vmState.stepIdx < vmState.pages.length - 1) {
+            vmState.stepIdx++;
+            renderVM();
+          } else {
+            stopVMPlayback();
+          }
+        }, 650);
+      });
+
+      document.getElementById("vm-matrices-container").addEventListener("click", (e) => {
+        const btn = e.target.closest(".step-col-btn");
+        if (!btn) return;
+        stopVMPlayback();
+        vmState.stepIdx = clampInt(btn.dataset.step, 0, vmState.pages.length - 1, 0);
+        renderVM();
+      });
+
+      /* ============================================================
+         BOOT
+      ============================================================ */
+      renderProcessTable();
+      recomputeAllCPU(true);
+      runBankerCheck(true);
+      recomputeVM(true);
+    })();
+  </script>
+</body>
+</html>

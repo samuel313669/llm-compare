@@ -1,0 +1,2577 @@
+export const CATEGORIES = {
+  "alkali-metal": {
+    "labelZh": "碱金属",
+    "labelEn": "Alkali metal",
+    "color": "#E74C3C"
+  },
+  "alkaline-earth": {
+    "labelZh": "碱土金属",
+    "labelEn": "Alkaline earth metal",
+    "color": "#F39C12"
+  },
+  "transition-metal": {
+    "labelZh": "过渡金属",
+    "labelEn": "Transition metal",
+    "color": "#3498DB"
+  },
+  "post-transition": {
+    "labelZh": "后过渡金属",
+    "labelEn": "Post-transition metal",
+    "color": "#9B59B6"
+  },
+  "metalloid": {
+    "labelZh": "类金属",
+    "labelEn": "Metalloid",
+    "color": "#1ABC9C"
+  },
+  "nonmetal": {
+    "labelZh": "非金属",
+    "labelEn": "Nonmetal",
+    "color": "#2ECC71"
+  },
+  "halogen": {
+    "labelZh": "卤素",
+    "labelEn": "Halogen",
+    "color": "#E67E22"
+  },
+  "noble-gas": {
+    "labelZh": "稀有气体",
+    "labelEn": "Noble gas",
+    "color": "#95A5A6"
+  },
+  "lanthanide": {
+    "labelZh": "镧系",
+    "labelEn": "Lanthanide",
+    "color": "#FF6B9D"
+  },
+  "actinide": {
+    "labelZh": "锕系",
+    "labelEn": "Actinide",
+    "color": "#C0392B"
+  }
+};
+
+export const ELEMENTS = [
+  {
+    "z": 1,
+    "symbol": "H",
+    "nameEn": "Hydrogen",
+    "nameZh": "氢",
+    "mass": 1.008,
+    "category": "nonmetal",
+    "shells": [
+      1
+    ],
+    "mp": 13.99,
+    "bp": 20.271,
+    "en": 2.2,
+    "radius": 120,
+    "discovery": "1766年由卡文迪许发现氢气燃烧生成水。",
+    "uses": "用于氨合成、石油精炼与燃料电池。"
+  },
+  {
+    "z": 2,
+    "symbol": "He",
+    "nameEn": "Helium",
+    "nameZh": "氦",
+    "mass": 4.0026,
+    "category": "noble-gas",
+    "shells": [
+      2
+    ],
+    "mp": 0.95,
+    "bp": 4.222,
+    "en": null,
+    "radius": 140,
+    "discovery": "1868年太阳光谱中发现，后于地球上分离获得。",
+    "uses": "用于气球、潜水呼吸气体与超导磁体冷却。"
+  },
+  {
+    "z": 3,
+    "symbol": "Li",
+    "nameEn": "Lithium",
+    "nameZh": "锂",
+    "mass": 6.94,
+    "category": "alkali-metal",
+    "shells": [
+      2,
+      1
+    ],
+    "mp": 453.65,
+    "bp": 1615,
+    "en": 0.98,
+    "radius": 182,
+    "discovery": "1817年阿尔费德松在矿石中发现。",
+    "uses": "用于锂离子电池与精神科药物。"
+  },
+  {
+    "z": 4,
+    "symbol": "Be",
+    "nameEn": "Beryllium",
+    "nameZh": "铍",
+    "mass": 9.0122,
+    "category": "alkaline-earth",
+    "shells": [
+      2,
+      2
+    ],
+    "mp": 1560,
+    "bp": 3243,
+    "en": 1.57,
+    "radius": 153,
+    "discovery": "1798年由沃克兰与豪伊在绿柱石中发现。",
+    "uses": "用于航天合金、X射线窗口与核反应堆反射层。"
+  },
+  {
+    "z": 5,
+    "symbol": "B",
+    "nameEn": "Boron",
+    "nameZh": "硼",
+    "mass": 10.81,
+    "category": "metalloid",
+    "shells": [
+      2,
+      3
+    ],
+    "mp": 2348,
+    "bp": 4200,
+    "en": 2.04,
+    "radius": 192,
+    "discovery": "1808年由戴维、盖-吕萨克与泰纳分别制得。",
+    "uses": "用于硼硅玻璃、洗涤剂与半导体掺杂。"
+  },
+  {
+    "z": 6,
+    "symbol": "C",
+    "nameEn": "Carbon",
+    "nameZh": "碳",
+    "mass": 12.011,
+    "category": "nonmetal",
+    "shells": [
+      2,
+      4
+    ],
+    "mp": 3823,
+    "bp": 4098,
+    "en": 2.55,
+    "radius": 170,
+    "discovery": "史前已知；1789年拉瓦锡确认为元素。",
+    "uses": "构成有机物骨架，用于钢铁、钻石与复合材料。"
+  },
+  {
+    "z": 7,
+    "symbol": "N",
+    "nameEn": "Nitrogen",
+    "nameZh": "氮",
+    "mass": 14.007,
+    "category": "nonmetal",
+    "shells": [
+      2,
+      5
+    ],
+    "mp": 63.15,
+    "bp": 77.355,
+    "en": 3.04,
+    "radius": 155,
+    "discovery": "1772年由卢瑟福发现空气中的“浊气”。",
+    "uses": "用于液氮冷冻、化肥氨合成与惰性保护气。"
+  },
+  {
+    "z": 8,
+    "symbol": "O",
+    "nameEn": "Oxygen",
+    "nameZh": "氧",
+    "mass": 15.999,
+    "category": "nonmetal",
+    "shells": [
+      2,
+      6
+    ],
+    "mp": 54.36,
+    "bp": 90.188,
+    "en": 3.44,
+    "radius": 152,
+    "discovery": "1774年由普里斯特利与舍勒分别获氧。",
+    "uses": "呼吸与燃烧必需，广泛用于冶金与医疗供氧。"
+  },
+  {
+    "z": 9,
+    "symbol": "F",
+    "nameEn": "Fluorine",
+    "nameZh": "氟",
+    "mass": 18.998,
+    "category": "halogen",
+    "shells": [
+      2,
+      7
+    ],
+    "mp": 53.48,
+    "bp": 85.03,
+    "en": 3.98,
+    "radius": 135,
+    "discovery": "1886年莫瓦桑电解氟氢化钾首次分离。",
+    "uses": "用于特氟龙、含氟制冷剂与牙膏防龋。"
+  },
+  {
+    "z": 10,
+    "symbol": "Ne",
+    "nameEn": "Neon",
+    "nameZh": "氖",
+    "mass": 20.18,
+    "category": "noble-gas",
+    "shells": [
+      2,
+      8
+    ],
+    "mp": 24.56,
+    "bp": 27.07,
+    "en": null,
+    "radius": 154,
+    "discovery": "1898年拉姆齐与特拉弗斯在液态空气残渣中发现。",
+    "uses": "用于霓虹灯管与高压指示激光器。"
+  },
+  {
+    "z": 11,
+    "symbol": "Na",
+    "nameEn": "Sodium",
+    "nameZh": "钠",
+    "mass": 22.99,
+    "category": "alkali-metal",
+    "shells": [
+      2,
+      8,
+      1
+    ],
+    "mp": 370.944,
+    "bp": 1156.09,
+    "en": 0.93,
+    "radius": 227,
+    "discovery": "1807年戴维电解苛性钠制得金属钠。",
+    "uses": "用于小巷灯、化工还原剂与食盐化工。"
+  },
+  {
+    "z": 12,
+    "symbol": "Mg",
+    "nameEn": "Magnesium",
+    "nameZh": "镁",
+    "mass": 24.305,
+    "category": "alkaline-earth",
+    "shells": [
+      2,
+      8,
+      2
+    ],
+    "mp": 923,
+    "bp": 1363,
+    "en": 1.31,
+    "radius": 173,
+    "discovery": "1755年布莱克发现镁盐；1808年戴维分离金属。",
+    "uses": "用于轻质合金、焰火白光与人体营养补充。"
+  },
+  {
+    "z": 13,
+    "symbol": "Al",
+    "nameEn": "Aluminium",
+    "nameZh": "铝",
+    "mass": 26.982,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      3
+    ],
+    "mp": 933.47,
+    "bp": 2792,
+    "en": 1.61,
+    "radius": 184,
+    "discovery": "1825年厄斯泰尔首次制得；霍尔法普及生产。",
+    "uses": "用于航空型材、饮料罐与输电导线。"
+  },
+  {
+    "z": 14,
+    "symbol": "Si",
+    "nameEn": "Silicon",
+    "nameZh": "硅",
+    "mass": 28.085,
+    "category": "metalloid",
+    "shells": [
+      2,
+      8,
+      4
+    ],
+    "mp": 1687,
+    "bp": 3538,
+    "en": 1.9,
+    "radius": 210,
+    "discovery": "1824年贝采里乌斯用钾还原氟硅酸钾获硅。",
+    "uses": "半导体芯片核心材料，亦用于光伏与玻璃。"
+  },
+  {
+    "z": 15,
+    "symbol": "P",
+    "nameEn": "Phosphorus",
+    "nameZh": "磷",
+    "mass": 30.974,
+    "category": "nonmetal",
+    "shells": [
+      2,
+      8,
+      5
+    ],
+    "mp": 317.3,
+    "bp": 553.65,
+    "en": 2.19,
+    "radius": 180,
+    "discovery": "1669年布兰德从尿中蒸馏出白磷。",
+    "uses": "用于化肥、洗涤剂添加剂与火柴。"
+  },
+  {
+    "z": 16,
+    "symbol": "S",
+    "nameEn": "Sulfur",
+    "nameZh": "硫",
+    "mass": 32.06,
+    "category": "nonmetal",
+    "shells": [
+      2,
+      8,
+      6
+    ],
+    "mp": 388.36,
+    "bp": 717.8,
+    "en": 2.58,
+    "radius": 180,
+    "discovery": "史前已知；拉瓦锡将其列为元素。",
+    "uses": "用于硫酸工业、橡胶硫化与火药。"
+  },
+  {
+    "z": 17,
+    "symbol": "Cl",
+    "nameEn": "Chlorine",
+    "nameZh": "氯",
+    "mass": 35.45,
+    "category": "halogen",
+    "shells": [
+      2,
+      8,
+      7
+    ],
+    "mp": 171.6,
+    "bp": 239.11,
+    "en": 3.16,
+    "radius": 175,
+    "discovery": "1774年舍勒用盐酸与二氧化锰反应获氯气。",
+    "uses": "用于消毒漂白、PVC塑料与自来水净化。"
+  },
+  {
+    "z": 18,
+    "symbol": "Ar",
+    "nameEn": "Argon",
+    "nameZh": "氩",
+    "mass": 39.948,
+    "category": "noble-gas",
+    "shells": [
+      2,
+      8,
+      8
+    ],
+    "mp": 83.81,
+    "bp": 87.302,
+    "en": null,
+    "radius": 188,
+    "discovery": "1894年拉姆齐与瑞利分离空气发现氩。",
+    "uses": "用作焊接保护气、白炽灯填充与惰性气氛。"
+  },
+  {
+    "z": 19,
+    "symbol": "K",
+    "nameEn": "Potassium",
+    "nameZh": "钾",
+    "mass": 39.098,
+    "category": "alkali-metal",
+    "shells": [
+      2,
+      8,
+      8,
+      1
+    ],
+    "mp": 336.7,
+    "bp": 1032,
+    "en": 0.82,
+    "radius": 275,
+    "discovery": "1807年戴维电解熔融氢氧化钾获钾。",
+    "uses": "用于化肥氯化钾、玻璃制造与生物电解质。"
+  },
+  {
+    "z": 20,
+    "symbol": "Ca",
+    "nameEn": "Calcium",
+    "nameZh": "钙",
+    "mass": 40.078,
+    "category": "alkaline-earth",
+    "shells": [
+      2,
+      8,
+      8,
+      2
+    ],
+    "mp": 1115,
+    "bp": 1757,
+    "en": 1,
+    "radius": 231,
+    "discovery": "1808年戴维电解石灰与氧化汞混合物得钙。",
+    "uses": "用于建筑石灰、骨骼牙齿与炼钢脱硫。"
+  },
+  {
+    "z": 21,
+    "symbol": "Sc",
+    "nameEn": "Scandium",
+    "nameZh": "钪",
+    "mass": 44.956,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      9,
+      2
+    ],
+    "mp": 1814,
+    "bp": 3109,
+    "en": 1.36,
+    "radius": 211,
+    "discovery": "1879年尼尔松在稀土矿中发现氧化钪。",
+    "uses": "用于铝合金、高强度灯具与固体氧化物燃料电池。"
+  },
+  {
+    "z": 22,
+    "symbol": "Ti",
+    "nameEn": "Titanium",
+    "nameZh": "钛",
+    "mass": 47.867,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      10,
+      2
+    ],
+    "mp": 1941,
+    "bp": 3560,
+    "en": 1.54,
+    "radius": 187,
+    "discovery": "1791年格雷戈尔发现；1910年亨特制金属钛。",
+    "uses": "用于航空结构、人工关节与耐腐蚀化工设备。"
+  },
+  {
+    "z": 23,
+    "symbol": "V",
+    "nameEn": "Vanadium",
+    "nameZh": "钒",
+    "mass": 50.942,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      11,
+      2
+    ],
+    "mp": 2183,
+    "bp": 3680,
+    "en": 1.63,
+    "radius": 207,
+    "discovery": "1801年德尔里奥发现；1830年斯文伯格分离。",
+    "uses": "用于高强度钢、催化剂与钒氧化还原电池。"
+  },
+  {
+    "z": 24,
+    "symbol": "Cr",
+    "nameEn": "Chromium",
+    "nameZh": "铬",
+    "mass": 51.996,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      13,
+      1
+    ],
+    "mp": 2180,
+    "bp": 2944,
+    "en": 1.66,
+    "radius": 189,
+    "discovery": "1797年沃克兰从红宝石矿中发现铬酸铅。",
+    "uses": "用于不锈钢镀层、颜料与皮革鞣制。"
+  },
+  {
+    "z": 25,
+    "symbol": "Mn",
+    "nameEn": "Manganese",
+    "nameZh": "锰",
+    "mass": 54.938,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      13,
+      2
+    ],
+    "mp": 1519,
+    "bp": 2334,
+    "en": 1.55,
+    "radius": 197,
+    "discovery": "1774年甘恩用二氧化锰还原获锰。",
+    "uses": "炼钢脱氧脱硫，亦用于干电池与颜料。"
+  },
+  {
+    "z": 26,
+    "symbol": "Fe",
+    "nameEn": "Iron",
+    "nameZh": "铁",
+    "mass": 55.845,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      14,
+      2
+    ],
+    "mp": 1811,
+    "bp": 3134,
+    "en": 1.83,
+    "radius": 194,
+    "discovery": "史前广泛使用；史前铁器时代文明象征。",
+    "uses": "全球产量最大金属，用于建筑、机械与血液载氧蛋白。"
+  },
+  {
+    "z": 27,
+    "symbol": "Co",
+    "nameEn": "Cobalt",
+    "nameZh": "钴",
+    "mass": 58.933,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      15,
+      2
+    ],
+    "mp": 1768,
+    "bp": 3200,
+    "en": 1.88,
+    "radius": 192,
+    "discovery": "1735年布兰特从矿石中分离金属钴。",
+    "uses": "用于硬质合金、蓝色颜料与锂电池正极。"
+  },
+  {
+    "z": 28,
+    "symbol": "Ni",
+    "nameEn": "Nickel",
+    "nameZh": "镍",
+    "mass": 58.693,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      16,
+      2
+    ],
+    "mp": 1728,
+    "bp": 3186,
+    "en": 1.91,
+    "radius": 163,
+    "discovery": "1751年克朗斯泰特在红砷镍矿中发现。",
+    "uses": "用于不锈钢、电镀与可充电电池。"
+  },
+  {
+    "z": 29,
+    "symbol": "Cu",
+    "nameEn": "Copper",
+    "nameZh": "铜",
+    "mass": 63.546,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      1
+    ],
+    "mp": 1357.77,
+    "bp": 2835,
+    "en": 1.9,
+    "radius": 140,
+    "discovery": "史前已知；人类最早使用的金属之一。",
+    "uses": "优良导体，用于线缆、管道与抗菌合金。"
+  },
+  {
+    "z": 30,
+    "symbol": "Zn",
+    "nameEn": "Zinc",
+    "nameZh": "锌",
+    "mass": 65.38,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      2
+    ],
+    "mp": 692.68,
+    "bp": 1180,
+    "en": 1.65,
+    "radius": 139,
+    "discovery": "史前已知；平加炼锌法明清广泛冶炼。",
+    "uses": "镀锌防腐、压铸合金与补锌营养剂。"
+  },
+  {
+    "z": 31,
+    "symbol": "Ga",
+    "nameEn": "Gallium",
+    "nameZh": "镓",
+    "mass": 69.723,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      3
+    ],
+    "mp": 302.9146,
+    "bp": 2477,
+    "en": 1.81,
+    "radius": 187,
+    "discovery": "1875年布瓦博德朗在闪锌矿光谱中发现。",
+    "uses": "用于半导体砷化镓、液态金属温度计与LED。"
+  },
+  {
+    "z": 32,
+    "symbol": "Ge",
+    "nameEn": "Germanium",
+    "nameZh": "锗",
+    "mass": 72.63,
+    "category": "metalloid",
+    "shells": [
+      2,
+      8,
+      18,
+      4
+    ],
+    "mp": 1211.4,
+    "bp": 3106,
+    "en": 2.01,
+    "radius": 211,
+    "discovery": "1886年温克勒在银矿中发现。",
+    "uses": "早期晶体管材料，现用于光纤与红外光学。"
+  },
+  {
+    "z": 33,
+    "symbol": "As",
+    "nameEn": "Arsenic",
+    "nameZh": "砷",
+    "mass": 74.922,
+    "category": "metalloid",
+    "shells": [
+      2,
+      8,
+      18,
+      5
+    ],
+    "mp": 1090,
+    "bp": 887,
+    "en": null,
+    "radius": 185,
+    "discovery": "1250年马格努斯获砷；Albertus Magnus记载。",
+    "uses": "半导体掺杂、伍德合金与杀虫剂（受限）。"
+  },
+  {
+    "z": 34,
+    "symbol": "Se",
+    "nameEn": "Selenium",
+    "nameZh": "硒",
+    "mass": 78.971,
+    "category": "nonmetal",
+    "shells": [
+      2,
+      8,
+      18,
+      6
+    ],
+    "mp": 494,
+    "bp": 958,
+    "en": 2.55,
+    "radius": 190,
+    "discovery": "1817年贝采里乌斯在硫酸厂沉积中发现。",
+    "uses": "光电池、玻璃脱色与人体必需微量元素。"
+  },
+  {
+    "z": 35,
+    "symbol": "Br",
+    "nameEn": "Bromine",
+    "nameZh": "溴",
+    "mass": 79.904,
+    "category": "halogen",
+    "shells": [
+      2,
+      8,
+      18,
+      7
+    ],
+    "mp": 265.8,
+    "bp": 332,
+    "en": 2.96,
+    "radius": 185,
+    "discovery": "1826年巴拉尔从海藻灰母液中分离溴。",
+    "uses": "阻燃剂、照相乳剂与医药中间体。"
+  },
+  {
+    "z": 36,
+    "symbol": "Kr",
+    "nameEn": "Krypton",
+    "nameZh": "氪",
+    "mass": 83.798,
+    "category": "noble-gas",
+    "shells": [
+      2,
+      8,
+      18,
+      8
+    ],
+    "mp": 115.78,
+    "bp": 119.93,
+    "en": 3,
+    "radius": null,
+    "discovery": "1898年拉姆齐与特拉弗斯从液态空气分离。",
+    "uses": "高能闪光灯、激光与窗户隔热夹层气体。"
+  },
+  {
+    "z": 37,
+    "symbol": "Rb",
+    "nameEn": "Rubidium",
+    "nameZh": "铷",
+    "mass": 85.468,
+    "category": "alkali-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      8,
+      1
+    ],
+    "mp": 312.46,
+    "bp": 961,
+    "en": 0.82,
+    "radius": 303,
+    "discovery": "1861年本生与基尔霍夫光谱发现铷。",
+    "uses": "原子钟、光电管与科研激光冷却。"
+  },
+  {
+    "z": 38,
+    "symbol": "Sr",
+    "nameEn": "Strontium",
+    "nameZh": "锶",
+    "mass": 87.62,
+    "category": "alkaline-earth",
+    "shells": [
+      2,
+      8,
+      18,
+      8,
+      2
+    ],
+    "mp": 1050,
+    "bp": 1655,
+    "en": 0.95,
+    "radius": 249,
+    "discovery": "1790年克劳福德在苏格兰矿物中发现。",
+    "uses": "红色焰火、铁氧体磁铁与医疗骨代谢示踪。"
+  },
+  {
+    "z": 39,
+    "symbol": "Y",
+    "nameEn": "Yttrium",
+    "nameZh": "钇",
+    "mass": 88.906,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      9,
+      2
+    ],
+    "mp": 1799,
+    "bp": 3609,
+    "en": 1.22,
+    "radius": 219,
+    "discovery": "1794年加多林在钇土中发现。",
+    "uses": "钇铝石榴石激光晶体、荧光粉与高温陶瓷。"
+  },
+  {
+    "z": 40,
+    "symbol": "Zr",
+    "nameEn": "Zirconium",
+    "nameZh": "锆",
+    "mass": 91.224,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      10,
+      2
+    ],
+    "mp": 2128,
+    "bp": 4682,
+    "en": 1.33,
+    "radius": 186,
+    "discovery": "1789年克拉普罗特在锆石中发现。",
+    "uses": "核反应堆包壳、陶瓷假牙与耐腐蚀合金。"
+  },
+  {
+    "z": 41,
+    "symbol": "Nb",
+    "nameEn": "Niobium",
+    "nameZh": "铌",
+    "mass": 92.906,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      12,
+      1
+    ],
+    "mp": 2750,
+    "bp": 5017,
+    "en": 1.6,
+    "radius": 207,
+    "discovery": "1801年哈契特在铌铁矿中发现。",
+    "uses": "超导磁体、高强度合金与电子电容器。"
+  },
+  {
+    "z": 42,
+    "symbol": "Mo",
+    "nameEn": "Molybdenum",
+    "nameZh": "钼",
+    "mass": 95.95,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      13,
+      1
+    ],
+    "mp": 2896,
+    "bp": 4912,
+    "en": 2.16,
+    "radius": 209,
+    "discovery": "1778年舍勒认定钼为新元素。",
+    "uses": "合金钢、润滑剂二硫化钼与化工催化剂。"
+  },
+  {
+    "z": 43,
+    "symbol": "Tc",
+    "nameEn": "Technetium",
+    "nameZh": "锝",
+    "mass": 98,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      13,
+      2
+    ],
+    "mp": 2430,
+    "bp": 4538,
+    "en": 1.9,
+    "radius": 209,
+    "discovery": "1937年佩雷尔松与塞格雷用回旋加速器生成。",
+    "uses": "首个人工元素，医用锝-99m扫描造影。"
+  },
+  {
+    "z": 44,
+    "symbol": "Ru",
+    "nameEn": "Ruthenium",
+    "nameZh": "钌",
+    "mass": 101.07,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      15,
+      1
+    ],
+    "mp": 2607,
+    "bp": 4423,
+    "en": 2.2,
+    "radius": 207,
+    "discovery": "1844年克劳斯在铂矿残余物中发现。",
+    "uses": "硬盘涂层、催化剂与电触点合金。"
+  },
+  {
+    "z": 45,
+    "symbol": "Rh",
+    "nameEn": "Rhodium",
+    "nameZh": "铑",
+    "mass": 102.91,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      16,
+      1
+    ],
+    "mp": 2237,
+    "bp": 3968,
+    "en": 2.28,
+    "radius": 195,
+    "discovery": "1803年武拉斯顿从铂矿中分离。",
+    "uses": "汽车三元催化、镀层反光与化工催化。"
+  },
+  {
+    "z": 46,
+    "symbol": "Pd",
+    "nameEn": "Palladium",
+    "nameZh": "钯",
+    "mass": 106.42,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      18
+    ],
+    "mp": 1828.05,
+    "bp": 3236,
+    "en": 2.2,
+    "radius": 163,
+    "discovery": "1803年武拉斯顿在铂矿中发现钯。",
+    "uses": "催化转化器、电子接点与氢气储存。"
+  },
+  {
+    "z": 47,
+    "symbol": "Ag",
+    "nameEn": "Silver",
+    "nameZh": "银",
+    "mass": 107.87,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      1
+    ],
+    "mp": 1234.93,
+    "bp": 2435,
+    "en": 1.93,
+    "radius": 172,
+    "discovery": "史前已知；古代货币与饰物广泛使用。",
+    "uses": "最佳金属导体，用于珠宝、感光与抗菌。"
+  },
+  {
+    "z": 48,
+    "symbol": "Cd",
+    "nameEn": "Cadmium",
+    "nameZh": "镉",
+    "mass": 112.41,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      2
+    ],
+    "mp": 594.22,
+    "bp": 1040,
+    "en": 1.69,
+    "radius": 158,
+    "discovery": "1817年斯特罗迈尔在氧化锌中发现镉。",
+    "uses": "镍镉电池、颜料镉黄与核反应堆控制棒。"
+  },
+  {
+    "z": 49,
+    "symbol": "In",
+    "nameEn": "Indium",
+    "nameZh": "铟",
+    "mass": 114.82,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      3
+    ],
+    "mp": 429.75,
+    "bp": 2345,
+    "en": 1.78,
+    "radius": 193,
+    "discovery": "1863年赖希与里希特在锌矿光谱中发现。",
+    "uses": "ITO导电膜、低熔焊料与液晶显示。"
+  },
+  {
+    "z": 50,
+    "symbol": "Sn",
+    "nameEn": "Tin",
+    "nameZh": "锡",
+    "mass": 118.71,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      4
+    ],
+    "mp": 505.08,
+    "bp": 2875,
+    "en": 1.96,
+    "radius": 217,
+    "discovery": "史前青铜时代即被冶炼使用。",
+    "uses": "镀锡铁皮、焊料与青铜合金。"
+  },
+  {
+    "z": 51,
+    "symbol": "Sb",
+    "nameEn": "Antimony",
+    "nameZh": "锑",
+    "mass": 121.76,
+    "category": "metalloid",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      5
+    ],
+    "mp": 903.78,
+    "bp": 1860,
+    "en": 2.05,
+    "radius": 206,
+    "discovery": "史前已知；炼金术士使用的灰色金属。",
+    "uses": "阻燃剂、铅酸电池板栅与半导体红外探测。"
+  },
+  {
+    "z": 52,
+    "symbol": "Te",
+    "nameEn": "Tellurium",
+    "nameZh": "碲",
+    "mass": 127.6,
+    "category": "metalloid",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      6
+    ],
+    "mp": 722.66,
+    "bp": 1261,
+    "en": 2.1,
+    "radius": 206,
+    "discovery": "1782年穆勒·冯·赖兴施泰因在金矿中发现。",
+    "uses": "热电材料、光盘层与冶金添加剂。"
+  },
+  {
+    "z": 53,
+    "symbol": "I",
+    "nameEn": "Iodine",
+    "nameZh": "碘",
+    "mass": 126.9,
+    "category": "halogen",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      7
+    ],
+    "mp": 386.85,
+    "bp": 457.4,
+    "en": 2.66,
+    "radius": 198,
+    "discovery": "1811年库尔图瓦从海藻灰中发现。",
+    "uses": "消毒、甲状腺激素必需与造影剂。"
+  },
+  {
+    "z": 54,
+    "symbol": "Xe",
+    "nameEn": "Xenon",
+    "nameZh": "氙",
+    "mass": 131.29,
+    "category": "noble-gas",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      8
+    ],
+    "mp": 161.4,
+    "bp": 165.03,
+    "en": 2.6,
+    "radius": 216,
+    "discovery": "1898年拉姆齐与特拉弗斯分离液态空气获氙。",
+    "uses": "高强度灯、离子推进与麻醉。"
+  },
+  {
+    "z": 55,
+    "symbol": "Cs",
+    "nameEn": "Caesium",
+    "nameZh": "铯",
+    "mass": 132.91,
+    "category": "alkali-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      8,
+      1
+    ],
+    "mp": 301.59,
+    "bp": 944,
+    "en": 0.79,
+    "radius": 343,
+    "discovery": "1860年本生与基尔霍夫光谱发现铯。",
+    "uses": "原子钟计时基准、钻井液与光电管阴极。"
+  },
+  {
+    "z": 56,
+    "symbol": "Ba",
+    "nameEn": "Barium",
+    "nameZh": "钡",
+    "mass": 137.33,
+    "category": "alkaline-earth",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      8,
+      2
+    ],
+    "mp": 1000,
+    "bp": 2170,
+    "en": 0.89,
+    "radius": 268,
+    "discovery": "1808年戴维电解氧化钡得钡金属。",
+    "uses": "绿色焰火、医学钡餐造影与真空吸收剂。"
+  },
+  {
+    "z": 57,
+    "symbol": "La",
+    "nameEn": "Lanthanum",
+    "nameZh": "镧",
+    "mass": 138.91,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      18,
+      9,
+      2
+    ],
+    "mp": 1193,
+    "bp": 3737,
+    "en": 1.1,
+    "radius": 240,
+    "discovery": "1839年莫桑德尔从铈土分离镧。",
+    "uses": "光学玻璃、催化剂与镍氢电池。"
+  },
+  {
+    "z": 58,
+    "symbol": "Ce",
+    "nameEn": "Cerium",
+    "nameZh": "铈",
+    "mass": 140.12,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      19,
+      9,
+      2
+    ],
+    "mp": 1068,
+    "bp": 3716,
+    "en": 1.12,
+    "radius": 235,
+    "discovery": "1803年克拉普罗特等发现铈土。",
+    "uses": "汽车尾气催化、抛光粉与打火石合金。"
+  },
+  {
+    "z": 59,
+    "symbol": "Pr",
+    "nameEn": "Praseodymium",
+    "nameZh": "镨",
+    "mass": 140.91,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      21,
+      8,
+      2
+    ],
+    "mp": 1208,
+    "bp": 3793,
+    "en": 1.13,
+    "radius": 239,
+    "discovery": "1885年冯·韦尔斯巴赫分离镨钕。",
+    "uses": "高强永磁、玻璃着色与航空镁合金。"
+  },
+  {
+    "z": 60,
+    "symbol": "Nd",
+    "nameEn": "Neodymium",
+    "nameZh": "钕",
+    "mass": 144.24,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      22,
+      8,
+      2
+    ],
+    "mp": 1297,
+    "bp": 3347,
+    "en": 1.14,
+    "radius": 229,
+    "discovery": "1885年冯·韦尔斯巴赫从铷土分离。",
+    "uses": "钕铁硼最强永磁体与激光晶体。"
+  },
+  {
+    "z": 61,
+    "symbol": "Pm",
+    "nameEn": "Promethium",
+    "nameZh": "钷",
+    "mass": 145,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      23,
+      8,
+      2
+    ],
+    "mp": 1315,
+    "bp": 3273,
+    "en": 1.13,
+    "radius": 236,
+    "discovery": "1945年马林斯基等从核裂变产物鉴定。",
+    "uses": "核能电池、夜光涂料与厚度计。"
+  },
+  {
+    "z": 62,
+    "symbol": "Sm",
+    "nameEn": "Samarium",
+    "nameZh": "钐",
+    "mass": 150.36,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      24,
+      8,
+      2
+    ],
+    "mp": 1345,
+    "bp": 2175,
+    "en": 1.17,
+    "radius": 238,
+    "discovery": "1879年博阿博德里从铌钇矿分离。",
+    "uses": "钐钴永磁、中子吸收与量子传感器。"
+  },
+  {
+    "z": 63,
+    "symbol": "Eu",
+    "nameEn": "Europium",
+    "nameZh": "铕",
+    "mass": 151.96,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      25,
+      8,
+      2
+    ],
+    "mp": 1099,
+    "bp": 1802,
+    "en": 1.2,
+    "radius": 233,
+    "discovery": "1901年德马尔赛分离氧化铕。",
+    "uses": "彩色荧光粉、防伪欧元纸钞与核控制棒。"
+  },
+  {
+    "z": 64,
+    "symbol": "Gd",
+    "nameEn": "Gadolinium",
+    "nameZh": "钆",
+    "mass": 157.25,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      25,
+      9,
+      2
+    ],
+    "mp": 1585,
+    "bp": 3546,
+    "en": 1.2,
+    "radius": 237,
+    "discovery": "1880年马里纳克分离氧化钆。",
+    "uses": "MRI造影剂、中子吸收与磁制冷研究。"
+  },
+  {
+    "z": 65,
+    "symbol": "Tb",
+    "nameEn": "Terbium",
+    "nameZh": "铽",
+    "mass": 158.93,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      27,
+      8,
+      2
+    ],
+    "mp": 1629,
+    "bp": 3503,
+    "en": 1.1,
+    "radius": 221,
+    "discovery": "1843年莫桑德尔发现铽土成分。",
+    "uses": "绿色荧光粉、磁致伸缩合金与固态器件。"
+  },
+  {
+    "z": 66,
+    "symbol": "Dy",
+    "nameEn": "Dysprosium",
+    "nameZh": "镝",
+    "mass": 162.5,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      28,
+      8,
+      2
+    ],
+    "mp": 1680,
+    "bp": 2840,
+    "en": 1.22,
+    "radius": 228,
+    "discovery": "1886年德马尔赛分离氧化镝。",
+    "uses": "高强永磁添加剂、照明与核反应堆控制。"
+  },
+  {
+    "z": 67,
+    "symbol": "Ho",
+    "nameEn": "Holmium",
+    "nameZh": "钬",
+    "mass": 164.93,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      29,
+      8,
+      2
+    ],
+    "mp": 1734,
+    "bp": 2993,
+    "en": 1.23,
+    "radius": 226,
+    "discovery": "1878年索雷特与克利夫发现钬。",
+    "uses": "医用激光碎石、磁场校准与核能吸收。"
+  },
+  {
+    "z": 68,
+    "symbol": "Er",
+    "nameEn": "Erbium",
+    "nameZh": "铒",
+    "mass": 167.26,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      30,
+      8,
+      2
+    ],
+    "mp": 1802,
+    "bp": 3141,
+    "en": 1.24,
+    "radius": 226,
+    "discovery": "1843年莫桑德尔在钇土中发现铒。",
+    "uses": "光纤通信放大器、粉红玻璃着色与激光。"
+  },
+  {
+    "z": 69,
+    "symbol": "Tm",
+    "nameEn": "Thulium",
+    "nameZh": "铥",
+    "mass": 168.93,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      31,
+      8,
+      2
+    ],
+    "mp": 1818,
+    "bp": 2223,
+    "en": 1.25,
+    "radius": 227,
+    "discovery": "1879年克利夫从铒土中分离铥。",
+    "uses": "便携式X射线源、激光手术与科研标定。"
+  },
+  {
+    "z": 70,
+    "symbol": "Yb",
+    "nameEn": "Ytterbium",
+    "nameZh": "镱",
+    "mass": 173.05,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      8,
+      2
+    ],
+    "mp": 1097,
+    "bp": 1469,
+    "en": 1.1,
+    "radius": 242,
+    "discovery": "1878年马里纳克分离氧化镱。",
+    "uses": "原子钟、不锈钢应力测量与激光材料。"
+  },
+  {
+    "z": 71,
+    "symbol": "Lu",
+    "nameEn": "Lutetium",
+    "nameZh": "镥",
+    "mass": 174.97,
+    "category": "lanthanide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      9,
+      2
+    ],
+    "mp": 1925,
+    "bp": 3675,
+    "en": 1.27,
+    "radius": 221,
+    "discovery": "1907年乌尔班与冯·韦尔斯巴赫各自发现镥。",
+    "uses": "PET扫描探测器晶体、石油催化与科研。"
+  },
+  {
+    "z": 72,
+    "symbol": "Hf",
+    "nameEn": "Hafnium",
+    "nameZh": "铪",
+    "mass": 178.49,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      10,
+      2
+    ],
+    "mp": 2506,
+    "bp": 4876,
+    "en": 1.3,
+    "radius": 212,
+    "discovery": "1923年科斯特与冯·赫维西通过X射线谱发现。",
+    "uses": "核反应堆控制棒、等离子体蚀刻与超合金。"
+  },
+  {
+    "z": 73,
+    "symbol": "Ta",
+    "nameEn": "Tantalum",
+    "nameZh": "钽",
+    "mass": 180.95,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      11,
+      2
+    ],
+    "mp": 3290,
+    "bp": 5731,
+    "en": 1.5,
+    "radius": 217,
+    "discovery": "1802年埃克贝里在钇铁矿中发现。",
+    "uses": "钽电容器、外科植入物与高温合金。"
+  },
+  {
+    "z": 74,
+    "symbol": "W",
+    "nameEn": "Tungsten",
+    "nameZh": "钨",
+    "mass": 183.84,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      12,
+      2
+    ],
+    "mp": 3695,
+    "bp": 6203,
+    "en": 2.36,
+    "radius": 210,
+    "discovery": "1783年埃克贝里与德埃尔亚尔兄弟还原获钨。",
+    "uses": "灯丝、硬质合金刀具与穿甲弹芯。"
+  },
+  {
+    "z": 75,
+    "symbol": "Re",
+    "nameEn": "Rhenium",
+    "nameZh": "铼",
+    "mass": 186.21,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      13,
+      2
+    ],
+    "mp": 3459,
+    "bp": 5869,
+    "en": 1.9,
+    "radius": 217,
+    "discovery": "1925年塔克与诺达克在铂矿中鉴定铼。",
+    "uses": "喷气发动机高温合金、催化剂与测温热电偶。"
+  },
+  {
+    "z": 76,
+    "symbol": "Os",
+    "nameEn": "Osmium",
+    "nameZh": "锇",
+    "mass": 190.23,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      14,
+      2
+    ],
+    "mp": 3306,
+    "bp": 5285,
+    "en": 2.2,
+    "radius": 210,
+    "discovery": "1803年坦南特在铂矿酸液残渣中发现。",
+    "uses": "硬度极高合金、电触点与有机催化氢化。"
+  },
+  {
+    "z": 77,
+    "symbol": "Ir",
+    "nameEn": "Iridium",
+    "nameZh": "铱",
+    "mass": 192.22,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      15,
+      2
+    ],
+    "mp": 2719,
+    "bp": 4403,
+    "en": 2.2,
+    "radius": 202,
+    "discovery": "1803年坦南特在铂矿中发现铱。",
+    "uses": "火花塞电极、国际千克原器与抗腐蚀坩埚。"
+  },
+  {
+    "z": 78,
+    "symbol": "Pt",
+    "nameEn": "Platinum",
+    "nameZh": "铂",
+    "mass": 195.08,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      17,
+      1
+    ],
+    "mp": 2041.4,
+    "bp": 4098,
+    "en": 2.28,
+    "radius": 175,
+    "discovery": "1735年乌略亚在南美发现天然铂。",
+    "uses": "催化转化、珠宝与高纯度实验器皿。"
+  },
+  {
+    "z": 79,
+    "symbol": "Au",
+    "nameEn": "Gold",
+    "nameZh": "金",
+    "mass": 196.97,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      1
+    ],
+    "mp": 1337.33,
+    "bp": 3129,
+    "en": 2.54,
+    "radius": 166,
+    "discovery": "史前已知；人类文明最早贵金属之一。",
+    "uses": "储备货币、电子接点与医学植入。"
+  },
+  {
+    "z": 80,
+    "symbol": "Hg",
+    "nameEn": "Mercury",
+    "nameZh": "汞",
+    "mass": 200.59,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      2
+    ],
+    "mp": 234.32,
+    "bp": 629.88,
+    "en": 2,
+    "radius": 155,
+    "discovery": "史前已知；古代炼金术核心液态金属。",
+    "uses": "温度计、荧光灯与氯碱电解（逐步淘汰）。"
+  },
+  {
+    "z": 81,
+    "symbol": "Tl",
+    "nameEn": "Thallium",
+    "nameZh": "铊",
+    "mass": 204.38,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      3
+    ],
+    "mp": 577,
+    "bp": 1746,
+    "en": 1.62,
+    "radius": 196,
+    "discovery": "1861年克鲁克斯在硫酸反应残渣光谱中发现。",
+    "uses": "光电管、红外光学玻璃与医学心肌灌注显像。"
+  },
+  {
+    "z": 82,
+    "symbol": "Pb",
+    "nameEn": "Lead",
+    "nameZh": "铅",
+    "mass": 207.2,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      4
+    ],
+    "mp": 600.61,
+    "bp": 2022,
+    "en": 1.87,
+    "radius": 202,
+    "discovery": "史前已知；罗马水道广泛使用铅管。",
+    "uses": "蓄电池、辐射屏蔽与电缆护套（逐步受限）。"
+  },
+  {
+    "z": 83,
+    "symbol": "Bi",
+    "nameEn": "Bismuth",
+    "nameZh": "铋",
+    "mass": 208.98,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      5
+    ],
+    "mp": 544.7,
+    "bp": 1837,
+    "en": 2.02,
+    "radius": 207,
+    "discovery": "1753年埃克贝里确认为独立元素。",
+    "uses": "低毒合金代铅、胃药次柠檬酸铋与化妆品珠光。"
+  },
+  {
+    "z": 84,
+    "symbol": "Po",
+    "nameEn": "Polonium",
+    "nameZh": "钋",
+    "mass": 209,
+    "category": "metalloid",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      6
+    ],
+    "mp": 527,
+    "bp": 1235,
+    "en": 2,
+    "radius": null,
+    "discovery": "1898年居里夫妇从沥青铀矿中分离钋。",
+    "uses": "静电消除器放射源、宇航热源与科研。"
+  },
+  {
+    "z": 85,
+    "symbol": "At",
+    "nameEn": "Astatine",
+    "nameZh": "砹",
+    "mass": 210,
+    "category": "halogen",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      7
+    ],
+    "mp": 575,
+    "bp": 610,
+    "en": 2.2,
+    "radius": null,
+    "discovery": "1940年科森等用回旋加速器轰击铋获得。",
+    "uses": "放射性靶向治疗研究，产量极稀。"
+  },
+  {
+    "z": 86,
+    "symbol": "Rn",
+    "nameEn": "Radon",
+    "nameZh": "氡",
+    "mass": 222,
+    "category": "noble-gas",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      8
+    ],
+    "mp": 202,
+    "bp": 211.3,
+    "en": 2.2,
+    "radius": 220,
+    "discovery": "1900年多恩发现镭射气；后定为氡。",
+    "uses": "地质探测、癌症放射治疗研究与室内氡监测。"
+  },
+  {
+    "z": 87,
+    "symbol": "Fr",
+    "nameEn": "Francium",
+    "nameZh": "钫",
+    "mass": 223,
+    "category": "alkali-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      8,
+      1
+    ],
+    "mp": 300,
+    "bp": 950,
+    "en": 0.79,
+    "radius": null,
+    "discovery": "1939年佩雷尔松在铀裂变产物中发现钫。",
+    "uses": "极不稳定碱金属，用于基础原子物理研究。"
+  },
+  {
+    "z": 88,
+    "symbol": "Ra",
+    "nameEn": "Radium",
+    "nameZh": "镭",
+    "mass": 226,
+    "category": "alkaline-earth",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      8,
+      2
+    ],
+    "mp": 973,
+    "bp": 2010,
+    "en": 0.9,
+    "radius": 221,
+    "discovery": "1898年居里夫妇从沥青铀矿中提取镭。",
+    "uses": "早期肿瘤放疗，现多用于科研与剂量标准。"
+  },
+  {
+    "z": 89,
+    "symbol": "Ac",
+    "nameEn": "Actinium",
+    "nameZh": "锕",
+    "mass": 227,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      9,
+      2
+    ],
+    "mp": 1323,
+    "bp": 3471,
+    "en": 1.1,
+    "radius": 260,
+    "discovery": "1899年德比尔纳在铀矿残渣中发现。",
+    "uses": "中子源、癌症治疗研究与放射性示踪。"
+  },
+  {
+    "z": 90,
+    "symbol": "Th",
+    "nameEn": "Thorium",
+    "nameZh": "钍",
+    "mass": 232.04,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      18,
+      10,
+      2
+    ],
+    "mp": 2023,
+    "bp": 5061,
+    "en": 1.3,
+    "radius": 237,
+    "discovery": "1828年贝采里乌斯从钍石中发现。",
+    "uses": "钍基核燃料循环、汽灯纱罩与耐高温陶瓷。"
+  },
+  {
+    "z": 91,
+    "symbol": "Pa",
+    "nameEn": "Protactinium",
+    "nameZh": "镤",
+    "mass": 231.04,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      20,
+      9,
+      2
+    ],
+    "mp": 1841,
+    "bp": 4300,
+    "en": 1.5,
+    "radius": 240,
+    "discovery": "1913年法扬斯与戈林发现；1917年哈恩分离。",
+    "uses": "核科学示踪、反应机理研究与超重元素前体。"
+  },
+  {
+    "z": 92,
+    "symbol": "U",
+    "nameEn": "Uranium",
+    "nameZh": "铀",
+    "mass": 238.03,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      21,
+      9,
+      2
+    ],
+    "mp": 1405.3,
+    "bp": 4404,
+    "en": 1.38,
+    "radius": 240,
+    "discovery": "1789年克拉普罗特在沥青铀矿中发现。",
+    "uses": "核电站燃料、穿甲弹药（贫铀）与地质定年。"
+  },
+  {
+    "z": 93,
+    "symbol": "Np",
+    "nameEn": "Neptunium",
+    "nameZh": "镎",
+    "mass": 237,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      22,
+      9,
+      2
+    ],
+    "mp": 917,
+    "bp": 4273,
+    "en": 1.36,
+    "radius": 221,
+    "discovery": "1940年麦克米伦与艾贝尔森用中子轰击铀获得。",
+    "uses": "钚生产前体、中子探测与核废料组分。"
+  },
+  {
+    "z": 94,
+    "symbol": "Pu",
+    "nameEn": "Plutonium",
+    "nameZh": "钚",
+    "mass": 244,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      24,
+      8,
+      2
+    ],
+    "mp": 912.5,
+    "bp": 3501,
+    "en": 1.28,
+    "radius": 243,
+    "discovery": "1940年西博格等人工合成钚-238。",
+    "uses": "核武器与快堆核燃料，亦用于深空热电发生器。"
+  },
+  {
+    "z": 95,
+    "symbol": "Am",
+    "nameEn": "Americium",
+    "nameZh": "镅",
+    "mass": 243,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      25,
+      8,
+      2
+    ],
+    "mp": 1449,
+    "bp": 2880,
+    "en": 1.3,
+    "radius": 244,
+    "discovery": "1944年西博格等在曼哈顿计划中合成。",
+    "uses": "家用烟雾报警器镅-241源与工业测厚仪。"
+  },
+  {
+    "z": 96,
+    "symbol": "Cm",
+    "nameEn": "Curium",
+    "nameZh": "锔",
+    "mass": 247,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      25,
+      9,
+      2
+    ],
+    "mp": 1613,
+    "bp": 3383,
+    "en": 1.3,
+    "radius": 245,
+    "discovery": "1944年西博格等用α粒子轰击钚合成。",
+    "uses": "太空同位素电源、α粒子X射线光谱仪。"
+  },
+  {
+    "z": 97,
+    "symbol": "Bk",
+    "nameEn": "Berkelium",
+    "nameZh": "锫",
+    "mass": 247,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      27,
+      8,
+      2
+    ],
+    "mp": 1259,
+    "bp": null,
+    "en": 1.3,
+    "radius": 244,
+    "discovery": "1949年汤普森等在美国伯克利实验室合成。",
+    "uses": "合成更重超重元素的靶材料与科研。"
+  },
+  {
+    "z": 98,
+    "symbol": "Cf",
+    "nameEn": "Californium",
+    "nameZh": "锎",
+    "mass": 251,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      28,
+      8,
+      2
+    ],
+    "mp": 1173,
+    "bp": null,
+    "en": 1.3,
+    "radius": 245,
+    "discovery": "1950年汤普森等在伯克利回旋加速器制备。",
+    "uses": "强中子源用于癌症治疗与石油勘探启井。"
+  },
+  {
+    "z": 99,
+    "symbol": "Es",
+    "nameEn": "Einsteinium",
+    "nameZh": "锿",
+    "mass": 252,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      29,
+      8,
+      2
+    ],
+    "mp": 1133,
+    "bp": null,
+    "en": 1.3,
+    "radius": null,
+    "discovery": "1952年阿贡实验室在氢弹碎片中鉴定。",
+    "uses": "制备钔等更重元素的靶材与放射化学研究。"
+  },
+  {
+    "z": 100,
+    "symbol": "Fm",
+    "nameEn": "Fermium",
+    "nameZh": "镄",
+    "mass": 257,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      30,
+      8,
+      2
+    ],
+    "mp": 1800,
+    "bp": null,
+    "en": 1.3,
+    "radius": null,
+    "discovery": "1952年同等氢弹试验产物中证实镄。",
+    "uses": "极短寿命，仅用于超重元素合成研究。"
+  },
+  {
+    "z": 101,
+    "symbol": "Md",
+    "nameEn": "Mendelevium",
+    "nameZh": "钔",
+    "mass": 258,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      31,
+      8,
+      2
+    ],
+    "mp": 1100,
+    "bp": null,
+    "en": 1.3,
+    "radius": null,
+    "discovery": "1955年乔里奥等用α粒子轰击锿首次合成。",
+    "uses": "超重元素合成与核化学基础研究。"
+  },
+  {
+    "z": 102,
+    "symbol": "No",
+    "nameEn": "Nobelium",
+    "nameZh": "锘",
+    "mass": 259,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      8,
+      2
+    ],
+    "mp": 1100,
+    "bp": null,
+    "en": 1.3,
+    "radius": null,
+    "discovery": "1958年乔里奥等试图合成，后经证实。",
+    "uses": "人工超重元素研究，半衰期极短。"
+  },
+  {
+    "z": 103,
+    "symbol": "Lr",
+    "nameEn": "Lawrencium",
+    "nameZh": "铹",
+    "mass": 266,
+    "category": "actinide",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      9,
+      2
+    ],
+    "mp": 1900,
+    "bp": null,
+    "en": 1.3,
+    "radius": null,
+    "discovery": "1961年乔里奥等用硼离子轰击锎合成。",
+    "uses": "镧系后末位锕系，用于原子结构研究。"
+  },
+  {
+    "z": 104,
+    "symbol": "Rf",
+    "nameEn": "Rutherfordium",
+    "nameZh": "𬬻",
+    "mass": 267,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      10,
+      2
+    ],
+    "mp": 2400,
+    "bp": 5800,
+    "en": null,
+    "radius": null,
+    "discovery": "1964年弗廖罗夫与1969年伯克利组先后报道。",
+    "uses": "超重过渡金属，用于核稳定性与相对论效应研究。"
+  },
+  {
+    "z": 105,
+    "symbol": "Db",
+    "nameEn": "Dubnium",
+    "nameZh": "𬭊",
+    "mass": 268,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      11,
+      2
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1970年杜布纳与伯克利各自合成锝系105号。",
+    "uses": "极不稳定人工元素，检验周期律延伸。"
+  },
+  {
+    "z": 106,
+    "symbol": "Sg",
+    "nameEn": "Seaborgium",
+    "nameZh": "𬭳",
+    "mass": 269,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      12,
+      2
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1974年伯克利以型钢离子轰击目标合成。",
+    "uses": "以化学家西博格命名，研究裂变与超重区。"
+  },
+  {
+    "z": 107,
+    "symbol": "Bh",
+    "nameEn": "Bohrium",
+    "nameZh": "𬭛",
+    "mass": 270,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      13,
+      2
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1981年穆格勒等在达姆施塔特合成。",
+    "uses": "检验第七周期过渡金属化学性质。"
+  },
+  {
+    "z": 108,
+    "symbol": "Hs",
+    "nameEn": "Hassium",
+    "nameZh": "𬭶",
+    "mass": 269,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      14,
+      2
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1984年达姆施塔特用铁离子轰击铅获锶。",
+    "uses": "预测具较高密度，研究相对论电子效应。"
+  },
+  {
+    "z": 109,
+    "symbol": "Mt",
+    "nameEn": "Meitnerium",
+    "nameZh": "鿏",
+    "mass": 278,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      15,
+      2
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1982年首次在达姆施塔特合成，纪念迈特纳。",
+    "uses": "仅原子级合成，研究超重岛稳定性。"
+  },
+  {
+    "z": 110,
+    "symbol": "Ds",
+    "nameEn": "Darmstadtium",
+    "nameZh": "𫟼",
+    "mass": 281,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      17,
+      1
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1994年达姆施塔特重离子研究中心合成。",
+    "uses": "可能具类铂化学，实验数据极少。"
+  },
+  {
+    "z": 111,
+    "symbol": "Rg",
+    "nameEn": "Roentgenium",
+    "nameZh": "𬬭",
+    "mass": 282,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      1
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1994年达姆施塔特用镍轰击铋合成。",
+    "uses": "纪念伦琴，研究第11族超重元素性质。"
+  },
+  {
+    "z": 112,
+    "symbol": "Cn",
+    "nameEn": "Copernicium",
+    "nameZh": "鿔",
+    "mass": 285,
+    "category": "transition-metal",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      2
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1996年达姆施塔特合成，后以哥白尼命名。",
+    "uses": "可能具挥发性金属特性，科研验证中。"
+  },
+  {
+    "z": 113,
+    "symbol": "Nh",
+    "nameEn": "Nihonium",
+    "nameZh": "鿭",
+    "mass": 286,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      3
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "2004年理化学研究所用锌轰击铋报告合成。",
+    "uses": "日本首个人造元素，研究第13族最重成员。"
+  },
+  {
+    "z": 114,
+    "symbol": "Fl",
+    "nameEn": "Flerovium",
+    "nameZh": "𫓧",
+    "mass": 289,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      4
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "1999年杜布纳联合利弗莫尔实验室合成。",
+    "uses": "或呈惰性气体般性质，超重壳效应研究。"
+  },
+  {
+    "z": 115,
+    "symbol": "Mc",
+    "nameEn": "Moscovium",
+    "nameZh": "镆",
+    "mass": 289,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      5
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "2010年杜布纳-利弗莫尔合作合成115号。",
+    "uses": "极短寿命，验证超重元素合成技术。"
+  },
+  {
+    "z": 116,
+    "symbol": "Lv",
+    "nameEn": "Livermorium",
+    "nameZh": "𫟷",
+    "mass": 293,
+    "category": "post-transition",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      6
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "2000年利弗莫尔与杜布纳合作合成。",
+    "uses": "以实验室所在地命名，探索稳定岛。"
+  },
+  {
+    "z": 117,
+    "symbol": "Ts",
+    "nameEn": "Tennessine",
+    "nameZh": "鿬",
+    "mass": 294,
+    "category": "halogen",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      7
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "2010年利弗莫尔用钙轰击锫合成117号。",
+    "uses": "最重卤素，检验相对论效应对氧合物影响。"
+  },
+  {
+    "z": 118,
+    "symbol": "Og",
+    "nameEn": "Oganesson",
+    "nameZh": "鿫",
+    "mass": 294,
+    "category": "noble-gas",
+    "shells": [
+      2,
+      8,
+      18,
+      32,
+      32,
+      18,
+      8
+    ],
+    "mp": null,
+    "bp": null,
+    "en": null,
+    "radius": null,
+    "discovery": "2006年杜布纳-利弗莫尔合成，纪念奥加涅相。",
+    "uses": "迄今最重元素，或具奇特稀有气体化学。"
+  }
+];
+
+export function getElementByZ(z) {
+  return ELEMENTS.find((el) => el.z === z) ?? null;
+}
+
+export function getElementBySymbol(sym) {
+  const s = String(sym).trim();
+  if (!s) return null;
+  const want = s.length === 1 ? s.toUpperCase() : s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+  return ELEMENTS.find((el) => el.symbol === want || el.symbol === s) ?? null;
+}
+
+export function allElements() {
+  return ELEMENTS.slice();
+}

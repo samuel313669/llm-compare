@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Boids 椋鸟群 — Murmuration</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0a14; font-family: system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #panel {
+      position: fixed; top: 12px; right: 12px; width: 280px;
+      padding: 14px 16px; border-radius: 12px;
+      background: rgba(12, 16, 36, 0.72); backdrop-filter: blur(10px);
+      border: 1px solid rgba(140, 160, 220, 0.25); color: #c8d4f0;
+      font-size: 12px; line-height: 1.5; z-index: 10;
+      max-height: calc(100vh - 24px); overflow-y: auto;
+    }
+    #panel h2 { font-size: 13px; font-weight: 600; margin-bottom: 10px; color: #e8eeff; }
+    #panel label { display: flex; justify-content: space-between; align-items: center; margin: 8px 0 4px; }
+    #panel input[type="range"] { width: 100%; accent-color: #7b9cff; }
+    #panel .row { margin-bottom: 10px; }
+    #panel select, #panel button {
+      width: 100%; padding: 6px 8px; margin-top: 4px; border-radius: 6px;
+      border: 1px solid rgba(140, 160, 220, 0.35); background: rgba(20, 28, 55, 0.9); color: #e0e8ff;
+      cursor: pointer; font-size: 12px;
+    }
+    #panel button:hover { background: rgba(40, 52, 90, 0.95); }
+    #panel .hint { opacity: 0.75; font-size: 11px; margin-top: 8px; }
+    #modeBar {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 8px; z-index: 10;
+    }
+    #modeBar button {
+      padding: 8px 14px; border-radius: 20px; border: 1px solid rgba(160, 180, 240, 0.35);
+      background: rgba(15, 20, 45, 0.8); color: #dce6ff; cursor: pointer; font-size: 12px;
+    }
+    #modeBar button.active { background: rgba(90, 120, 220, 0.55); border-color: #9ab0ff; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="panel" hidden>
+    <h2>群集参数</h2>
+    <div class="row"><label>分离 <span id="v-sep"></span></label><input type="range" id="sep" min="0" max="3" step="0.05" value="1.4" /></div>
+    <div class="row"><label>对齐 <span id="v-ali"></span></label><input type="range" id="ali" min="0" max="3" step="0.05" value="1.0" /></div>
+    <div class="row"><label>凝聚 <span id="v-coh"></span></label><input type="range" id="coh" min="0" max="3" step="0.05" value="1.0" /></div>
+    <div class="row"><label>感知半径 <span id="v-perc"></span></label><input type="range" id="perc" min="20" max="120" step="1" value="55" /></div>
+    <div class="row"><label>最大速度 <span id="v-maxspd"></span></label><input type="range" id="maxspd" min="2" max="12" step="0.1" value="5.5" /></div>
+    <div class="row"><label>拖尾长度 <span id="v-trail"></span></label><input type="range" id="trail" min="0.02" max="0.35" step="0.01" value="0.12" /></div>
+    <label><input type="checkbox" id="debug" /> 调试：感知圆与受力向量</label>
+    <p class="hint">障碍物模式：点击画布放置柱体；其他模式鼠标跟随互动。</p>
+  </div>
+  <div id="modeBar" hidden>
+    <button type="button" data-mode="predator" class="active">老鹰捕食</button>
+    <button type="button" data-mode="attractor">食物吸引</button>
+    <button type="button" data-mode="obstacle">放置障碍</button>
+  </div>
+  <script>
+(function () {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const DEG = Math.PI / 180;
+
+  class Vec2 {
+    constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+    clone() { return new Vec2(this.x, this.y); }
+    set(x, y) { this.x = x; this.y = y; return this; }
+    add(v) { this.x += v.x; this.y += v.y; return this; }
+    sub(v) { this.x -= v.x; this.y -= v.y; return this; }
+    mult(s) { this.x *= s; this.y *= s; return this; }
+    div(s) { if (s !== 0) { this.x /= s; this.y /= s; } return this; }
+    magSq() { return this.x * this.x + this.y * this.y; }
+    mag() { return Math.sqrt(this.magSq()); }
+    normalize() {
+      const m = this.mag();
+      if (m > 1e-8) this.div(m);
+      else this.set(0, 0);
+      return this;
+    }
+    limit(max) {
+      const mSq = this.magSq();
+      if (mSq > max * max) this.normalize().mult(max);
+      return this;
+    }
+    static sub(a, b) { return new Vec2(a.x - b.x, a.y - b.y); }
+    static add(a, b) { return new Vec2(a.x + b.x, a.y + b.y); }
+    static distSq(a, b) {
+      const dx = a.x - b.x, dy = a.y - b.y;
+      return dx * dx + dy * dy;
+    }
+    static dot(a, b) { return a.x * b.x + a.y * b.y; }
+    heading() { return Math.atan2(this.y, this.x); }
+  }
+
+  class SpatialGrid {
+    constructor(cellSize) {
+      this.cellSize = cellSize;
+      this.cols = 1;
+      this.rows = 1;
+      this.cells = new Map();
+    }
+    clear() { this.cells.clear(); }
+    resize(width, height) {
+      this.cols = Math.max(1, Math.ceil(width / this.cellSize));
+      this.rows = Math.max(1, Math.ceil(height / this.cellSize));
+    }
+    key(cx, cy) { return cx + ',' + cy; }
+    cellCoords(x, y) {
+      const cx = Math.min(this.cols - 1, Math.max(0, Math.floor(x / this.cellSize)));
+      const cy = Math.min(this.rows - 1, Math.max(0, Math.floor(y / this.cellSize)));
+      return { cx, cy };
+    }
+    insert(boid) {
+      const { cx, cy } = this.cellCoords(boid.pos.x, boid.pos.y);
+      const k = this.key(cx, cy);
+      let list = this.cells.get(k);
+      if (!list) { list = []; this.cells.set(k, list); }
+      list.push(boid);
+    }
+    queryRadius(x, y, radius, out) {
+      out.length = 0;
+      const r = radius;
+      const minCx = Math.max(0, Math.floor((x - r) / this.cellSize));
+      const maxCx = Math.min(this.cols - 1, Math.floor((x + r) / this.cellSize));
+      const minCy = Math.max(0, Math.floor((y - r) / this.cellSize));
+      const maxCy = Math.min(this.rows - 1, Math.floor((y + r) / this.cellSize));
+      const rSq = r * r;
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const list = this.cells.get(this.key(cx, cy));
+          if (!list) continue;
+          for (let i = 0; i < list.length; i++) {
+            const b = list[i];
+            if (Vec2.distSq(b.pos, { x, y }) <= rSq) out.push(b);
+          }
+        }
+      }
+      return out;
+    }
+  }
+
+  const params = {
+    separation: 1.4,
+    alignment: 1.0,
+    cohesion: 1.0,
+    perception: 55,
+    maxSpeed: 5.5,
+    maxForce: 0.18,
+    trailFade: 0.12,
+    visionAngle: 270 * DEG,
+    boidCount: 400,
+    predatorRadius: 140,
+    predatorStrength: 2.2,
+    attractorRadius: 200,
+    attractorStrength: 0.9,
+    obstacleAvoidDist: 50,
+  };
+
+  let mouseMode = 'predator';
+  const mouse = { x: 0, y: 0, down: false, active: false };
+  const obstacles = [];
+
+  class Boid {
+    constructor(x, y) {
+      this.pos = new Vec2(x, y);
+      const ang = Math.random() * TAU;
+      const spd = 2 + Math.random() * 2;
+      this.vel = new Vec2(Math.cos(ang) * spd, Math.sin(ang) * spd);
+      this.acc = new Vec2(0, 0);
+      this.debugForces = { sep: new Vec2(), ali: new Vec2(), coh: new Vec2() };
+    }
+
+    inVision(other) {
+      const to = Vec2.sub(other.pos, this.pos);
+      const dSq = to.magSq();
+      const r = params.perception;
+      if (dSq > r * r || dSq < 1e-6) return false;
+      to.normalize();
+      const forward = this.vel.clone().normalize();
+      if (forward.magSq() < 1e-8) return true;
+      const cosLimit = Math.cos(params.visionAngle * 0.5);
+      return Vec2.dot(forward, to) >= cosLimit;
+    }
+
+    flock(neighbors) {
+      const sep = new Vec2(0, 0);
+      const ali = new Vec2(0, 0);
+      const cohCenter = new Vec2(0, 0);
+      let sepCount = 0, aliCount = 0, cohCount = 0;
+      const sepDist = params.perception * 0.45;
+
+      for (let i = 0; i < neighbors.length; i++) {
+        const o = neighbors[i];
+        if (o === this) continue;
+        if (!this.inVision(o)) continue;
+        const d = Math.sqrt(Vec2.distSq(this.pos, o.pos));
+        if (d < sepDist) {
+          const diff = Vec2.sub(this.pos, o.pos);
+          diff.div(d * d);
+          sep.add(diff);
+          sepCount++;
+        }
+        ali.add(o.vel);
+        aliCount++;
+        cohCenter.add(o.pos);
+        cohCount++;
+      }
+
+      if (sepCount > 0) {
+        sep.div(sepCount);
+        sep.normalize().mult(params.maxSpeed);
+        sep.sub(this.vel).limit(params.maxForce).mult(params.separation);
+        this.acc.add(sep);
+        this.debugForces.sep.set(sep.x, sep.y);
+      } else this.debugForces.sep.set(0, 0);
+
+      if (aliCount > 0) {
+        ali.div(aliCount).normalize().mult(params.maxSpeed);
+        ali.sub(this.vel).limit(params.maxForce).mult(params.alignment);
+        this.acc.add(ali);
+        this.debugForces.ali.set(ali.x, ali.y);
+      } else this.debugForces.ali.set(0, 0);
+
+      if (cohCount > 0) {
+        cohCenter.div(cohCount);
+        const desired = Vec2.sub(cohCenter, this.pos);
+        desired.normalize().mult(params.maxSpeed);
+        desired.sub(this.vel).limit(params.maxForce).mult(params.cohesion);
+        this.acc.add(desired);
+        this.debugForces.coh.set(desired.x, desired.y);
+      } else this.debugForces.coh.set(0, 0);
+    }
+
+    avoidPredator(px, py) {
+      const dSq = Vec2.distSq(this.pos, { x: px, y: py });
+      const r = params.predatorRadius;
+      if (dSq > r * r) return;
+      const d = Math.sqrt(dSq) || 1;
+      const flee = Vec2.sub(this.pos, { x: px, y: py });
+      flee.normalize().mult(params.maxSpeed);
+      flee.sub(this.vel).limit(params.maxForce * params.predatorStrength);
+      this.acc.add(flee);
+    }
+
+    seekAttractor(ax, ay) {
+      const desired = Vec2.sub({ x: ax, y: ay }, this.pos);
+      const d = desired.mag();
+      if (d < 30) return;
+      desired.normalize();
+      const strength = params.attractorStrength * Math.min(1, d / params.attractorRadius);
+      desired.mult(params.maxSpeed * strength);
+      desired.sub(this.vel).limit(params.maxForce * 1.2);
+      this.acc.add(desired);
+      const tangent = new Vec2(-desired.y, desired.x);
+      tangent.mult(0.35 * strength);
+      this.acc.add(tangent);
+    }
+
+    avoidObstacles() {
+      for (let i = 0; i < obstacles.length; i++) {
+        const ob = obstacles[i];
+        const dx = this.pos.x - ob.x;
+        const dy = this.pos.y - ob.y;
+        const distX = Math.abs(dx) - ob.w * 0.5;
+        const distY = Math.abs(dy) - ob.h * 0.5;
+        const outsideX = Math.max(distX, 0);
+        const outsideY = Math.max(distY, 0);
+        const dist = Math.sqrt(outsideX * outsideX + outsideY * outsideY);
+        if (dist > params.obstacleAvoidDist) continue;
+        let push = new Vec2(dx, dy);
+        if (dist < 1e-3) push.set(Math.random() - 0.5, Math.random() - 0.5);
+        push.normalize();
+        const factor = 1 - dist / params.obstacleAvoidDist;
+        push.mult(params.maxForce * 3 * factor);
+        this.acc.add(push);
+      }
+    }
+
+    wrap(w, h) {
+      const margin = 40;
+      if (this.pos.x < -margin) this.pos.x = w + margin;
+      if (this.pos.x > w + margin) this.pos.x = -margin;
+      if (this.pos.y < -margin) this.pos.y = h + margin;
+      if (this.pos.y > h + margin) this.pos.y = -margin;
+    }
+
+    update() {
+      this.vel.add(this.acc);
+      this.vel.limit(params.maxSpeed);
+      this.pos.add(this.vel);
+      this.acc.set(0, 0);
+    }
+
+    draw(ctx) {
+      const hdg = this.vel.magSq() > 1e-6 ? this.vel.heading() : 0;
+      ctx.save();
+      ctx.translate(this.pos.x, this.pos.y);
+      ctx.rotate(hdg);
+      ctx.fillStyle = 'rgba(220, 230, 255, 0.92)';
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-5, 4);
+      ctx.lineTo(-3, 0);
+      ctx.lineTo(-5, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let width = 0, height = 0;
+  let boids = [];
+  const grid = new SpatialGrid(60);
+  const neighborBuf = [];
+  let debugBoid = null;
+  let frameCount = 0;
+  let lastFpsTime = performance.now();
+  let fps = 60;
+
+  function resize() {
+    width = canvas.width = window.innerWidth;
+    height = canvas.height = window.innerHeight;
+    grid.resize(width, height);
+  }
+
+  function initBoids() {
+    boids = [];
+    for (let i = 0; i < params.boidCount; i++) {
+      boids.push(new Boid(Math.random() * width, Math.random() * height));
+    }
+    debugBoid = boids[0];
+  }
+
+  function drawSky() {
+    const g = ctx.createLinearGradient(0, 0, 0, height);
+    g.addColorStop(0, '#1a1535');
+    g.addColorStop(0.45, '#2d2858');
+    g.addColorStop(0.75, '#4a3868');
+    g.addColorStop(1, '#6b4a52');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  function drawTrailFade() {
+    ctx.fillStyle = `rgba(8, 10, 22, ${params.trailFade})`;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  function drawObstacles() {
+    ctx.fillStyle = 'rgba(40, 35, 60, 0.85)';
+    ctx.strokeStyle = 'rgba(120, 100, 160, 0.5)';
+    for (let i = 0; i < obstacles.length; i++) {
+      const ob = obstacles[i];
+      ctx.fillRect(ob.x - ob.w / 2, ob.y - ob.h / 2, ob.w, ob.h);
+      ctx.strokeRect(ob.x - ob.w / 2, ob.y - ob.h / 2, ob.w, ob.h);
+    }
+  }
+
+  function drawDebug(b) {
+    if (!b) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(120, 200, 255, 0.35)';
+    ctx.beginPath();
+    ctx.arc(b.pos.x, b.pos.y, params.perception, 0, TAU);
+    ctx.stroke();
+    const half = params.visionAngle * 0.5;
+    const hd = b.vel.heading();
+    ctx.beginPath();
+    ctx.moveTo(b.pos.x, b.pos.y);
+    ctx.arc(b.pos.x, b.pos.y, params.perception * 0.6, hd - half, hd + half);
+    ctx.stroke();
+    const forces = [
+      ['rgba(255,120,120,0.9)', b.debugForces.sep],
+      ['rgba(120,255,160,0.9)', b.debugForces.ali],
+      ['rgba(120,160,255,0.9)', b.debugForces.coh],
+    ];
+    forces.forEach(([color, f]) => {
+      const scale = 40;
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(b.pos.x, b.pos.y);
+      ctx.lineTo(b.pos.x + f.x * scale, b.pos.y + f.y * scale);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function stepSimulation() {
+    grid.clear();
+    for (let i = 0; i < boids.length; i++) grid.insert(boids[i]);
+
+    const mx = mouse.active ? mouse.x : width * 0.5;
+    const my = mouse.active ? mouse.y : height * 0.5;
+
+    for (let i = 0; i < boids.length; i++) {
+      const b = boids[i];
+      grid.queryRadius(b.pos.x, b.pos.y, params.perception, neighborBuf);
+      b.flock(neighborBuf);
+      if (mouseMode === 'predator' && mouse.active) b.avoidPredator(mx, my);
+      if (mouseMode === 'attractor' && mouse.active) b.seekAttractor(mx, my);
+      b.avoidObstacles();
+      b.update();
+      b.wrap(width, height);
+    }
+  }
+
+  function render() {
+    drawTrailFade();
+    drawObstacles();
+    for (let i = 0; i < boids.length; i++) {
+      const b = boids[i];
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.shadowColor = 'rgba(180, 200, 255, 0.35)';
+      ctx.shadowBlur = 3;
+      b.draw(ctx);
+      ctx.restore();
+    }
+    if (document.getElementById('debug')?.checked) drawDebug(debugBoid);
+    if (mouseMode === 'predator' && mouse.active) {
+      ctx.strokeStyle = 'rgba(255, 90, 70, 0.4)';
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, params.predatorRadius, 0, TAU);
+      ctx.stroke();
+    }
+    if (mouseMode === 'attractor' && mouse.active) {
+      ctx.strokeStyle = 'rgba(255, 220, 100, 0.35)';
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, 12, 0, TAU);
+      ctx.stroke();
+    }
+  }
+
+  function tick(now) {
+    stepSimulation();
+    render();
+    frameCount++;
+    if (now - lastFpsTime >= 500) {
+      fps = (frameCount * 1000) / (now - lastFpsTime);
+      frameCount = 0;
+      lastFpsTime = now;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function bindUI() {
+    const panel = document.getElementById('panel');
+    const modeBar = document.getElementById('modeBar');
+    panel.hidden = false;
+    modeBar.hidden = false;
+
+    const bindSlider = (id, key, fmt) => {
+      const el = document.getElementById(id);
+      const lab = document.getElementById('v-' + id);
+      const upd = () => {
+        const v = parseFloat(el.value);
+        params[key] = v;
+        if (lab) lab.textContent = fmt ? fmt(v) : String(v);
+      };
+      el.addEventListener('input', upd);
+      upd();
+    };
+    bindSlider('sep', 'separation', (v) => v.toFixed(2));
+    bindSlider('ali', 'alignment', (v) => v.toFixed(2));
+    bindSlider('coh', 'cohesion', (v) => v.toFixed(2));
+    bindSlider('perc', 'perception', (v) => v.toFixed(0));
+    bindSlider('maxspd', 'maxSpeed', (v) => v.toFixed(1));
+    bindSlider('trail', 'trailFade', (v) => v.toFixed(2));
+
+    modeBar.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        mouseMode = btn.dataset.mode;
+        modeBar.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+  }
+
+  canvas.addEventListener('mousemove', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+    mouse.active = true;
+  });
+  canvas.addEventListener('mouseleave', () => { mouse.active = false; });
+  canvas.addEventListener('mousedown', (e) => {
+    if (mouseMode === 'obstacle') {
+      obstacles.push({ x: e.clientX, y: e.clientY, w: 28, h: 90 });
+    }
+  });
+
+  window.addEventListener('resize', resize);
+
+  resize();
+  drawSky();
+  initBoids();
+  bindUI();
+  requestAnimationFrame(tick);
+
+  window.__BOIDS_TEST__ = {
+    Vec2,
+    SpatialGrid,
+    Boid,
+    params,
+    getBoidCount: () => boids.length,
+    getFps: () => fps,
+    setBoidCount(n) {
+      params.boidCount = n;
+      initBoids();
+    },
+    stepOnce: stepSimulation,
+    setMouseMode(m) { mouseMode = m; },
+    getMouseMode: () => mouseMode,
+    setMouse(x, y, active = true) { mouse.x = x; mouse.y = y; mouse.active = active; },
+    getObstacleCount: () => obstacles.length,
+    clearObstacles: () => { obstacles.length = 0; },
+    addObstacle(x, y) { obstacles.push({ x, y, w: 28, h: 90 }); },
+    runSteps(n) { for (let i = 0; i < n; i++) stepSimulation(); },
+    gridQueryTest(x, y, r) {
+      grid.clear();
+      for (let i = 0; i < boids.length; i++) grid.insert(boids[i]);
+      return grid.queryRadius(x, y, r, []).length;
+    },
+    getSeparationWeight: () => params.separation,
+    setParam(key, val) { params[key] = val; },
+    isDebugVisible: () => !!document.getElementById('debug')?.checked,
+    hasPanel: () => !document.getElementById('panel').hidden,
+    measureStepMs(iterations) {
+      const t0 = performance.now();
+      for (let i = 0; i < iterations; i++) stepSimulation();
+      return (performance.now() - t0) / iterations;
+    },
+    meanDistTo(mx, my) {
+      let s = 0;
+      for (let i = 0; i < boids.length; i++) {
+        const p = boids[i].pos;
+        s += Math.hypot(p.x - mx, p.y - my);
+      }
+      return boids.length ? s / boids.length : 0;
+    },
+    placeBoidsNear(mx, my, spread) {
+      for (let i = 0; i < boids.length; i++) {
+        boids[i].pos.set(mx + (Math.random() - 0.5) * spread, my + (Math.random() - 0.5) * spread);
+      }
+    },
+  };
+})();
+  </script>
+</body>
+</html>

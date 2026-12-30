@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Particle Life · 粒子生命生态</title>
+  <style>
+    :root {
+      --panel-w: 336px;
+      --glass: rgba(12, 16, 28, 0.58);
+      --glass-border: rgba(255, 255, 255, 0.1);
+      --accent: #6ee7ff;
+      --text: #e8edf7;
+      --muted: #8b95a8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #030508;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      color: var(--text);
+    }
+    #wrap { position: relative; width: 100%; height: 100%; }
+    canvas#sim {
+      display: block; width: 100%; height: 100%;
+      cursor: crosshair;
+    }
+    #panel {
+      position: absolute; top: 12px; right: 12px; bottom: 12px;
+      width: var(--panel-w);
+      max-width: calc(100% - 24px);
+      background: var(--glass);
+      border: 1px solid var(--glass-border);
+      border-radius: 16px;
+      backdrop-filter: blur(18px) saturate(1.4);
+      -webkit-backdrop-filter: blur(18px) saturate(1.4);
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+      display: flex; flex-direction: column;
+      transition: transform 0.35s ease, opacity 0.35s ease;
+      z-index: 10;
+    }
+    #panel.collapsed {
+      transform: translateX(calc(var(--panel-w) + 20px));
+      opacity: 0;
+      pointer-events: none;
+    }
+    #panel-toggle {
+      position: absolute; top: 16px; right: 16px; z-index: 11;
+      width: 40px; height: 40px; border-radius: 10px;
+      border: 1px solid var(--glass-border);
+      background: var(--glass);
+      backdrop-filter: blur(12px);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="sim"></canvas>
+    <button id="panel-toggle" type="button" title="切换面板">☰</button>
+    <aside id="panel" aria-label="控制面板"></aside>
+  </div>
+  <script>
+  (function () {
+    "use strict";
+
+    const TYPE_COUNT = 6;
+    const PALETTE = [
+      [255, 80, 120],
+      [80, 255, 180],
+      [120, 160, 255],
+      [255, 220, 90],
+      [200, 100, 255],
+      [90, 240, 255],
+    ];
+    const PALETTE_CSS = PALETTE.map(c => `rgb(${c[0]},${c[1]},${c[2]})`);
+
+    function torusDelta(ax, ay, bx, by, width, height) {
+      let dx = bx - ax, dy = by - ay;
+      const halfW = width * 0.5, halfH = height * 0.5;
+      if (dx > halfW) dx -= width;
+      if (dx < -halfW) dx += width;
+      if (dy > halfH) dy -= height;
+      if (dy < -halfH) dy += height;
+      return { dx, dy };
+    }
+
+    function wrapCoord(v, size) {
+      let x = v % size;
+      if (x < 0) x += size;
+      return x;
+    }
+
+    function particlePairForce(dist, rMin, rMax, matrixVal, strength) {
+      if (dist < 1e-6) return 0;
+      if (dist < rMin) {
+        const t = dist / rMin;
+        return ((1 - t) / t) * strength * 2;
+      }
+      if (dist > rMax) return 0;
+      const mid = (rMin + rMax) * 0.5;
+      const span = (rMax - rMin) * 0.5;
+      const u = (dist - mid) / span;
+      const kernel = 1 - u * u;
+      return matrixVal * kernel * strength;
+    }
+
+    class SpatialGrid {
+      constructor() {
+        this.cellSize = 64;
+        this.cols = 1;
+        this.rows = 1;
+        this.cells = [[]];
+      }
+
+      resize(cellSize, w, h) {
+        this.cellSize = cellSize;
+        this.cols = Math.max(1, Math.ceil(w / cellSize));
+        this.rows = Math.max(1, Math.ceil(h / cellSize));
+        const n = this.cols * this.rows;
+        if (this.cells.length !== n) {
+          this.cells = new Array(n);
+          for (let i = 0; i < n; i++) this.cells[i] = [];
+        } else {
+          for (let i = 0; i < n; i++) this.cells[i].length = 0;
+        }
+      }
+
+      clear() {
+        for (let i = 0; i < this.cells.length; i++) this.cells[i].length = 0;
+      }
+
+      insert(index, x, y) {
+        let cx = Math.floor(x / this.cellSize);
+        let cy = Math.floor(y / this.cellSize);
+        if (cx < 0) cx = 0;
+        if (cy < 0) cy = 0;
+        if (cx >= this.cols) cx = this.cols - 1;
+        if (cy >= this.rows) cy = this.rows - 1;
+        this.cells[cy * this.cols + cx].push(index);
+      }
+
+      wrapCell(cx, cy) {
+        return {
+          cx: ((cx % this.cols) + this.cols) % this.cols,
+          cy: ((cy % this.rows) + this.rows) % this.rows,
+        };
+      }
+    }
+
+    const PRESETS = {
+      snakes: {
+        name: "捕食链 Snakes",
+        matrix: (() => {
+          const m = zeros();
+          for (let i = 0; i < TYPE_COUNT; i++) {
+            const prey = (i + 1) % TYPE_COUNT;
+            m[i][prey] = 0.85;
+            m[prey][i] = -0.65;
+            m[i][i] = 0.15;
+          }
+          return m;
+        })(),
+      },
+      cells: {
+        name: "细胞共生 Cells",
+        matrix: (() => {
+          const m = zeros();
+          for (let i = 0; i < TYPE_COUNT; i++) {
+            for (let j = 0; j < TYPE_COUNT; j++) {
+              if (i === j) m[i][j] = 0.7;
+              else m[i][j] = (i % 3 === j % 3) ? 0.35 : -0.25;
+            }
+          }
+          return m;
+        })(),
+      },
+      galaxy: {
+        name: "星系旋涡 Galaxy",
+        matrix: (() => {
+          const m = zeros();
+          for (let i = 0; i < TYPE_COUNT; i++) {
+            for (let j = 0; j < TYPE_COUNT; j++) {
+              const d = Math.min(Math.abs(i - j), TYPE_COUNT - Math.abs(i - j));
+              m[i][j] = d === 0 ? 0.5 : d === 1 ? 0.55 : -0.15 - d * 0.08;
+            }
+          }
+          return m;
+        })(),
+      },
+      chaos: {
+        name: "混沌汤 Chaos",
+        matrix: (() => {
+          const seed = [0.12, -0.41, 0.33, -0.22, 0.51, -0.18];
+          const m = zeros();
+          for (let i = 0; i < TYPE_COUNT; i++) {
+            for (let j = 0; j < TYPE_COUNT; j++) {
+              m[i][j] = Math.sin((i + 1) * 1.7 + (j + 1) * 2.3 + seed[i]) * 0.65;
+            }
+          }
+          return m;
+        })(),
+      },
+    };
+
+    function zeros() {
+      return Array.from({ length: TYPE_COUNT }, () => new Array(TYPE_COUNT).fill(0));
+    }
+
+    function cloneMatrix(src) {
+      return src.map(row => row.slice());
+    }
+
+    function matrixCellColor(v) {
+      const t = (v + 1) * 0.5;
+      const r = Math.round(220 * (1 - t) + 40 * t);
+      const g = Math.round(50 * (1 - t) + 210 * t);
+      const b = 70;
+      return `rgb(${r},${g},${b})`;
+    }
+
+    const canvas = document.getElementById("sim");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const panel = document.getElementById("panel");
+    const panelToggle = document.getElementById("panel-toggle");
+
+    const state = {
+      particleCount: 1200,
+      rMin: 4,
+      rMax: 72,
+      friction: 0.92,
+      forceStrength: 1.15,
+      timeScale: 1,
+      torus: true,
+      trails: true,
+      trailAlpha: 0.18,
+      glow: true,
+      types: TYPE_COUNT,
+    };
+
+    const pointer = {
+      down: false,
+      button: 0,
+      x: 0,
+      y: 0,
+      radius: 110,
+      strength: 2.4,
+    };
+
+    let width = 0, height = 0;
+    const particles = [];
+    const grid = new SpatialGrid();
+    let matrix = cloneMatrix(PRESETS.cells.matrix);
+
+    const fps = { value: 0, accum: 0, frames: 0 };
+
+    function createMatrixRandom() {
+      const m = zeros();
+      for (let i = 0; i < TYPE_COUNT; i++) {
+        for (let j = 0; j < TYPE_COUNT; j++) {
+          m[i][j] = (Math.random() * 2 - 1) * 0.75;
+        }
+      }
+      return m;
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = width + "px";
+      canvas.style.height = height + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      grid.resize(state.rMax, width, height);
+    }
+
+    function seedParticles(count) {
+      const old = particles.slice();
+      particles.length = 0;
+      for (let i = 0; i < count; i++) {
+        const kept = i < old.length ? old[i] : null;
+        particles.push({
+          x: kept ? kept.x : Math.random() * width,
+          y: kept ? kept.y : Math.random() * height,
+          vx: kept ? kept.vx : 0,
+          vy: kept ? kept.vy : 0,
+          type: kept ? kept.type : (Math.random() * TYPE_COUNT) | 0,
+          fx: 0,
+          fy: 0,
+        });
+      }
+    }
+
+    function applyPairForce(i, j) {
+      if (i === j) return;
+      if (i > j) {
+        applyPairForce(j, i);
+        return;
+      }
+      const a = particles[i];
+      const b = particles[j];
+      const { dx, dy } = state.torus
+        ? torusDelta(a.x, a.y, b.x, b.y, width, height)
+        : { dx: b.x - a.x, dy: b.y - a.y };
+      const dist = Math.hypot(dx, dy);
+      if (dist > state.rMax) return;
+      const m = matrix[a.type][b.type];
+      const f = particlePairForce(dist, state.rMin, state.rMax, m, state.forceStrength);
+      const nx = dx / (dist || 1);
+      const ny = dy / (dist || 1);
+      const fx = nx * f;
+      const fy = ny * f;
+      a.fx += fx; a.fy += fy;
+      b.fx -= fx; b.fy -= fy;
+    }
+
+    function step(dt) {
+      const n = particles.length;
+      grid.resize(state.rMax, width, height);
+      grid.clear();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        p.fx = 0;
+        p.fy = 0;
+        grid.insert(i, p.x, p.y);
+      }
+
+      const cols = grid.cols;
+      const rows = grid.rows;
+      for (let cy = 0; cy < rows; cy++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const bucket = grid.cells[cy * cols + cx];
+          for (let a = 0; a < bucket.length; a++) {
+            const i = bucket[a];
+            for (let b = a + 1; b < bucket.length; b++) applyPairForce(i, bucket[b]);
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let ox = -1; ox <= 1; ox++) {
+                if (ox === 0 && oy === 0) continue;
+                let ncx = cx + ox;
+                let ncy = cy + oy;
+                if (state.torus) {
+                  const w = grid.wrapCell(ncx, ncy);
+                  ncx = w.cx;
+                  ncy = w.cy;
+                } else if (ncx < 0 || ncy < 0 || ncx >= cols || ncy >= rows) continue;
+                const other = grid.cells[ncy * cols + ncx];
+                for (let k = 0; k < other.length; k++) applyPairForce(i, other[k]);
+              }
+            }
+          }
+        }
+      }
+
+      if (pointer.down) {
+        const sign = pointer.button === 0 ? 1 : -1;
+        const pr = pointer.radius;
+        for (let i = 0; i < n; i++) {
+          const p = particles[i];
+          const { dx, dy } = state.torus
+            ? torusDelta(p.x, p.y, pointer.x, pointer.y, width, height)
+            : { dx: pointer.x - p.x, dy: pointer.y - p.y };
+          const dist = Math.hypot(dx, dy);
+          if (dist > pr || dist < 1e-4) continue;
+          const falloff = 1 - dist / pr;
+          const f = sign * pointer.strength * falloff * falloff;
+          p.fx += (dx / dist) * f;
+          p.fy += (dy / dist) * f;
+        }
+      }
+
+      const fr = state.friction;
+      const t = dt * state.timeScale;
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        p.vx = (p.vx + p.fx * t) * fr;
+        p.vy = (p.vy + p.fy * t) * fr;
+        p.x += p.vx * t;
+        p.y += p.vy * t;
+        if (state.torus) {
+          p.x = wrapCoord(p.x, width);
+          p.y = wrapCoord(p.y, height);
+        } else {
+          if (p.x < 0) { p.x = 0; p.vx *= -0.55; }
+          if (p.x > width) { p.x = width; p.vx *= -0.55; }
+          if (p.y < 0) { p.y = 0; p.vy *= -0.55; }
+          if (p.y > height) { p.y = height; p.vy *= -0.55; }
+        }
+      }
+    }
+
+    function render() {
+      if (state.trails) {
+        ctx.fillStyle = `rgba(3, 5, 8, ${state.trailAlpha})`;
+        ctx.fillRect(0, 0, width, height);
+      } else {
+        ctx.fillStyle = "#030508";
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      if (state.glow) {
+        ctx.globalCompositeOperation = "lighter";
+        ctx.shadowBlur = 14;
+      } else {
+        ctx.globalCompositeOperation = "source-over";
+        ctx.shadowBlur = 0;
+      }
+
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const c = PALETTE[p.type];
+        ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+        if (state.glow) ctx.shadowColor = ctx.fillStyle;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = "source-over";
+      ctx.shadowBlur = 0;
+    }
+
+    function buildPanel() {
+      panel.innerHTML = `
+        <header class="ph">
+          <h1>粒子生命</h1>
+          <p class="sub">Particle Life 生态模拟</p>
+          <div class="fps" id="fps">FPS —</div>
+        </header>
+        <div class="scroll">
+          <section>
+            <h2>交互法则矩阵</h2>
+            <p class="hint">绿=吸引 · 红=排斥 · 拖动/点击格子微调</p>
+            <div class="matrix-wrap">
+              <div class="matrix-labels-y" id="m-labels-y"></div>
+              <div>
+                <div class="matrix-labels-x" id="m-labels-x"></div>
+                <div class="matrix" id="matrix-ui"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-random">随机法则</button>
+            </div>
+            <div class="preset-row" id="presets"></div>
+          </section>
+          <section>
+            <h2>模拟参数</h2>
+            <label class="row"><span>粒子数量 <b id="v-count"></b></span>
+              <input type="range" id="sl-count" min="400" max="2000" step="50" /></label>
+            <label class="row"><span>阻尼 <b id="v-friction"></b></span>
+              <input type="range" id="sl-friction" min="0.80" max="0.99" step="0.005" /></label>
+            <label class="row"><span>作用半径 <b id="v-rmax"></b></span>
+              <input type="range" id="sl-rmax" min="40" max="120" step="1" /></label>
+            <label class="row"><span>时间缩放 <b id="v-time"></b></span>
+              <input type="range" id="sl-time" min="0.2" max="2.5" step="0.05" /></label>
+            <label class="toggle"><input type="checkbox" id="ck-torus" /> 环面边界（Wrap）</label>
+            <label class="toggle"><input type="checkbox" id="ck-trails" /> 运动拖尾</label>
+            <label class="toggle"><input type="checkbox" id="ck-glow" /> 荧光发光</label>
+          </section>
+          <section>
+            <h2>鼠标</h2>
+            <p class="hint">左键按住：引力漩涡 · 右键：斥力冲击波</p>
+          </section>
+        </div>
+      `;
+
+      const style = document.createElement("style");
+      style.textContent = `
+        #panel .ph { padding: 16px 16px 8px; border-bottom: 1px solid var(--glass-border); }
+        #panel h1 { font-size: 1.15rem; font-weight: 600; }
+        #panel .sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+        #panel .fps { margin-top: 8px; font-size: 0.85rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+        #panel .scroll { overflow-y: auto; padding: 12px 16px 20px; flex: 1; }
+        #panel section { margin-bottom: 18px; }
+        #panel h2 { font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 8px; }
+        #panel .hint { font-size: 0.75rem; color: var(--muted); margin-bottom: 8px; line-height: 1.35; }
+        #panel .row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; font-size: 0.82rem; }
+        #panel .row b { color: var(--accent); font-weight: 600; }
+        #panel input[type=range] { width: 100%; accent-color: var(--accent); }
+        #panel .toggle { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; margin-bottom: 8px; cursor: pointer; }
+        #panel .btn-row { display: flex; gap: 8px; margin: 8px 0; }
+        #panel button {
+          flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--glass-border);
+          background: rgba(255,255,255,0.06); color: var(--text); cursor: pointer; font-size: 0.8rem;
+        }
+        #panel button:hover { background: rgba(110,231,255,0.12); border-color: rgba(110,231,255,0.35); }
+        #panel .preset-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        #panel .preset-row button { font-size: 0.72rem; padding: 7px 6px; }
+        .matrix-wrap { display: flex; gap: 6px; align-items: flex-start; }
+        .matrix-labels-y { display: flex; flex-direction: column; gap: 2px; padding-top: 18px; }
+        .matrix-labels-y span, .matrix-labels-x span {
+          width: 14px; height: 14px; border-radius: 50%; display: block;
+        }
+        .matrix-labels-x { display: flex; gap: 2px; margin-bottom: 2px; height: 14px; }
+        .matrix { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; touch-action: none; }
+        .matrix .cell {
+          width: 28px; height: 28px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06);
+          cursor: crosshair; user-select: none;
+        }
+      `;
+      document.head.appendChild(style);
+
+      const ly = document.getElementById("m-labels-y");
+      const lx = document.getElementById("m-labels-x");
+      for (let i = 0; i < TYPE_COUNT; i++) {
+        const sy = document.createElement("span");
+        sy.style.background = PALETTE_CSS[i];
+        sy.title = "类型 " + i;
+        ly.appendChild(sy);
+        const sx = document.createElement("span");
+        sx.style.background = PALETTE_CSS[i];
+        lx.appendChild(sx);
+      }
+
+      const matrixUi = document.getElementById("matrix-ui");
+      for (let i = 0; i < TYPE_COUNT; i++) {
+        for (let j = 0; j < TYPE_COUNT; j++) {
+          const cell = document.createElement("button");
+          cell.type = "button";
+          cell.className = "cell";
+          cell.dataset.i = String(i);
+          cell.dataset.j = String(j);
+          cell.setAttribute("aria-label", `类型 ${i} 对 ${j}`);
+          matrixUi.appendChild(cell);
+        }
+      }
+
+      function paintMatrix() {
+        const cells = matrixUi.querySelectorAll(".cell");
+        cells.forEach((el) => {
+          const i = +el.dataset.i;
+          const j = +el.dataset.j;
+          el.style.background = matrixCellColor(matrix[i][j]);
+        });
+      }
+
+      function setCell(i, j, clientX, rect) {
+        const relX = (clientX - rect.left) / rect.width;
+        const v = Math.max(-1, Math.min(1, relX * 2 - 1));
+        matrix[i][j] = v;
+        paintMatrix();
+      }
+
+      let dragCell = null;
+      matrixUi.addEventListener("pointerdown", (e) => {
+        const t = e.target.closest(".cell");
+        if (!t) return;
+        dragCell = { i: +t.dataset.i, j: +t.dataset.j, el: t };
+        t.setPointerCapture(e.pointerId);
+        setCell(dragCell.i, dragCell.j, e.clientX, t.getBoundingClientRect());
+      });
+      matrixUi.addEventListener("pointermove", (e) => {
+        if (!dragCell) return;
+        setCell(dragCell.i, dragCell.j, e.clientX, dragCell.el.getBoundingClientRect());
+      });
+      matrixUi.addEventListener("pointerup", () => { dragCell = null; });
+      matrixUi.addEventListener("pointercancel", () => { dragCell = null; });
+
+      const presetsEl = document.getElementById("presets");
+      Object.keys(PRESETS).forEach((key) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = PRESETS[key].name;
+        btn.addEventListener("click", () => {
+          matrix = cloneMatrix(PRESETS[key].matrix);
+          paintMatrix();
+        });
+        presetsEl.appendChild(btn);
+      });
+
+      document.getElementById("btn-random").addEventListener("click", () => {
+        matrix = createMatrixRandom();
+        paintMatrix();
+      });
+
+      const slCount = document.getElementById("sl-count");
+      const slFriction = document.getElementById("sl-friction");
+      const slRmax = document.getElementById("sl-rmax");
+      const slTime = document.getElementById("sl-time");
+      slCount.value = state.particleCount;
+      slFriction.value = state.friction;
+      slRmax.value = state.rMax;
+      slTime.value = state.timeScale;
+      document.getElementById("ck-torus").checked = state.torus;
+      document.getElementById("ck-trails").checked = state.trails;
+      document.getElementById("ck-glow").checked = state.glow;
+
+      function syncLabels() {
+        document.getElementById("v-count").textContent = state.particleCount;
+        document.getElementById("v-friction").textContent = state.friction.toFixed(3);
+        document.getElementById("v-rmax").textContent = state.rMax + " px";
+        document.getElementById("v-time").textContent = state.timeScale.toFixed(2) + "×";
+      }
+      syncLabels();
+      paintMatrix();
+
+      slCount.addEventListener("input", () => {
+        state.particleCount = +slCount.value;
+        seedParticles(state.particleCount);
+        syncLabels();
+      });
+      slFriction.addEventListener("input", () => {
+        state.friction = +slFriction.value;
+        syncLabels();
+      });
+      slRmax.addEventListener("input", () => {
+        state.rMax = +slRmax.value;
+        grid.resize(state.rMax, width, height);
+        syncLabels();
+      });
+      slTime.addEventListener("input", () => {
+        state.timeScale = +slTime.value;
+        syncLabels();
+      });
+      document.getElementById("ck-torus").addEventListener("change", (e) => {
+        state.torus = e.target.checked;
+      });
+      document.getElementById("ck-trails").addEventListener("change", (e) => {
+        state.trails = e.target.checked;
+        if (!state.trails) {
+          ctx.fillStyle = "#030508";
+          ctx.fillRect(0, 0, width, height);
+        }
+      });
+      document.getElementById("ck-glow").addEventListener("change", (e) => {
+        state.glow = e.target.checked;
+      });
+
+      return { paintMatrix };
+    }
+
+    const ui = buildPanel();
+
+    let panelOpen = true;
+    panelToggle.addEventListener("click", () => {
+      panelOpen = !panelOpen;
+      panel.classList.toggle("collapsed", !panelOpen);
+    });
+
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    canvas.addEventListener("pointerdown", (e) => {
+      pointer.down = true;
+      pointer.button = e.button;
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+    });
+    canvas.addEventListener("pointerup", () => { pointer.down = false; });
+    canvas.addEventListener("pointercancel", () => { pointer.down = false; });
+
+    let last = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      step(dt);
+      render();
+
+      fps.frames++;
+      fps.accum += dt;
+      if (fps.accum >= 0.5) {
+        fps.value = Math.round(fps.frames / fps.accum);
+        fps.frames = 0;
+        fps.accum = 0;
+        const el = document.getElementById("fps");
+        if (el) el.textContent = "FPS " + fps.value;
+      }
+      requestAnimationFrame(frame);
+    }
+
+    resize();
+    seedParticles(state.particleCount);
+    window.addEventListener("resize", resize);
+    requestAnimationFrame(frame);
+    ui.paintMatrix();
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TraceMesh APM · 微服务全链路追踪与熔断雪崩演练台</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Top Command Bar -->
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+          <circle cx="5" cy="12" r="3" fill="#38bdf8"/>
+          <circle cx="19" cy="6" r="2.6" fill="#22c55e"/>
+          <circle cx="19" cy="18" r="2.6" fill="#f59e0b"/>
+          <path d="M8 10.8L16.4 7.1M8 13.2L16.4 16.9" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="brand-title">
+        <strong>TraceMesh <span class="brand-tag">APM</span></strong>
+        <span class="brand-sub">微服务全链路追踪与熔断雪崩演练台</span>
+      </div>
+      <span class="live-pill" id="livePill"><i class="live-dot"></i><span id="liveText">实时仿真</span></span>
+    </div>
+
+    <div class="chaos-toolbar" role="toolbar" aria-label="混沌故障注入与恢复">
+      <button class="tb-btn chaos-stampede" id="btnStampede" title="Redis 命中率骤降至 ~6%，商品目录并发穿透回源数据库"><span class="dot"></span>缓存击穿</button>
+      <button class="tb-btn chaos-payment" id="btnPaymentSlow" title="支付服务延迟拉升至 ~3000ms，未保护时引发线程池多米诺雪崩"><span class="dot"></span>支付3s慢</button>
+      <button class="tb-btn chaos-error" id="btnRandomErr" title="注入下游随机 500 报错；配合高重试次数触发二次重试风暴"><span class="dot"></span>随机异常</button>
+      <button class="tb-btn chaos-flash" id="btnFlashSale" title="入口请求量激增至约 10 倍，测试令牌桶限流与线程池保护"><span class="dot"></span>秒杀10x</button>
+      <span class="tb-divider"></span>
+      <button class="tb-btn btn-shield" id="btnShield" title="一键启用熔断器 + 令牌桶限流 + 超时截断 + 舱壁隔离 + 优雅降级">全套保护</button>
+      <button class="tb-btn btn-restore" id="btnRestore" title="清除所有故障并重置熔断统计">全部恢复</button>
+      <button class="tb-btn" id="btnPauseSim" title="暂停/继续仿真引擎">暂停</button>
+    </div>
+
+    <div class="topbar-right">
+      <div class="slo-chip" id="sloChip">
+        <span>SLO 99.5%</span>
+        <strong class="mono" id="sloBurnVal">0.0x</strong>
+        <span class="mono" id="sloBudgetVal">预算 100%</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Middle Workspace -->
+  <main class="middle-workspace">
+    <!-- Left Interactive 8-Node DAG Topology -->
+    <section class="topology-pane" id="topologyPane" aria-label="微服务调用拓扑">
+      <div class="topo-hud-top">
+        <div class="topo-legend">
+          <span class="legend-item"><i class="lg-dot" style="background:#22c55e;box-shadow:0 0 5px #22c55e"></i>正常</span>
+          <span class="legend-item"><i class="lg-dot" style="background:#f59e0b;box-shadow:0 0 5px #f59e0b"></i>慢/重试/半开</span>
+          <span class="legend-item"><i class="lg-dot" style="background:#ef4444;box-shadow:0 0 5px #ef4444"></i>异常/超时/雪崩</span>
+          <span class="legend-item"><i class="lg-dot" style="background:#f97316"></i>熔断短路</span>
+          <span class="legend-item"><i class="lg-dot" style="background:#a855f7"></i>429限流</span>
+          <span class="legend-item"><i class="lg-dot" style="background:#38bdf8"></i>兜底降级</span>
+        </div>
+        <div class="scenario-banner" id="scenarioBanner">健康基线 · 电商核心流量运行中</div>
+      </div>
+
+      <div class="tier-labels" aria-hidden="true">
+        <span>边缘接入层 · EDGE</span>
+        <span>核心业务层 · DOMAIN</span>
+        <span>数据与支付依赖 · DATA &amp; DEP</span>
+      </div>
+
+      <canvas id="topoCanvas"></canvas>
+      <div class="edge-labels-layer" id="edgeLabelsLayer"></div>
+      <div class="nodes-layer" id="nodesLayer"></div>
+    </section>
+
+    <!-- Right Telemetry & Resilience Sidebar -->
+    <aside class="right-sidebar" aria-label="监控曲线与弹性治理面板">
+      <div class="sidebar-tabs" role="tablist">
+        <button class="stab-btn active" role="tab" aria-selected="true" id="tabMetricsBtn" data-tab="metrics">监控与对比</button>
+        <button class="stab-btn" role="tab" aria-selected="false" id="tabPolicyBtn" data-tab="policy">治理策略 <span class="tab-count" id="policyOnCount">0/5</span></button>
+      </div>
+
+      <!-- Instant Quick Governance Toggles -->
+      <div class="quick-toggles" aria-label="快捷治理开关">
+        <button class="qt-pill" id="qtCB" title="切换三态熔断器">熔断:关</button>
+        <button class="qt-pill rl" id="qtRL" title="切换网关令牌桶限流">限流:关</button>
+        <button class="qt-pill" id="qtTO" title="切换超时控制 (450ms)">超时:关</button>
+        <button class="qt-pill fb" id="qtFB" title="切换优雅降级兜底">降级:关</button>
+      </div>
+
+      <!-- Panel 1: Real-time RED Metrics & Before/After Comparison -->
+      <div class="tab-panel active" id="panelMetrics">
+        <div class="kpi-grid">
+          <div class="kpi-box">
+            <div class="kpi-label">吞吐 RPS</div>
+            <div class="kpi-val ok" id="kpiRps">0.0</div>
+            <div class="kpi-sub" id="kpiRpsSub">OK 0 / 拒 0</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">错误率</div>
+            <div class="kpi-val ok" id="kpiErr">0.0%</div>
+            <div class="kpi-sub" id="kpiFbSub">降级 0.0%</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">P99 延迟</div>
+            <div class="kpi-val" id="kpiP99">0ms</div>
+            <div class="kpi-sub" id="kpiP50Sub">P50 0ms</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Redis命中</div>
+            <div class="kpi-val ok" id="kpiHit">92%</div>
+            <div class="kpi-sub" id="kpiPoolSub">GW池 0%</div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <b>延迟分布 (ms)</b>
+            <span class="chart-legend">
+              <span><i style="background:#f59e0b"></i>P99</span>
+              <span><i style="background:#38bdf8"></i>P95</span>
+              <span><i style="background:#22c55e"></i>P50</span>
+            </span>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="chartLatency"></canvas></div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <b>吞吐量通道 (RPS)</b>
+            <span class="chart-legend">
+              <span><i style="background:#22c55e"></i>成功</span>
+              <span><i style="background:#38bdf8"></i>降级</span>
+              <span><i style="background:#c084fc"></i>429</span>
+              <span><i style="background:#ef4444"></i>错误</span>
+            </span>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="chartThroughput"></canvas></div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <b>错误率与线程池水位 (%)</b>
+            <span class="chart-legend">
+              <span><i style="background:#ef4444"></i>错误率</span>
+              <span><i style="background:#fb923c"></i>GW池水位</span>
+            </span>
+          </div>
+          <div class="chart-canvas-wrap"><canvas id="chartError"></canvas></div>
+        </div>
+
+        <div class="compare-card">
+          <div class="compare-head">
+            <span id="cmpTitle">快照对比 · 自动记录故障/保护切换前</span>
+            <button class="compare-btn" id="btnSnap">记录快照</button>
+          </div>
+          <div class="compare-grid">
+            <div class="cmp-cell">
+              <div class="lbl">入口可用性</div>
+              <div class="vals"><span class="old" id="cmpAvailOld">--</span><span class="cur good" id="cmpAvailCur">100%</span></div>
+            </div>
+            <div class="cmp-cell">
+              <div class="lbl">P99 延迟</div>
+              <div class="vals"><span class="old" id="cmpP99Old">--</span><span class="cur" id="cmpP99Cur">0ms</span></div>
+            </div>
+            <div class="cmp-cell">
+              <div class="lbl">网关池水位</div>
+              <div class="vals"><span class="old" id="cmpPoolOld">--</span><span class="cur" id="cmpPoolCur">0%</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 2: Resilience4j / Istio Governance Controls -->
+      <div class="tab-panel" id="panelPolicy">
+        <div class="scope-row">
+          <label for="scopeSelect">策略目标</label>
+          <select id="scopeSelect" class="scope-select">
+            <option value="global">全局默认 / 全部服务</option>
+          </select>
+        </div>
+
+        <!-- 1. Circuit Breaker Card -->
+        <div class="gov-card">
+          <div class="gov-head">
+            <span class="gov-title">三态熔断器 · Circuit Breaker</span>
+            <label class="gov-switch"><input type="checkbox" id="chkCB"><span>启用</span></label>
+          </div>
+          <div class="fsm-bar" aria-label="熔断状态机">
+            <span class="fsm-node closed active" id="fsmClosed">闭合 CLOSED</span>
+            <span class="fsm-arrow">→</span>
+            <span class="fsm-node open" id="fsmOpen">开启 OPEN</span>
+            <span class="fsm-arrow">→</span>
+            <span class="fsm-node half" id="fsmHalf">半开 HALF</span>
+          </div>
+          <div class="fsm-meta">
+            <span id="fsmTarget">聚焦边: order→payment</span>
+            <span id="fsmStats">失败率 0% · 窗口 0/12</span>
+          </div>
+          <div class="slider-row">
+            <label for="slCbThresh">失败率阈值</label>
+            <input type="range" id="slCbThresh" min="15" max="90" step="5" value="50">
+            <span class="sval" id="valCbThresh">50%</span>
+          </div>
+          <div class="slider-row">
+            <label for="slCbWin">滑动窗口</label>
+            <input type="range" id="slCbWin" min="6" max="36" step="2" value="12">
+            <span class="sval" id="valCbWin">12 次</span>
+          </div>
+          <div class="slider-row">
+            <label for="slCbSleep">冷却时间</label>
+            <input type="range" id="slCbSleep" min="2" max="15" step="1" value="5">
+            <span class="sval" id="valCbSleep">5s</span>
+          </div>
+          <div class="slider-row">
+            <label for="slCbProbes">半开探测数</label>
+            <input type="range" id="slCbProbes" min="2" max="5" step="1" value="3">
+            <span class="sval" id="valCbProbes">3 次</span>
+          </div>
+        </div>
+
+        <!-- 2. Token Bucket Rate Limiter -->
+        <div class="gov-card">
+          <div class="gov-head">
+            <span class="gov-title">令牌桶限流 · Token Bucket</span>
+            <label class="gov-switch"><input type="checkbox" id="chkRL"><span>启用</span></label>
+          </div>
+          <div class="bucket-wrap">
+            <canvas id="bucketCanvas"></canvas>
+            <div class="bucket-stats">
+              <span>剩余令牌: <b id="bkTokens">45</b></span>
+              <span>桶容量: <b id="bkCap">45</b></span>
+              <span>填充速率: <b id="bkRate">32/s</b></span>
+              <span>累计429: <b id="bkDrop" style="color:#f87171">0</b></span>
+            </div>
+          </div>
+          <div class="slider-row">
+            <label for="slRlRate">填充速率</label>
+            <input type="range" id="slRlRate" min="8" max="120" step="2" value="34">
+            <span class="sval" id="valRlRate">34/s</span>
+          </div>
+          <div class="slider-row">
+            <label for="slRlBurst">突发桶容量</label>
+            <input type="range" id="slRlBurst" min="8" max="120" step="2" value="44">
+            <span class="sval" id="valRlBurst">44</span>
+          </div>
+        </div>
+
+        <!-- 3. Timeout & Retry Backoff -->
+        <div class="gov-card">
+          <div class="gov-head">
+            <span class="gov-title">超时与退避重试 · Timeout / Retry</span>
+            <label class="gov-switch"><input type="checkbox" id="chkTO"><span>超时截断</span></label>
+          </div>
+          <div class="slider-row">
+            <label for="slTimeout">超时上限</label>
+            <input type="range" id="slTimeout" min="120" max="2000" step="20" value="450">
+            <span class="sval" id="valTimeout">450ms</span>
+          </div>
+          <div class="slider-row">
+            <label for="slRetries">最大重试</label>
+            <input type="range" id="slRetries" min="0" max="4" step="1" value="0">
+            <span class="sval" id="valRetries">0 次</span>
+          </div>
+          <div class="slider-row">
+            <label for="slBackoff">退避基数</label>
+            <input type="range" id="slBackoff" min="30" max="240" step="10" value="70">
+            <span class="sval" id="valBackoff">70ms</span>
+          </div>
+          <label class="gov-switch" style="font-size:9.5px"><input type="checkbox" id="chkJitter" checked><span>启用指数退避随机抖动 (Full Jitter)</span></label>
+        </div>
+
+        <!-- 4. Bulkhead & Graceful Degradation -->
+        <div class="gov-card">
+          <div class="gov-head">
+            <span class="gov-title">舱壁隔离与降级 · Bulkhead / Fallback</span>
+            <label class="gov-switch"><input type="checkbox" id="chkFB"><span>优雅降级</span></label>
+          </div>
+          <label class="gov-switch" style="font-size:9.5px"><input type="checkbox" id="chkBulkhead"><span>网关线程池舱壁隔离 (下单与浏览分离)</span></label>
+          <div class="slider-row">
+            <label for="slPool">节点线程上限</label>
+            <input type="range" id="slPool" min="4" max="48" step="2" value="16">
+            <span class="sval" id="valPool">16</span>
+          </div>
+          <div class="slider-row">
+            <label for="slQueue">等待队列深度</label>
+            <input type="range" id="slQueue" min="4" max="60" step="2" value="24">
+            <span class="sval" id="valQueue">24</span>
+          </div>
+          <div class="slider-row">
+            <label for="slErrRate">随机异常率</label>
+            <input type="range" id="slErrRate" min="10" max="80" step="5" value="35">
+            <span class="sval" id="valErrRate">35%</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Vertical Resizer -->
+  <div class="splitter" id="wfSplitter" role="separator" aria-orientation="horizontal" aria-label="拖动调整链路瀑布流高度" tabindex="0">
+    <div class="splitter-grip"></div>
+  </div>
+
+  <!-- Bottom Persistent Jaeger Trace Waterfall -->
+  <section class="bottom-workspace" id="bottomWorkspace" aria-label="Jaeger 分布式链路追踪瀑布流">
+    <div class="wf-toolbar">
+      <div class="wf-title-group">
+        <span class="wf-title">Jaeger 分布式 Span 瀑布流</span>
+        <div class="filter-pills" role="group" aria-label="链路筛选">
+          <button class="fp-btn active" data-filter="all">全部</button>
+          <button class="fp-btn" data-filter="error">错误</button>
+          <button class="fp-btn" data-filter="slow">慢请求</button>
+          <button class="fp-btn" data-filter="resilience">熔断/降级/限流</button>
+        </div>
+        <span class="mono" style="font-size:9.5px;color:var(--text-muted)" id="traceCountLbl">0 条采样</span>
+      </div>
+      <div class="wf-actions">
+        <button class="wf-chip cp active" id="btnCriticalPath">关键路径高亮</button>
+        <button class="wf-chip" id="btnPauseTrace">暂停采样</button>
+      </div>
+    </div>
+
+    <div class="wf-body">
+      <!-- Left Trace Stream -->
+      <div class="trace-list-pane" id="traceListPane" role="listbox" aria-label="追踪记录列表"></div>
+
+      <!-- Center Span Waterfall Gantt -->
+      <div class="waterfall-pane">
+        <div class="wf-summary" id="wfSummary">等待采样首条链路...</div>
+        <div class="wf-ruler">
+          <div class="wf-ruler-label">服务 / 操作 (Span)</div>
+          <div class="wf-ruler-track" id="wfRulerTrack"></div>
+        </div>
+        <div class="wf-rows" id="wfRows"></div>
+      </div>
+
+      <!-- Right Span Metadata & Error Stack -->
+      <div class="span-inspector" id="spanInspector">
+        <div class="empty-hint">点击左侧追踪记录或任意 Span 查看元信息与调用堆栈</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="event-toast" id="eventToast" role="status" aria-live="polite"></div>
+<script>
+/*__CORE__*/
+/*__APP__*/
+</script>
+</body>
+</html>
