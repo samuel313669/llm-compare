@@ -1,0 +1,4785 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>多线程大文件分片上传与断点续传模拟器 — Chunked Resumable Uploader</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #070b12;
+      --bg-surface: #0d131f;
+      --bg-elevated: #131c2e;
+      --bg-inset: #090e18;
+      --bg-hover: #1a263d;
+
+      --border-subtle: #1c273c;
+      --border-default: #263550;
+      --border-strong: #364b70;
+
+      --text-primary: #eef2f9;
+      --text-secondary: #9fb0cc;
+      --text-muted: #697b99;
+
+      /* Strict 7-state semantic palette */
+      --c-pending: #3b4a63;
+      --c-pending-bg: #1e293b;
+      --c-hashing: #a855f7;
+      --c-hashing-bg: rgba(168, 85, 247, 0.2);
+      --c-uploading: #3b82f6;
+      --c-uploading-bg: rgba(59, 130, 246, 0.22);
+      --c-success: #10b981;
+      --c-success-bg: rgba(16, 185, 129, 0.2);
+      --c-instant: #06b6d4;
+      --c-instant-bg: rgba(6, 182, 212, 0.2);
+      --c-retry: #f59e0b;
+      --c-retry-bg: rgba(245, 158, 11, 0.22);
+      --c-failed: #ef4444;
+      --c-failed-bg: rgba(239, 68, 68, 0.22);
+
+      --accent: #38bdf8;
+      --accent-strong: #0ea5e9;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
+      --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(148, 163, 184, 0.16);
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+      --scrollbar-thumb: #334666;
+      --scrollbar-track: #0b111c;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background-color: var(--bg-canvas);
+      background-image:
+        radial-gradient(circle at 12% 0%, rgba(14, 165, 233, 0.08), transparent 38%),
+        radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.06), transparent 34%);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      accent-color: var(--accent);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection {
+      background: rgba(56, 189, 248, 0.32);
+      color: #ffffff;
+    }
+
+    .scroller {
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .scroller {
+        scrollbar-width: auto;
+      }
+      .scroller::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+      }
+      .scroller::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 5px;
+        border: 2px solid var(--scrollbar-track);
+      }
+      .scroller::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* ================= TOP COMMAND HEADER ================= */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 10px 20px;
+      background: rgba(9, 14, 24, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(16, 185, 129, 0.16));
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      color: #38bdf8;
+    }
+
+    .brand-titles {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .brand-subtitle {
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+
+    .status-cluster {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid var(--border-default);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .pill .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .pill[data-tone="ready"] { border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1; }
+    .pill[data-tone="ready"] .dot { background: #94a3b8; }
+
+    .pill[data-tone="active"] { border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.14); color: #93c5fd; }
+    .pill[data-tone="active"] .dot { background: #3b82f6; box-shadow: 0 0 8px #3b82f6; animation: pulseDot 1.2s infinite; }
+
+    .pill[data-tone="paused"] { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
+    .pill[data-tone="paused"] .dot { background: #f59e0b; }
+
+    .pill[data-tone="merging"] { border-color: rgba(168, 85, 247, 0.5); background: rgba(168, 85, 247, 0.16); color: #d8b4fe; }
+    .pill[data-tone="merging"] .dot { background: #a855f7; box-shadow: 0 0 8px #a855f7; animation: pulseDot 0.9s infinite; }
+
+    .pill[data-tone="success"] { border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.15); color: #6ee7b7; }
+    .pill[data-tone="success"] .dot { background: #10b981; box-shadow: 0 0 8px #10b981; }
+
+    .pill[data-tone="error"] { border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+    .pill[data-tone="error"] .dot { background: #ef4444; box-shadow: 0 0 8px #ef4444; animation: pulseDot 1s infinite; }
+
+    .pill[data-tone="online"] { border-color: rgba(6, 182, 212, 0.38); background: rgba(6, 182, 212, 0.1); color: #67e8f9; }
+    .pill[data-tone="online"] .dot { background: #06b6d4; }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.8); }
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* ================= BUTTONS ================= */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-default);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 80ms ease, box-shadow 140ms ease;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    .btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    .btn-primary {
+      background: linear-gradient(180deg, #0ea5e9, #0284c7);
+      border-color: #38bdf8;
+      color: #ffffff;
+      box-shadow: 0 2px 10px rgba(14, 165, 233, 0.28);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: linear-gradient(180deg, #38bdf8, #0ea5e9);
+      border-color: #7dd3fc;
+    }
+
+    .btn-emerald {
+      background: linear-gradient(180deg, #10b981, #059669);
+      border-color: #34d399;
+      color: #ffffff;
+      box-shadow: 0 2px 10px rgba(16, 185, 129, 0.24);
+    }
+    .btn-emerald:hover:not(:disabled) {
+      background: linear-gradient(180deg, #34d399, #10b981);
+    }
+
+    .btn-amber {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.42);
+      color: #fcd34d;
+    }
+    .btn-amber:hover:not(:disabled) {
+      background: rgba(245, 158, 11, 0.24);
+      border-color: rgba(245, 158, 11, 0.65);
+    }
+
+    .btn-cyan {
+      background: rgba(6, 182, 212, 0.12);
+      border-color: rgba(6, 182, 212, 0.4);
+      color: #67e8f9;
+    }
+    .btn-cyan:hover:not(:disabled) {
+      background: rgba(6, 182, 212, 0.22);
+      border-color: rgba(6, 182, 212, 0.65);
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.26);
+      border-color: rgba(239, 68, 68, 0.72);
+    }
+
+    .btn-danger-solid {
+      background: linear-gradient(180deg, #ef4444, #dc2626);
+      border-color: #f87171;
+      color: #ffffff;
+      box-shadow: 0 0 18px rgba(239, 68, 68, 0.35);
+    }
+    .btn-danger-solid:hover:not(:disabled) {
+      background: linear-gradient(180deg, #f87171, #ef4444);
+    }
+
+    .btn-xs {
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 5px;
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 11.5px;
+    }
+
+    /* ================= PAGE CONTAINER ================= */
+    .shell {
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 14px 20px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* ================= KPI STRIP ================= */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: 1.55fr repeat(4, 1fr);
+      gap: 12px;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      box-shadow: var(--shadow-panel);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: var(--kpi-accent, var(--border-default));
+      opacity: 0.85;
+    }
+
+    .kpi-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .kpi-val-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-value {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--text-primary);
+    }
+
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .progress-track {
+      height: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8, #10b981);
+      transition: width 120ms linear;
+    }
+
+    /* ================= MAIN WORKSPACE GRID ================= */
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: 372px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-panel);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 15px;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin: 0;
+    }
+
+    .panel-title svg {
+      width: 15px;
+      height: 15px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .panel-body {
+      padding: 14px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+
+    /* ================= DROPZONE & SOURCE PANEL ================= */
+    .dropzone {
+      position: relative;
+      border: 1.5px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      background: linear-gradient(180deg, rgba(19, 28, 46, 0.7), rgba(9, 14, 24, 0.85));
+      padding: 14px 12px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+    }
+
+    .dropzone:hover, .dropzone:focus-within {
+      border-color: var(--accent);
+      background: rgba(14, 165, 233, 0.08);
+    }
+
+    .dropzone.drag-over {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.14);
+      box-shadow: inset 0 0 0 2px rgba(56, 189, 248, 0.28);
+    }
+
+    .dropzone-icon {
+      width: 32px;
+      height: 32px;
+      margin: 0 auto 6px;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.26);
+      display: grid;
+      place-items: center;
+      color: #38bdf8;
+    }
+
+    .dropzone-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .dropzone-desc {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+      background: var(--bg-inset);
+      padding: 4px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .seg-btn {
+      padding: 5px 4px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+
+    .seg-btn:hover:not(:disabled) {
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .seg-btn.active {
+      background: rgba(14, 165, 233, 0.18);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #7dd3fc;
+    }
+
+    .seg-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .scenario-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    .file-card {
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .file-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .file-name {
+      font-weight: 700;
+      font-size: 12.5px;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .source-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+    .source-tag.real {
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+    }
+    .source-tag.sim {
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #7dd3fc;
+    }
+
+    .meta-kv-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px 10px;
+      font-size: 11px;
+    }
+
+    .meta-kv {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .meta-k {
+      color: var(--text-muted);
+      font-size: 10.5px;
+    }
+
+    .meta-v {
+      color: var(--text-secondary);
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .checkpoint-box {
+      border-top: 1px dashed var(--border-subtle);
+      padding-top: 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .checkpoint-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+    }
+
+    .bitmap-preview {
+      font-size: 10.5px;
+      color: #67e8f9;
+      background: rgba(6, 182, 212, 0.08);
+      border: 1px solid rgba(6, 182, 212, 0.2);
+      border-radius: 5px;
+      padding: 4px 7px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* ================= CONTROLS / SLIDERS / SWITCH ================= */
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .control-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .control-label {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .control-badge {
+      padding: 1px 7px;
+      border-radius: 4px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-default);
+      color: #7dd3fc;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .control-badge.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); }
+    .control-badge.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-default);
+      border-radius: 999px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 2px solid #0b111c;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.65);
+      transition: transform 100ms ease, background-color 120ms ease;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+      background: #7dd3fc;
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 2px solid #0b111c;
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.65);
+    }
+
+    .range-ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      cursor: pointer;
+    }
+
+    .switch-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .switch-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .switch-sub {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .toggle-input {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 38px;
+      height: 21px;
+      border-radius: 999px;
+      background: #243249;
+      border: 1px solid var(--border-strong);
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 160ms ease, border-color 160ms ease;
+    }
+
+    .toggle-input::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #cbd5e1;
+      transition: transform 160ms ease, background-color 160ms ease;
+    }
+
+    .toggle-input:checked {
+      background: rgba(14, 165, 233, 0.3);
+      border-color: #38bdf8;
+    }
+
+    .toggle-input:checked::after {
+      transform: translateX(17px);
+      background: #38bdf8;
+    }
+
+    .fault-actions {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 8px;
+    }
+
+    /* ================= PIPELINE STEPPER ================= */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      padding: 10px 15px;
+      background: var(--bg-inset);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .pipe-step {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(13, 19, 31, 0.7);
+      font-size: 11px;
+      color: var(--text-muted);
+      transition: all 180ms ease;
+      min-width: 0;
+    }
+
+    .pipe-num {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-size: 10px;
+      font-weight: 700;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-default);
+      flex-shrink: 0;
+    }
+
+    .pipe-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+
+    .pipe-step.active {
+      border-color: rgba(56, 189, 248, 0.5);
+      background: rgba(14, 165, 233, 0.14);
+      color: #e0f2fe;
+    }
+    .pipe-step.active .pipe-num {
+      background: #0ea5e9;
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+
+    .pipe-step.done {
+      border-color: rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.09);
+      color: #6ee7b7;
+    }
+    .pipe-step.done .pipe-num {
+      background: #10b981;
+      border-color: #34d399;
+      color: #042f2e;
+    }
+
+    .pipe-step.warn {
+      border-color: rgba(239, 68, 68, 0.48);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fca5a5;
+    }
+
+    /* ================= WORKER POOL CARDS ================= */
+    .worker-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 9px;
+    }
+
+    .worker-card {
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: border-color 150ms ease, background-color 150ms ease, opacity 150ms ease;
+    }
+
+    .worker-card[data-state="UPLOADING"] {
+      border-color: rgba(59, 130, 246, 0.5);
+      background: linear-gradient(180deg, rgba(59, 130, 246, 0.09), rgba(9, 14, 24, 0.95));
+    }
+
+    .worker-card[data-state="HASHING"] {
+      border-color: rgba(168, 85, 247, 0.52);
+      background: linear-gradient(180deg, rgba(168, 85, 247, 0.1), rgba(9, 14, 24, 0.95));
+    }
+
+    .worker-card[data-state="DRAINING"] {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.08), rgba(9, 14, 24, 0.95));
+    }
+
+    .worker-card[data-state="OFFLINE"] {
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+
+    .worker-card[data-state="IDLE"] {
+      opacity: 0.78;
+    }
+
+    .worker-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .worker-id {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .worker-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1.5px 6px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .worker-badge[data-state="IDLE"] { background: #1e293b; color: #94a3b8; }
+    .worker-badge[data-state="HASHING"] { background: var(--c-hashing-bg); color: #d8b4fe; }
+    .worker-badge[data-state="UPLOADING"] { background: var(--c-uploading-bg); color: #93c5fd; }
+    .worker-badge[data-state="DRAINING"] { background: var(--c-retry-bg); color: #fcd34d; }
+    .worker-badge[data-state="OFFLINE"] { background: var(--c-failed-bg); color: #fca5a5; }
+
+    .worker-chunk-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      gap: 6px;
+    }
+
+    .worker-offset {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .worker-bar {
+      height: 5px;
+      border-radius: 999px;
+      background: #172133;
+      overflow: hidden;
+    }
+
+    .worker-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: #3b82f6;
+      transition: width 70ms linear;
+    }
+
+    .worker-card[data-state="HASHING"] .worker-bar-fill {
+      background: linear-gradient(90deg, #9333ea, #c084fc);
+    }
+
+    .worker-card[data-state="UPLOADING"] .worker-bar-fill {
+      background: linear-gradient(90deg, #2563eb, #38bdf8);
+    }
+
+    .worker-card[data-state="DRAINING"] .worker-bar-fill {
+      background: linear-gradient(90deg, #d97706, #fbbf24);
+    }
+
+    .worker-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .backoff-strip {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      font-size: 11px;
+      color: #fcd34d;
+    }
+
+    .backoff-strip.visible {
+      display: flex;
+    }
+
+    .backoff-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.18);
+      border: 1px solid rgba(245, 158, 11, 0.42);
+      color: #fde68a;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+
+    .backoff-chip:hover {
+      background: rgba(245, 158, 11, 0.3);
+    }
+
+    /* ================= CHUNK HEATMAP MATRIX ================= */
+    .legend-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-inset);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+
+    .legend-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .legend-btn.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.14);
+      color: #e0f2fe;
+    }
+
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .matrix-viewport {
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .chunk-matrix {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(var(--tile-size, 22px), 1fr));
+      gap: var(--tile-gap, 4px);
+    }
+
+    .chunk-tile {
+      aspect-ratio: 1 / 1;
+      border-radius: var(--tile-radius, 4px);
+      background: var(--c-pending-bg);
+      border: 1px solid rgba(100, 116, 139, 0.35);
+      position: relative;
+      cursor: default;
+      transition: transform 90ms ease, filter 120ms ease, opacity 120ms ease;
+      display: grid;
+      place-items: center;
+      font-size: 9px;
+      font-weight: 700;
+      color: rgba(255, 255, 255, 0.65);
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .chunk-tile:hover {
+      transform: scale(1.18);
+      z-index: 4;
+      box-shadow: 0 0 0 1.5px #ffffff;
+    }
+
+    .chunk-tile.dimmed {
+      opacity: 0.16;
+    }
+
+    .chunk-tile[data-state="PENDING"] {
+      background: var(--c-pending-bg);
+      border-color: rgba(100, 116, 139, 0.32);
+      color: #64748b;
+    }
+
+    .chunk-tile[data-state="HASHING"] {
+      background: rgba(168, 85, 247, 0.68);
+      border-color: #c084fc;
+      color: #ffffff;
+      box-shadow: 0 0 9px rgba(168, 85, 247, 0.55);
+      animation: hashPulse 0.7s ease-in-out infinite alternate;
+    }
+
+    .chunk-tile[data-state="UPLOADING"] {
+      background: rgba(59, 130, 246, 0.28);
+      border-color: #60a5fa;
+      color: #ffffff;
+      box-shadow: 0 0 10px rgba(59, 130, 246, 0.55);
+      animation: uploadPulse 1.05s ease-in-out infinite;
+    }
+
+    .chunk-tile[data-state="UPLOADING"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0 0;
+      height: var(--p, 20%);
+      background: linear-gradient(180deg, #60a5fa, #2563eb);
+      opacity: 0.85;
+      pointer-events: none;
+    }
+
+    .chunk-tile[data-state="SUCCESS"] {
+      background: #10b981;
+      border-color: #34d399;
+      color: #022c22;
+    }
+
+    .chunk-tile[data-state="INSTANT_HIT"] {
+      background: #06b6d4;
+      border-color: #67e8f9;
+      color: #083344;
+    }
+
+    .chunk-tile[data-state="RETRY_WAIT"] {
+      background: #f59e0b;
+      border-color: #fcd34d;
+      color: #451a03;
+      cursor: pointer;
+      animation: retryBlink 1.1s ease-in-out infinite;
+    }
+
+    .chunk-tile[data-state="FAILED"] {
+      background: #ef4444;
+      border-color: #fca5a5;
+      color: #ffffff;
+      cursor: pointer;
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
+    }
+
+    .chunk-tile[data-state="FAILED"]:hover {
+      box-shadow: 0 0 0 2px #fecaca, 0 0 14px rgba(239, 68, 68, 0.85);
+    }
+
+    .chunk-tile span {
+      position: relative;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    @keyframes uploadPulse {
+      0%, 100% { box-shadow: 0 0 5px rgba(59, 130, 246, 0.45); }
+      50% { box-shadow: 0 0 14px rgba(96, 165, 250, 0.9); }
+    }
+
+    @keyframes hashPulse {
+      from { filter: brightness(0.9); }
+      to { filter: brightness(1.22); }
+    }
+
+    @keyframes retryBlink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.62; }
+    }
+
+    /* ================= MERGE & RECEIPT PANEL ================= */
+    .merge-panel {
+      background: linear-gradient(180deg, rgba(16, 185, 129, 0.05), rgba(13, 19, 31, 0.98));
+      border-color: var(--border-default);
+    }
+
+    .merge-panel[data-phase="MERGING"] {
+      border-color: rgba(168, 85, 247, 0.55);
+      background: linear-gradient(180deg, rgba(168, 85, 247, 0.1), rgba(13, 19, 31, 0.98));
+    }
+
+    .merge-panel[data-phase="COMPLETED"] {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: linear-gradient(180deg, rgba(16, 185, 129, 0.12), rgba(13, 19, 31, 0.98));
+    }
+
+    .merge-idle-note {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }
+
+    .receipt-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 8px;
+    }
+
+    .receipt-item {
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .receipt-item.wide {
+      grid-column: 1 / -1;
+    }
+
+    .receipt-k {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .receipt-v {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-all;
+    }
+
+    /* ================= BOTTOM TELEMETRY DECK ================= */
+    .bottom-deck {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 14px;
+      align-items: stretch;
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 256px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    #telemetryCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      flex-wrap: wrap;
+    }
+
+    .chart-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .line-swatch {
+      width: 12px;
+      height: 3px;
+      border-radius: 2px;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      display: none;
+      background: rgba(9, 14, 24, 0.94);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 6px 9px;
+      font-size: 11px;
+      color: var(--text-primary);
+      box-shadow: var(--shadow-float);
+      z-index: 6;
+      white-space: nowrap;
+    }
+
+    /* ================= EVENT LOG ================= */
+    .log-controls {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .filter-pill {
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-inset);
+      color: var(--text-muted);
+      font-size: 10.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 110ms ease;
+    }
+
+    .filter-pill:hover {
+      color: var(--text-primary);
+      border-color: var(--border-default);
+    }
+
+    .filter-pill.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: #7dd3fc;
+    }
+
+    .log-stream {
+      height: 256px;
+      overflow-y: auto;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 6px 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .log-row {
+      display: grid;
+      grid-template-columns: 84px 54px 48px minmax(0, 1fr);
+      gap: 8px;
+      padding: 3.5px 10px;
+      border-bottom: 1px solid rgba(28, 39, 60, 0.45);
+      align-items: baseline;
+    }
+
+    .log-row:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .log-ts { color: var(--text-muted); }
+    .log-lvl { font-weight: 700; text-align: center; border-radius: 3px; padding: 0 4px; font-size: 10px; }
+    .log-lvl[data-lvl="STATE"] { color: #7dd3fc; background: rgba(14, 165, 233, 0.15); }
+    .log-lvl[data-lvl="HASH"] { color: #d8b4fe; background: rgba(168, 85, 247, 0.15); }
+    .log-lvl[data-lvl="NET"] { color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
+    .log-lvl[data-lvl="WARN"] { color: #fcd34d; background: rgba(245, 158, 11, 0.16); }
+    .log-lvl[data-lvl="ERROR"] { color: #fca5a5; background: rgba(239, 68, 68, 0.18); }
+
+    .log-chunk { color: #67e8f9; font-weight: 600; }
+    .log-msg { color: var(--text-secondary); word-break: break-word; }
+
+    /* ================= FLOATING CHUNK TOOLTIP ================= */
+    .chunk-popover {
+      position: fixed;
+      z-index: 90;
+      width: 316px;
+      pointer-events: none;
+      display: none;
+      background: rgba(11, 17, 28, 0.96);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      padding: 11px 12px;
+      box-shadow: var(--shadow-float);
+      color: var(--text-primary);
+      font-size: 11.5px;
+    }
+
+    .chunk-popover.visible {
+      display: block;
+    }
+
+    .pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 7px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .pop-title {
+      font-weight: 700;
+      font-size: 12.5px;
+    }
+
+    .pop-kv {
+      display: grid;
+      grid-template-columns: 74px minmax(0, 1fr);
+      gap: 4px 8px;
+      font-size: 11px;
+      margin-bottom: 8px;
+    }
+
+    .pop-k { color: var(--text-muted); }
+    .pop-v { color: var(--text-primary); word-break: break-all; }
+
+    .pop-logs {
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+
+    .pop-log-line {
+      display: flex;
+      gap: 6px;
+      align-items: baseline;
+    }
+
+    .pop-hint {
+      margin-top: 7px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.42);
+      color: #fca5a5;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    /* ================= SIMULATED RELOAD OVERLAY ================= */
+    .reload-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 120;
+      background: rgba(7, 11, 18, 0.84);
+      backdrop-filter: blur(8px);
+      display: none;
+      place-items: center;
+    }
+
+    .reload-overlay.active {
+      display: grid;
+    }
+
+    .reload-card {
+      background: var(--bg-surface);
+      border: 1px solid rgba(6, 182, 212, 0.5);
+      border-radius: 14px;
+      padding: 20px 26px;
+      box-shadow: var(--shadow-float);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      max-width: 420px;
+      text-align: center;
+    }
+
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 3px solid rgba(56, 189, 248, 0.2);
+      border-top-color: #38bdf8;
+      animation: spin 0.7s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ================= TOAST ================= */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 110;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      padding: 9px 14px;
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* ================= RESPONSIVE ================= */
+    @media (max-width: 1260px) {
+      .kpi-grid {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .kpi-card:first-child {
+        grid-column: 1 / -1;
+      }
+      .workspace-grid {
+        grid-template-columns: 340px minmax(0, 1fr);
+      }
+      .bottom-deck {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 960px) {
+      .workspace-grid {
+        grid-template-columns: 1fr;
+      }
+      .pipeline {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    @media (max-width: 600px) {
+      .topbar { padding: 10px 12px; }
+      .shell { padding: 12px; }
+      .kpi-grid { grid-template-columns: 1fr 1fr; }
+      .log-row { grid-template-columns: 74px 48px 42px minmax(0, 1fr); font-size: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- TOP COMMAND BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+          <path d="M2 17l10 5 10-5"/>
+          <path d="M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <div class="brand-titles">
+        <h1 class="brand-title">
+          多线程大文件分片上传与断点续传模拟器
+          <span class="pill mono" id="globalStatePill" data-tone="ready">
+            <span class="dot"></span>
+            <span id="globalStateText">READY · 就绪</span>
+          </span>
+          <span class="pill mono" id="networkBadge" data-tone="online">
+            <span class="dot"></span>
+            <span id="networkBadgeText">ONLINE · 64 MB/s</span>
+          </span>
+        </h1>
+        <div class="brand-subtitle">Chunked Resumable Uploader · 原生 Blob.slice() 切片 · SHA-256 秒传指纹 · 动态并发池 · 指数退避演练台</div>
+      </div>
+    </div>
+
+    <div class="toolbar-actions">
+      <button type="button" class="btn btn-primary" id="btnStartResume">
+        <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span id="btnStartText">开始上传</span>
+      </button>
+      <button type="button" class="btn btn-amber" id="btnPause" disabled>
+        <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+        <span>暂停</span>
+      </button>
+      <button type="button" class="btn btn-cyan" id="btnSimRefresh" title="写入 localStorage 位图并模拟浏览器冷刷新恢复">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+        </svg>
+        <span>刷新模拟恢复</span>
+      </button>
+      <button type="button" class="btn" id="btnCancelReset">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+        <span>取消/重置</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- KPI TELEMETRY STRIP -->
+    <section class="kpi-grid" aria-label="上传核心指标">
+      <div class="kpi-card" style="--kpi-accent: #38bdf8;">
+        <div class="kpi-head">
+          <span>总体传输进度 & 实时吞吐</span>
+          <span class="mono" id="kpiSpeed" style="color: #7dd3fc;">0.00 MB/s</span>
+        </div>
+        <div class="kpi-val-row">
+          <div class="kpi-value mono" id="kpiProgressPct">0.0%</div>
+          <div class="mono" id="kpiEta" style="font-size: 11.5px; color: var(--text-secondary);">ETA --:--</div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="kpiProgressBar"></div>
+        </div>
+        <div class="kpi-sub mono">
+          <span id="kpiBytes">0.00 MB / 512.00 MB</span>
+          <span id="kpiChunksDone">0 / 128 片</span>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: #10b981;">
+        <div class="kpi-head">
+          <span>上传成功 (SUCCESS)</span>
+          <span class="swatch" style="background: var(--c-success);"></span>
+        </div>
+        <div class="kpi-value mono" id="kpiSuccessCount" style="color: #6ee7b7;">0</div>
+        <div class="kpi-sub mono">
+          <span id="kpiSuccessBytes">0.00 MB 实传</span>
+          <span id="kpiAvgSpeed">均速 0.0 MB/s</span>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: #06b6d4;">
+        <div class="kpi-head">
+          <span>秒传命中 (INSTANT HIT)</span>
+          <span class="swatch" style="background: var(--c-instant);"></span>
+        </div>
+        <div class="kpi-value mono" id="kpiInstantCount" style="color: #67e8f9;">0</div>
+        <div class="kpi-sub mono">
+          <span id="kpiInstantSaved">节省 0.00 MB</span>
+          <span id="kpiInstantRatio">命中率 0%</span>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: #f59e0b;">
+        <div class="kpi-head">
+          <span>重试与退避 (RETRY)</span>
+          <span class="swatch" style="background: var(--c-retry);"></span>
+        </div>
+        <div class="kpi-value mono" id="kpiRetryTotal" style="color: #fcd34d;">0</div>
+        <div class="kpi-sub mono">
+          <span id="kpiBackoffNow">退避等待 0 片</span>
+          <span id="kpiBackoffMode">指数退避 ON</span>
+        </div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent: #ef4444;">
+        <div class="kpi-head">
+          <span>彻底失败 (FAILED)</span>
+          <button type="button" class="btn btn-xs btn-danger" id="btnRetryAllFailed" style="display: none;">重传失败片</button>
+        </div>
+        <div class="kpi-value mono" id="kpiFailedCount" style="color: #fca5a5;">0</div>
+        <div class="kpi-sub mono">
+          <span id="kpiFailedHint">点击矩阵红块单重传</span>
+          <span id="kpiElapsed">耗时 0.0s</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="workspace-grid">
+      <!-- LEFT CONTROL PLANE -->
+      <aside class="col-stack">
+        <!-- PANEL A: SOURCE & SLICER -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+              </svg>
+              双源输入与切片引擎
+            </h2>
+            <span class="mono" style="font-size: 11px; color: var(--text-muted);">Blob.slice()</span>
+          </div>
+          <div class="panel-body">
+            <!-- Real File Dropzone -->
+            <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="点击或拖拽选择本地真实文件">
+              <input type="file" id="fileInput" class="sr-only" />
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <div class="dropzone-title">拖拽本机真实文件至此，或点击选取</div>
+              <div class="dropzone-desc">真实调用 Blob.slice() 切片并计算 SHA-256，纯本地仿真绝不外发</div>
+            </div>
+
+            <!-- Simulated Large File Presets -->
+            <div>
+              <div class="section-label">
+                <span>模拟大文件发生器</span>
+                <span class="mono" style="color: var(--text-muted);">零内存占用流式生成</span>
+              </div>
+              <div class="segmented" id="simSizeGroup" role="group" aria-label="模拟大文件大小">
+                <button type="button" class="seg-btn" data-sim-mb="50">50 MB</button>
+                <button type="button" class="seg-btn" data-sim-mb="256">256 MB</button>
+                <button type="button" class="seg-btn active" data-sim-mb="512">512 MB</button>
+                <button type="button" class="seg-btn" data-sim-mb="1536">1.5 GB</button>
+              </div>
+            </div>
+
+            <!-- Chunk Size Selector -->
+            <div>
+              <div class="section-label">
+                <span>分片大小 (Chunk Size)</span>
+                <span class="mono" id="chunkCountHint" style="color: #7dd3fc;">128 片 × 4 MB</span>
+              </div>
+              <div class="segmented" id="chunkSizeGroup" role="group" aria-label="分片大小">
+                <button type="button" class="seg-btn" data-chunk-mb="1">1 MB</button>
+                <button type="button" class="seg-btn" data-chunk-mb="2">2 MB</button>
+                <button type="button" class="seg-btn active" data-chunk-mb="4">4 MB</button>
+                <button type="button" class="seg-btn" data-chunk-mb="8">8 MB</button>
+              </div>
+            </div>
+
+            <!-- Preset Instant / Breakpoint Scenarios -->
+            <div>
+              <div class="section-label">
+                <span>断点续传与秒传测试场景</span>
+                <button type="button" class="btn btn-xs" id="btnClearServer">清空服务端</button>
+              </div>
+              <div class="scenario-row">
+                <button type="button" class="btn btn-sm btn-cyan" id="btnPreset40">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  预设已上传 40%
+                </button>
+                <button type="button" class="btn btn-sm btn-emerald" id="btnPreset100">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+                  秒传 100% 命中
+                </button>
+              </div>
+            </div>
+
+            <!-- Active File & Persistence Checkpoint Card -->
+            <div class="file-card">
+              <div class="file-card-top">
+                <span class="file-name mono" id="metaFileName">prod-engine-core-v4.2.tar.zst</span>
+                <span class="source-tag sim" id="metaSourceTag">SIM FILE</span>
+              </div>
+              <div class="meta-kv-grid mono">
+                <div class="meta-kv">
+                  <span class="meta-k">文件总大小</span>
+                  <span class="meta-v" id="metaFileSize">512.00 MB</span>
+                </div>
+                <div class="meta-kv">
+                  <span class="meta-k">切片方案</span>
+                  <span class="meta-v" id="metaSlicePlan">128 片 (4 MB)</span>
+                </div>
+                <div class="meta-kv" style="grid-column: 1 / -1;">
+                  <span class="meta-k">文件指纹 (SHA-256 Fingerprint)</span>
+                  <span class="meta-v" id="metaFingerprint" style="color: #d8b4fe;">computing...</span>
+                </div>
+              </div>
+              <div class="checkpoint-box">
+                <div class="checkpoint-row">
+                  <span style="color: var(--text-secondary); font-weight: 600;">localStorage 断点位图</span>
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <span class="mono" id="cpStatusText" style="color: #67e8f9;">0/128 已持久化</span>
+                    <button type="button" class="btn btn-xs" id="btnClearCheckpoint">清缓存</button>
+                  </div>
+                </div>
+                <div class="bitmap-preview mono" id="cpBitmapHex" title="已成功分片十六进制位图">BITMAP: 0x0000000000000000...</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL B: CONCURRENCY & FAULT INJECTION LAB -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/>
+              </svg>
+              并发调度与弱网故障演练台
+            </h2>
+            <span class="mono" style="font-size: 11px; color: var(--text-muted);">实时生效</span>
+          </div>
+          <div class="panel-body">
+            <!-- Concurrency Pool Slider -->
+            <div class="control-group">
+              <div class="control-head">
+                <label class="control-label" for="sliderConcurrency">并发工作线程槽 (Workers)</label>
+                <span class="control-badge mono" id="valConcurrency">4 路并发</span>
+              </div>
+              <input type="range" id="sliderConcurrency" min="1" max="8" step="1" value="4" />
+              <div class="range-ticks mono"><span>1</span><span>2</span><span>4</span><span>6</span><span>8 (动态热扩缩)</span></div>
+            </div>
+
+            <!-- Bandwidth Slider -->
+            <div class="control-group">
+              <div class="control-head">
+                <label class="control-label" for="sliderBandwidth">模拟带宽限速 (Bandwidth)</label>
+                <span class="control-badge mono" id="valBandwidth">64 MB/s</span>
+              </div>
+              <input type="range" id="sliderBandwidth" min="1" max="200" step="1" value="64" />
+              <div class="range-ticks mono"><span>1 MB/s</span><span>50</span><span>100</span><span>150</span><span>200 MB/s</span></div>
+            </div>
+
+            <!-- Packet Loss / 502 Error Rate -->
+            <div class="control-group">
+              <div class="control-head">
+                <label class="control-label" for="sliderErrorRate">随机丢包 / 502 错误率</label>
+                <span class="control-badge mono" id="valErrorRate">12%</span>
+              </div>
+              <input type="range" id="sliderErrorRate" min="0" max="60" step="1" value="12" />
+              <div class="range-ticks mono"><span>0% (稳定)</span><span>15%</span><span>30%</span><span>45%</span><span>60% (恶劣)</span></div>
+            </div>
+
+            <!-- Max Retries -->
+            <div class="control-group">
+              <div class="control-head">
+                <label class="control-label" for="sliderMaxRetries">最大自动重试次数 (Max Retries)</label>
+                <span class="control-badge mono" id="valMaxRetries">3 次</span>
+              </div>
+              <input type="range" id="sliderMaxRetries" min="0" max="6" step="1" value="3" />
+              <div class="range-ticks mono"><span>0 (不重试)</span><span>2</span><span>3</span><span>4</span><span>6 次</span></div>
+            </div>
+
+            <!-- Exponential Backoff Toggle -->
+            <label class="switch-row" for="toggleBackoff">
+              <div class="switch-copy">
+                <span class="switch-title">指数退避自动重传 (Exponential Backoff)</span>
+                <span class="switch-sub mono" id="backoffScheduleText">退避序列: 1s → 2s → 4s</span>
+              </div>
+              <input type="checkbox" class="toggle-input" id="toggleBackoff" checked />
+            </label>
+
+            <!-- Offline Toggle & Instant Fault Pulse -->
+            <div class="fault-actions">
+              <button type="button" class="btn btn-danger" id="btnToggleOffline">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="1" y1="1" x2="23" y2="23"/>
+                  <path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/>
+                  <path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/>
+                  <path d="M10.71 5.05A16 16 0 0 1 22.58 9"/>
+                  <path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/>
+                  <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+                  <line x1="12" y1="20" x2="12.01" y2="20"/>
+                </svg>
+                <span id="btnOfflineText">一键断网</span>
+              </button>
+              <button type="button" class="btn btn-amber" id="btnInject502" title="强制向当前传输中的分片注入一次 HTTP 502 故障以观察指数退避">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span>注入 502 脉冲</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- RIGHT VISUALIZATION STAGE -->
+      <div class="col-stack">
+        <!-- PANEL C: CONCURRENCY POOL -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+              </svg>
+              并发调度池工作线程槽 (Concurrency Pool)
+            </h2>
+            <div class="mono" style="font-size: 11.5px; color: var(--text-secondary);" id="poolSummary">
+              活跃槽位 0/4 · 待调度 128 片
+            </div>
+          </div>
+
+          <!-- 5-Stage State Machine Pipeline -->
+          <div class="pipeline" id="pipelineStepper" aria-label="上传状态机流程">
+            <div class="pipe-step done" data-step="slice"><span class="pipe-num mono">1</span><span class="pipe-text">切片与指纹</span></div>
+            <div class="pipe-step" data-step="preflight"><span class="pipe-num mono">2</span><span class="pipe-text">秒传/断点预检</span></div>
+            <div class="pipe-step" data-step="upload"><span class="pipe-num mono">3</span><span class="pipe-text">并发分片传输</span></div>
+            <div class="pipe-step" data-step="merge"><span class="pipe-num mono">4</span><span class="pipe-text">合并组装校验</span></div>
+            <div class="pipe-step" data-step="receipt"><span class="pipe-num mono">5</span><span class="pipe-text">落盘凭证生成</span></div>
+          </div>
+
+          <div class="panel-body">
+            <!-- Backoff Countdown Live Queue -->
+            <div class="backoff-strip mono" id="backoffStrip">
+              <span style="font-weight: 700;">退避倒计时队列 (点击立即重传):</span>
+              <div id="backoffChipList" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+            </div>
+
+            <!-- Worker Slot Cards Grid -->
+            <div class="worker-grid" id="workerGrid"></div>
+          </div>
+        </section>
+
+        <!-- PANEL D: CHUNK HEATMAP MATRIX -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
+                <rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
+              </svg>
+              高密度分片状态热力矩阵 (Chunk Heatmap)
+            </h2>
+            <span style="font-size: 11px; color: var(--text-muted);">悬停查看分片详情 · 点击红色失败分片单独重传</span>
+          </div>
+          <div class="panel-body">
+            <!-- Strict 7-State Legend + Interactive Filter -->
+            <div class="legend-bar" id="legendBar" role="group" aria-label="分片状态筛选">
+              <button type="button" class="legend-btn active" data-filter="ALL">全部 <span class="mono" id="cntALL">128</span></button>
+              <button type="button" class="legend-btn" data-filter="PENDING"><span class="swatch" style="background: var(--c-pending);"></span>待排队 <span class="mono" id="cntPENDING">128</span></button>
+              <button type="button" class="legend-btn" data-filter="HASHING"><span class="swatch" style="background: var(--c-hashing);"></span>哈希中 <span class="mono" id="cntHASHING">0</span></button>
+              <button type="button" class="legend-btn" data-filter="UPLOADING"><span class="swatch" style="background: var(--c-uploading);"></span>上传中 <span class="mono" id="cntUPLOADING">0</span></button>
+              <button type="button" class="legend-btn" data-filter="SUCCESS"><span class="swatch" style="background: var(--c-success);"></span>上传成功 <span class="mono" id="cntSUCCESS">0</span></button>
+              <button type="button" class="legend-btn" data-filter="INSTANT_HIT"><span class="swatch" style="background: var(--c-instant);"></span>秒传命中 <span class="mono" id="cntINSTANT_HIT">0</span></button>
+              <button type="button" class="legend-btn" data-filter="RETRY_WAIT"><span class="swatch" style="background: var(--c-retry);"></span>重试等待 <span class="mono" id="cntRETRY_WAIT">0</span></button>
+              <button type="button" class="legend-btn" data-filter="FAILED"><span class="swatch" style="background: var(--c-failed);"></span>彻底失败 <span class="mono" id="cntFAILED">0</span></button>
+            </div>
+
+            <div class="matrix-viewport scroller">
+              <div class="chunk-matrix" id="chunkMatrix" role="grid" aria-label="分片状态矩阵"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL E: SERVER MERGE & VERIFY + FINAL RECEIPT -->
+        <section class="panel merge-panel" id="mergePanel" data-phase="STANDBY">
+          <div class="panel-header">
+            <h2 class="panel-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <polyline points="9 12 11 14 15 10"/>
+              </svg>
+              模拟服务端：合并组装校验 (Merge &amp; Verify) 与落盘凭证
+            </h2>
+            <span class="mono" id="mergePhaseBadge" style="font-size: 11px; color: var(--text-muted);">STANDBY · 待全部分片落盘</span>
+          </div>
+          <div class="panel-body" id="mergeBody">
+            <div class="merge-idle-note" id="mergeStandbyView">
+              <span>所有分片上传成功或秒传命中后，服务端将自动逐片核对 SHA-256 完整性、计算 Root ETag 并签发最终对象存储落盘凭证。</span>
+              <span class="mono" id="serverStoreSummary" style="color: var(--text-secondary);">服务端已缓存分片: 0 片</span>
+            </div>
+
+            <div id="mergeProgressView" style="display: none; flex-direction: column; gap: 8px;">
+              <div style="display: flex; justify-content: space-between; font-size: 12px;">
+                <span id="mergeCurrentText" style="color: #d8b4fe; font-weight: 600;">正在核对分片 Hash...</span>
+                <span class="mono" id="mergePctText" style="color: #d8b4fe;">0%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="mergeBarFill" style="background: linear-gradient(90deg, #9333ea, #c084fc, #10b981);"></div>
+              </div>
+            </div>
+
+            <div id="mergeReceiptView" style="display: none; flex-direction: column; gap: 10px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span class="pill" data-tone="success"><span class="dot"></span>INTEGRITY VERIFIED · 落盘成功</span>
+                  <span class="mono" id="receiptSummaryTag" style="font-size: 11.5px; color: #6ee7b7;"></span>
+                </div>
+                <div style="display: flex; gap: 7px; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-sm btn-cyan" id="btnTestInstantReupload">再次上传体验全量秒传</button>
+                  <button type="button" class="btn btn-sm" id="btnCopyReceipt">复制凭证 JSON</button>
+                </div>
+              </div>
+              <div class="receipt-grid mono" id="receiptGrid"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- BOTTOM TELEMETRY DECK: DUAL-AXIS CANVAS CHART + EVENT LOG -->
+    <section class="bottom-deck">
+      <!-- PANEL F: DUAL-AXIS CANVAS CHART -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+            </svg>
+            双轴实时吞吐速率与总进度曲线
+          </h2>
+          <div class="chart-legend">
+            <span class="chart-legend-item"><span class="line-swatch" style="background: #38bdf8;"></span>吞吐速率 (MB/s 左轴)</span>
+            <span class="chart-legend-item"><span class="line-swatch" style="background: #10b981;"></span>总进度 (% 右轴)</span>
+            <span class="chart-legend-item"><span class="line-swatch" style="background: rgba(245,158,11,0.7); border-top: 1px dashed #f59e0b;"></span>限速上限</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="chart-wrap" id="chartWrap">
+            <canvas id="telemetryCanvas"></canvas>
+            <div class="chart-tooltip mono" id="chartTooltip"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANEL G: STRUCTURED EVENT LOG -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+            </svg>
+            毫秒级结构化事件日志
+          </h2>
+          <div class="log-controls">
+            <button type="button" class="btn btn-xs" id="btnToggleAutoScroll" data-on="true">自动滚动: ON</button>
+            <button type="button" class="btn btn-xs btn-cyan" id="btnExportLogTxt">导出 LOG</button>
+            <button type="button" class="btn btn-xs" id="btnExportLogJson">导出 JSON</button>
+            <button type="button" class="btn btn-xs" id="btnClearLog">清空</button>
+          </div>
+        </div>
+        <div class="panel-body" style="gap: 8px;">
+          <div class="log-controls" id="logFilterGroup" role="group" aria-label="日志级别过滤">
+            <button type="button" class="filter-pill active" data-log-filter="ALL">ALL</button>
+            <button type="button" class="filter-pill" data-log-filter="STATE">STATE</button>
+            <button type="button" class="filter-pill" data-log-filter="HASH">HASH</button>
+            <button type="button" class="filter-pill" data-log-filter="NET">NET</button>
+            <button type="button" class="filter-pill" data-log-filter="WARN">WARN</button>
+            <button type="button" class="filter-pill" data-log-filter="ERROR">ERROR</button>
+            <span class="mono" id="logCountText" style="margin-left: auto; font-size: 10.5px; color: var(--text-muted);">0 条</span>
+          </div>
+          <div class="log-stream scroller" id="logStream" role="log" aria-live="off"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- FLOATING CHUNK INSPECTOR POPOVER -->
+  <div class="chunk-popover" id="chunkPopover" role="tooltip"></div>
+
+  <!-- SIMULATED REFRESH OVERLAY -->
+  <div class="reload-overlay" id="reloadOverlay" aria-hidden="true">
+    <div class="reload-card">
+      <div class="spinner"></div>
+      <div style="font-size: 14px; font-weight: 700;">模拟浏览器刷新 · 冷启动断点恢复中</div>
+      <div class="mono" id="reloadOverlayMsg" style="font-size: 11.5px; color: #67e8f9;">
+        正在持久化分片位图至 localStorage 并重建调度上下文...
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      /* =========================================================================
+       * 1. PURE-JS SHA-256 FALLBACK + WEB CRYPTO ADAPTER (Zero External Deps)
+       * ========================================================================= */
+      const SHA256_K = new Uint32Array([
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+      ]);
+
+      function sha256PureJS(bytes) {
+        const len = bytes.length;
+        const bitLenHi = Math.floor((len * 8) / 0x100000000);
+        const bitLenLo = (len * 8) >>> 0;
+        const paddedLen = (((len + 9 + 63) >> 6) << 6);
+        const buf = new Uint8Array(paddedLen);
+        buf.set(bytes);
+        buf[len] = 0x80;
+        const view = new DataView(buf.buffer);
+        view.setUint32(paddedLen - 8, bitLenHi, false);
+        view.setUint32(paddedLen - 4, bitLenLo, false);
+
+        let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+        let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+        const w = new Uint32Array(64);
+
+        for (let offset = 0; offset < paddedLen; offset += 64) {
+          for (let i = 0; i < 16; i++) {
+            w[i] = view.getUint32(offset + (i << 2), false);
+          }
+          for (let i = 16; i < 64; i++) {
+            const x = w[i - 15];
+            const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+            const y = w[i - 2];
+            const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+          }
+          let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+          for (let i = 0; i < 64; i++) {
+            const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+            const ch = (e & f) ^ ((~e) & g);
+            const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+            const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+            const maj = (a & b) ^ (a & c) ^ (b & c);
+            const temp2 = (S0 + maj) >>> 0;
+            h = g; g = f; f = e; e = (d + temp1) >>> 0;
+            d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+          }
+          h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+          h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+        }
+        const out = [h0, h1, h2, h3, h4, h5, h6, h7];
+        return out.map(v => v.toString(16).padStart(8, '0')).join('');
+      }
+
+      async function computeSHA256(uint8) {
+        if (window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === 'function') {
+          try {
+            const digest = await window.crypto.subtle.digest('SHA-256', uint8);
+            const arr = new Uint8Array(digest);
+            let hex = '';
+            for (let i = 0; i < arr.length; i++) {
+              hex += arr[i].toString(16).padStart(2, '0');
+            }
+            return hex;
+          } catch (_) {
+            // Fallback to pure JS SHA-256 if subtle rejects
+          }
+        }
+        return sha256PureJS(uint8);
+      }
+
+      function encodeUTF8(str) {
+        return new TextEncoder().encode(str);
+      }
+
+      /* Deterministic synthetic byte block generator for virtual big files (fast, zero 1.5GB RAM spike) */
+      function generateSyntheticChunkBytes(seedStr, chunkIndex, startByte, chunkByteSize) {
+        // Generate a deterministic 4096-byte representative binary payload incorporating exact byte offsets
+        const buf = new Uint8Array(4096);
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < seedStr.length; i++) {
+          h ^= seedStr.charCodeAt(i);
+          h = Math.imul(h, 16777619) >>> 0;
+        }
+        h ^= (chunkIndex * 2654435761) >>> 0;
+        h ^= (startByte & 0xffffffff) >>> 0;
+        h ^= (chunkByteSize >>> 0);
+        for (let i = 0; i < buf.length; i++) {
+          h ^= h << 13;
+          h ^= h >>> 17;
+          h ^= h << 5;
+          buf[i] = (h >>> 0) & 0xff;
+        }
+        return buf;
+      }
+
+      /* =========================================================================
+       * 2. FORMATTING & UTILITY HELPERS
+       * ========================================================================= */
+      const MB = 1024 * 1024;
+      const GB = 1024 * 1024 * 1024;
+      const LS_KEY = 'chunked_resumable_uploader_v1';
+
+      function formatBytes(bytes, decimals = 2) {
+        if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < MB) return `${(bytes / 1024).toFixed(1)} KB`;
+        if (bytes < GB) return `${(bytes / MB).toFixed(decimals)} MB`;
+        return `${(bytes / GB).toFixed(decimals)} GB`;
+      }
+
+      function formatHexOffset(bytes) {
+        return '0x' + Math.floor(bytes).toString(16).toUpperCase().padStart(8, '0');
+      }
+
+      function formatTimeMs(date = new Date()) {
+        const hh = String(date.getHours()).padStart(2, '0');
+        const mm = String(date.getMinutes()).padStart(2, '0');
+        const ss = String(date.getSeconds()).padStart(2, '0');
+        const ms = String(date.getMilliseconds()).padStart(3, '0');
+        return `${hh}:${mm}:${ss}.${ms}`;
+      }
+
+      function formatDuration(sec) {
+        if (!Number.isFinite(sec) || sec < 0) return '--:--';
+        if (sec < 60) return `00:${String(Math.ceil(sec)).padStart(2, '0')}`;
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+      }
+
+      function encodeBitmapHex(totalChunks, isSetFn) {
+        const byteCount = Math.ceil(totalChunks / 8);
+        const arr = new Uint8Array(byteCount);
+        for (let i = 0; i < totalChunks; i++) {
+          if (isSetFn(i)) {
+            arr[i >> 3] |= (1 << (7 - (i & 7)));
+          }
+        }
+        let hex = '';
+        for (let i = 0; i < arr.length; i++) {
+          hex += arr[i].toString(16).padStart(2, '0');
+        }
+        return hex;
+      }
+
+      function decodeBitmapHex(hex, totalChunks) {
+        const indices = [];
+        if (!hex || typeof hex !== 'string') return indices;
+        const byteCount = Math.min(Math.floor(hex.length / 2), Math.ceil(totalChunks / 8));
+        for (let b = 0; b < byteCount; b++) {
+          const val = parseInt(hex.slice(b * 2, b * 2 + 2), 16);
+          if (Number.isNaN(val)) continue;
+          for (let bit = 0; bit < 8; bit++) {
+            const idx = (b << 3) + bit;
+            if (idx >= totalChunks) break;
+            if (val & (1 << (7 - bit))) indices.push(idx);
+          }
+        }
+        return indices;
+      }
+
+      const STATUS_LABELS = {
+        PENDING: '待排队',
+        HASHING: '哈希计算中',
+        UPLOADING: '上传中',
+        SUCCESS: '上传成功',
+        INSTANT_HIT: '秒传命中',
+        RETRY_WAIT: '失败待重试',
+        FAILED: '彻底失败'
+      };
+
+      const SIM_PRESETS = {
+        50:   { name: 'sdk-debug-symbols-v2.8.tar.gz',   size: 50 * MB,   seed: 'sim-preset-50mb-v1' },
+        256:  { name: 'llm-lora-weights-fp16.safetensors', size: 256 * MB, seed: 'sim-preset-256mb-v1' },
+        512:  { name: 'prod-engine-core-v4.2.tar.zst',   size: 512 * MB,  seed: 'sim-preset-512mb-v1' },
+        1536: { name: 'lidar-pointcloud-2027q1.rosbag',  size: 1536 * MB, seed: 'sim-preset-1536mb-v1' }
+      };
+
+      const FAULT_REASONS = [
+        { code: 502, msg: 'HTTP 502 Bad Gateway (上游边缘节点瞬断)' },
+        { code: 504, msg: 'HTTP 504 Gateway Timeout (分片写入超时)' },
+        { code: 0,   msg: 'ERR_CONNECTION_RESET (TCP 链路重置丢包)' },
+        { code: 422, msg: 'HTTP 422 Checksum Mismatch (传输位翻转校验失败)' }
+      ];
+
+      /* =========================================================================
+       * 3. SIMULATED IN-MEMORY OBJECT STORAGE SERVER (Zero Network)
+       * ========================================================================= */
+      class MockObjectStorageServer {
+        constructor() {
+          // fingerprint -> Map<chunkIndex, { hash, size, uploadedAt }>
+          this.chunkStore = new Map();
+          // fingerprint -> receipt object
+          this.completedObjects = new Map();
+        }
+
+        getStoreKey(fp, chunkSize) {
+          return `${fp}::${chunkSize}`;
+        }
+
+        preflightCheck(fp, chunkSize, totalChunks) {
+          const key = this.getStoreKey(fp, chunkSize);
+          const completed = this.completedObjects.get(key) || null;
+          const map = this.chunkStore.get(key);
+          const uploadedIndices = [];
+          const hashes = {};
+          if (map) {
+            for (const [idx, rec] of map.entries()) {
+              if (idx >= 0 && idx < totalChunks) {
+                uploadedIndices.push(idx);
+                hashes[idx] = rec.hash;
+              }
+            }
+          }
+          return {
+            fileExists: Boolean(completed && uploadedIndices.length === totalChunks),
+            receipt: completed,
+            uploadedIndices,
+            hashes
+          };
+        }
+
+        storeChunk(fp, chunkSize, chunkIndex, hash, size) {
+          const key = this.getStoreKey(fp, chunkSize);
+          if (!this.chunkStore.has(key)) this.chunkStore.set(key, new Map());
+          this.chunkStore.get(key).set(chunkIndex, {
+            hash,
+            size,
+            uploadedAt: Date.now()
+          });
+        }
+
+        clearFile(fp, chunkSize) {
+          const key = this.getStoreKey(fp, chunkSize);
+          this.chunkStore.delete(key);
+          this.completedObjects.delete(key);
+        }
+
+        clearAll() {
+          this.chunkStore.clear();
+          this.completedObjects.clear();
+        }
+
+        getChunkCount(fp, chunkSize) {
+          const map = this.chunkStore.get(this.getStoreKey(fp, chunkSize));
+          return map ? map.size : 0;
+        }
+
+        verifyChunk(fp, chunkSize, chunkIndex, expectedHash) {
+          const map = this.chunkStore.get(this.getStoreKey(fp, chunkSize));
+          if (!map) return false;
+          const rec = map.get(chunkIndex);
+          return Boolean(rec && rec.hash === expectedHash);
+        }
+
+        commitObject(fp, chunkSize, receipt) {
+          const key = this.getStoreKey(fp, chunkSize);
+          this.completedObjects.set(key, receipt);
+        }
+      }
+
+      /* =========================================================================
+       * 4. LOCALSTORAGE PERSISTENCE LAYER
+       * ========================================================================= */
+      const CheckpointStore = {
+        loadAll() {
+          try {
+            const raw = localStorage.getItem(LS_KEY);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : {};
+          } catch (_) {
+            return {};
+          }
+        },
+        saveRecord(key, record) {
+          const all = this.loadAll();
+          all[key] = record;
+          const pruneTo = maxKeys => {
+            const keys = Object.keys(all).sort((a, b) => (all[a].updatedAt || 0) - (all[b].updatedAt || 0));
+            while (keys.length > maxKeys) {
+              delete all[keys.shift()];
+            }
+          };
+          pruneTo(6);
+          try {
+            localStorage.setItem(LS_KEY, JSON.stringify(all));
+          } catch (_) {
+            try {
+              pruneTo(1);
+              localStorage.setItem(LS_KEY, JSON.stringify(all));
+            } catch (_) {
+              // Private-mode or disabled localStorage fallback
+            }
+          }
+        },
+        getRecord(key) {
+          const all = this.loadAll();
+          return all[key] || null;
+        },
+        deleteRecord(key) {
+          try {
+            const all = this.loadAll();
+            delete all[key];
+            localStorage.setItem(LS_KEY, JSON.stringify(all));
+          } catch (_) {}
+        }
+      };
+
+      /* =========================================================================
+       * 5. APPLICATION STATE & ENGINE
+       * ========================================================================= */
+      const server = new MockObjectStorageServer();
+
+      const config = {
+        concurrency: 4,
+        bandwidthMBps: 64,
+        errorRatePct: 12,
+        maxRetries: 3,
+        expBackoff: true,
+        chunkSizeMB: 4,
+        isOffline: false
+      };
+
+      const state = {
+        taskStatus: 'READY', // READY | PREFLIGHT | UPLOADING | PAUSED | MERGING | COMPLETED | PARTIAL_FAILED
+        sourceType: 'SIM',   // SIM | REAL
+        simSizeMB: 512,
+        realFile: null,
+        fileName: SIM_PRESETS[512].name,
+        fileSize: SIM_PRESETS[512].size,
+        fileSeed: SIM_PRESETS[512].seed,
+        chunkSize: 4 * MB,
+        fingerprint: '',
+        chunks: [],
+        chunkEls: [],
+        pendingQueue: [],
+        workers: [],
+        forcedFaultBudget: 0,
+        matrixFilter: 'ALL',
+        logFilter: 'ALL',
+        autoScrollLog: true,
+        logs: [],
+        receipt: null,
+        // Timing & telemetry
+        sessionRunId: 0,
+        uploadStartedAt: null,
+        elapsedBeforePauseMs: 0,
+        lastTickTs: 0,
+        bytesInWindow: 0,
+        windowStartTs: 0,
+        currentSpeedMBps: 0,
+        totalRetryEvents: 0,
+        telemetry: [], // { tSec, speedMBps, progressPct, capMBps, marker?: { type, label } }
+        pendingMarker: null,
+        hoveredChunkIndex: -1,
+        hoverClientX: 0,
+        hoverClientY: 0
+      };
+
+      // Initialize 8 worker slots (slots 0..concurrency-1 enabled)
+      for (let i = 0; i < 8; i++) {
+        state.workers.push({
+          id: i + 1,
+          enabled: i < config.concurrency,
+          state: i < config.concurrency ? 'IDLE' : 'DISABLED',
+          chunkIndex: null,
+          progress: 0,
+          speedMBps: 0,
+          retryCount: 0,
+          phaseOffset: i * 1.17,
+          faultAtRatio: -1,
+          faultTriggered: false,
+          hashPromiseId: 0
+        });
+      }
+
+      /* =========================================================================
+       * 6. DOM REFERENCES
+       * ========================================================================= */
+      const $ = id => document.getElementById(id);
+      const dom = {
+        globalStatePill: $('globalStatePill'),
+        globalStateText: $('globalStateText'),
+        networkBadge: $('networkBadge'),
+        networkBadgeText: $('networkBadgeText'),
+        btnStartResume: $('btnStartResume'),
+        btnStartText: $('btnStartText'),
+        btnPause: $('btnPause'),
+        btnSimRefresh: $('btnSimRefresh'),
+        btnCancelReset: $('btnCancelReset'),
+
+        kpiSpeed: $('kpiSpeed'),
+        kpiProgressPct: $('kpiProgressPct'),
+        kpiEta: $('kpiEta'),
+        kpiProgressBar: $('kpiProgressBar'),
+        kpiBytes: $('kpiBytes'),
+        kpiChunksDone: $('kpiChunksDone'),
+        kpiSuccessCount: $('kpiSuccessCount'),
+        kpiSuccessBytes: $('kpiSuccessBytes'),
+        kpiAvgSpeed: $('kpiAvgSpeed'),
+        kpiInstantCount: $('kpiInstantCount'),
+        kpiInstantSaved: $('kpiInstantSaved'),
+        kpiInstantRatio: $('kpiInstantRatio'),
+        kpiRetryTotal: $('kpiRetryTotal'),
+        kpiBackoffNow: $('kpiBackoffNow'),
+        kpiBackoffMode: $('kpiBackoffMode'),
+        kpiFailedCount: $('kpiFailedCount'),
+        kpiFailedHint: $('kpiFailedHint'),
+        kpiElapsed: $('kpiElapsed'),
+        btnRetryAllFailed: $('btnRetryAllFailed'),
+
+        dropzone: $('dropzone'),
+        fileInput: $('fileInput'),
+        simSizeGroup: $('simSizeGroup'),
+        chunkSizeGroup: $('chunkSizeGroup'),
+        chunkCountHint: $('chunkCountHint'),
+        btnPreset40: $('btnPreset40'),
+        btnPreset100: $('btnPreset100'),
+        btnClearServer: $('btnClearServer'),
+        metaFileName: $('metaFileName'),
+        metaSourceTag: $('metaSourceTag'),
+        metaFileSize: $('metaFileSize'),
+        metaSlicePlan: $('metaSlicePlan'),
+        metaFingerprint: $('metaFingerprint'),
+        cpStatusText: $('cpStatusText'),
+        cpBitmapHex: $('cpBitmapHex'),
+        btnClearCheckpoint: $('btnClearCheckpoint'),
+
+        sliderConcurrency: $('sliderConcurrency'),
+        valConcurrency: $('valConcurrency'),
+        sliderBandwidth: $('sliderBandwidth'),
+        valBandwidth: $('valBandwidth'),
+        sliderErrorRate: $('sliderErrorRate'),
+        valErrorRate: $('valErrorRate'),
+        sliderMaxRetries: $('sliderMaxRetries'),
+        valMaxRetries: $('valMaxRetries'),
+        toggleBackoff: $('toggleBackoff'),
+        backoffScheduleText: $('backoffScheduleText'),
+        btnToggleOffline: $('btnToggleOffline'),
+        btnOfflineText: $('btnOfflineText'),
+        btnInject502: $('btnInject502'),
+
+        poolSummary: $('poolSummary'),
+        pipelineStepper: $('pipelineStepper'),
+        backoffStrip: $('backoffStrip'),
+        backoffChipList: $('backoffChipList'),
+        workerGrid: $('workerGrid'),
+
+        legendBar: $('legendBar'),
+        chunkMatrix: $('chunkMatrix'),
+        chunkPopover: $('chunkPopover'),
+
+        mergePanel: $('mergePanel'),
+        mergePhaseBadge: $('mergePhaseBadge'),
+        mergeStandbyView: $('mergeStandbyView'),
+        serverStoreSummary: $('serverStoreSummary'),
+        mergeProgressView: $('mergeProgressView'),
+        mergeCurrentText: $('mergeCurrentText'),
+        mergePctText: $('mergePctText'),
+        mergeBarFill: $('mergeBarFill'),
+        mergeReceiptView: $('mergeReceiptView'),
+        receiptSummaryTag: $('receiptSummaryTag'),
+        receiptGrid: $('receiptGrid'),
+        btnTestInstantReupload: $('btnTestInstantReupload'),
+        btnCopyReceipt: $('btnCopyReceipt'),
+
+        chartWrap: $('chartWrap'),
+        telemetryCanvas: $('telemetryCanvas'),
+        chartTooltip: $('chartTooltip'),
+
+        logFilterGroup: $('logFilterGroup'),
+        logStream: $('logStream'),
+        logCountText: $('logCountText'),
+        btnToggleAutoScroll: $('btnToggleAutoScroll'),
+        btnExportLogTxt: $('btnExportLogTxt'),
+        btnExportLogJson: $('btnExportLogJson'),
+        btnClearLog: $('btnClearLog'),
+
+        reloadOverlay: $('reloadOverlay'),
+        reloadOverlayMsg: $('reloadOverlayMsg'),
+        toast: $('toast')
+      };
+
+      let toastTimer = null;
+      function showToast(msg) {
+        dom.toast.textContent = msg;
+        dom.toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => dom.toast.classList.remove('show'), 2400);
+      }
+
+      /* =========================================================================
+       * 7. STRUCTURED EVENT LOGGING
+       * ========================================================================= */
+      const MAX_LOGS = 600;
+
+      function addLog(level, chunkIdx, message) {
+        const entry = {
+          id: state.logs.length + 1,
+          ts: formatTimeMs(new Date()),
+          iso: new Date().toISOString(),
+          level, // STATE | HASH | NET | WARN | ERROR
+          chunk: chunkIdx !== null && chunkIdx !== undefined ? `#${String(chunkIdx).padStart(4, '0')}` : 'SYS',
+          message
+        };
+        state.logs.push(entry);
+        if (state.logs.length > MAX_LOGS) {
+          state.logs.shift();
+          if (dom.logStream.firstChild && state.logFilter === 'ALL') {
+            dom.logStream.removeChild(dom.logStream.firstChild);
+          }
+        }
+        if (state.logFilter === 'ALL' || state.logFilter === level) {
+          appendLogRow(entry);
+        }
+        dom.logCountText.textContent = `${state.logs.length} 条`;
+      }
+
+      function appendLogRow(entry) {
+        const row = document.createElement('div');
+        row.className = 'log-row';
+        const tsSpan = document.createElement('span');
+        tsSpan.className = 'log-ts';
+        tsSpan.textContent = entry.ts;
+
+        const lvlSpan = document.createElement('span');
+        lvlSpan.className = 'log-lvl';
+        lvlSpan.dataset.lvl = entry.level;
+        lvlSpan.textContent = entry.level;
+
+        const chkSpan = document.createElement('span');
+        chkSpan.className = 'log-chunk';
+        chkSpan.textContent = entry.chunk;
+
+        const msgSpan = document.createElement('span');
+        msgSpan.className = 'log-msg';
+        msgSpan.textContent = entry.message;
+
+        row.append(tsSpan, lvlSpan, chkSpan, msgSpan);
+        dom.logStream.appendChild(row);
+        if (state.autoScrollLog) {
+          dom.logStream.scrollTop = dom.logStream.scrollHeight;
+        }
+      }
+
+      function rerenderLogs() {
+        const frag = document.createDocumentFragment();
+        const filtered = state.logFilter === 'ALL'
+          ? state.logs
+          : state.logs.filter(l => l.level === state.logFilter);
+        for (const entry of filtered) {
+          const row = document.createElement('div');
+          row.className = 'log-row';
+          row.innerHTML = `<span class="log-ts"></span><span class="log-lvl" data-lvl="${entry.level}"></span><span class="log-chunk"></span><span class="log-msg"></span>`;
+          row.children[0].textContent = entry.ts;
+          row.children[1].textContent = entry.level;
+          row.children[2].textContent = entry.chunk;
+          row.children[3].textContent = entry.message;
+          frag.appendChild(row);
+        }
+        dom.logStream.innerHTML = '';
+        dom.logStream.appendChild(frag);
+        dom.logCountText.textContent = `${filtered.length} / ${state.logs.length} 条`;
+        if (state.autoScrollLog) {
+          dom.logStream.scrollTop = dom.logStream.scrollHeight;
+        }
+      }
+
+      function pushChunkLog(chunk, text) {
+        chunk.logs.push(`${formatTimeMs()} ${text}`);
+        if (chunk.logs.length > 6) chunk.logs.shift();
+      }
+
+      /* =========================================================================
+       * 8. FILE FINGERPRINTING & SLICING ENGINE
+       * ========================================================================= */
+      async function computeFileFingerprint(sourceType, realFile, name, size, seed) {
+        if (sourceType === 'REAL' && realFile) {
+          // Real industrial sampled SHA-256 over head (64KB) + mid (64KB) + tail (64KB) + metadata via Blob.slice()
+          const sampleSize = 65536;
+          const head = new Uint8Array(await realFile.slice(0, Math.min(size, sampleSize)).arrayBuffer());
+          const midStart = Math.max(0, Math.floor(size / 2) - Math.floor(sampleSize / 2));
+          const mid = new Uint8Array(await realFile.slice(midStart, Math.min(size, midStart + sampleSize)).arrayBuffer());
+          const tailStart = Math.max(0, size - sampleSize);
+          const tail = new Uint8Array(await realFile.slice(tailStart, size).arrayBuffer());
+          const meta = encodeUTF8(`${realFile.name}|${realFile.size}|${realFile.lastModified}`);
+          const combined = new Uint8Array(meta.length + head.length + mid.length + tail.length);
+          let off = 0;
+          combined.set(meta, off); off += meta.length;
+          combined.set(head, off); off += head.length;
+          combined.set(mid, off);  off += mid.length;
+          combined.set(tail, off);
+          return await computeSHA256(combined);
+        }
+        return await computeSHA256(encodeUTF8(`${seed}|${name}|${size}`));
+      }
+
+      function createChunkObject(index, start, end) {
+        return {
+          index,
+          start,
+          end,
+          size: end - start,
+          status: 'PENDING', // PENDING | HASHING | UPLOADING | SUCCESS | INSTANT_HIT | RETRY_WAIT | FAILED
+          uploadedBytes: 0,
+          hash: '',
+          hashMs: 0,
+          transferMs: 0,
+          startedAt: 0,
+          retryCount: 0,
+          retryAt: 0,
+          lastError: '',
+          workerId: null,
+          logs: [`${formatTimeMs()} 切片就绪 [${formatBytes(start)} - ${formatBytes(end)}]`]
+        };
+      }
+
+      function checkpointStorageKey() {
+        return `${state.fingerprint}::${state.chunkSize}`;
+      }
+
+      function persistCheckpoint() {
+        if (!state.fingerprint || !state.chunks.length) return;
+        const doneChunks = [];
+        const chunkHashes = {};
+        for (const c of state.chunks) {
+          if (c.status === 'SUCCESS' || c.status === 'INSTANT_HIT') {
+            doneChunks.push(c.index);
+            if (c.hash) chunkHashes[c.index] = c.hash;
+          }
+        }
+        const bitmapHex = encodeBitmapHex(
+          state.chunks.length,
+          i => state.chunks[i].status === 'SUCCESS' || state.chunks[i].status === 'INSTANT_HIT'
+        );
+        CheckpointStore.saveRecord(checkpointStorageKey(), {
+          fp: state.fingerprint,
+          fileName: state.fileName,
+          fileSize: state.fileSize,
+          chunkSize: state.chunkSize,
+          totalChunks: state.chunks.length,
+          doneCount: doneChunks.length,
+          bitmapHex,
+          chunkHashes,
+          updatedAt: Date.now()
+        });
+        updateCheckpointUI(doneChunks.length, bitmapHex);
+      }
+
+      function updateCheckpointUI(doneCount, bitmapHex) {
+        const total = state.chunks.length;
+        dom.cpStatusText.textContent = `${doneCount}/${total} 已持久化`;
+        const preview = bitmapHex ? `0x${bitmapHex.slice(0, 28)}${bitmapHex.length > 28 ? '…' : ''}` : '0x00000000';
+        dom.cpBitmapHex.textContent = `BITMAP (${Math.ceil(total / 8)}B): ${preview}`;
+      }
+
+      async function initializeTask(options = {}) {
+        const {
+          sourceType = state.sourceType,
+          realFile = state.realFile,
+          simSizeMB = state.simSizeMB,
+          chunkSizeMB = config.chunkSizeMB,
+          preserveServer = true,
+          restoreCheckpoint = true,
+          quiet = false
+        } = options;
+
+        // Abort any in-progress session
+        state.sessionRunId++;
+        stopWorkersHard();
+
+        state.sourceType = sourceType;
+        state.realFile = sourceType === 'REAL' ? realFile : null;
+        state.simSizeMB = simSizeMB;
+        config.chunkSizeMB = chunkSizeMB;
+        state.chunkSize = chunkSizeMB * MB;
+
+        if (sourceType === 'REAL' && realFile) {
+          state.fileName = realFile.name;
+          state.fileSize = Math.max(1, realFile.size);
+          state.fileSeed = `real-${realFile.name}-${realFile.size}-${realFile.lastModified}`;
+        } else {
+          const preset = SIM_PRESETS[simSizeMB] || SIM_PRESETS[512];
+          state.fileName = preset.name;
+          state.fileSize = preset.size;
+          state.fileSeed = preset.seed;
+        }
+
+        // Compute real fingerprint
+        dom.metaFingerprint.textContent = '计算 SHA-256 指纹中...';
+        const fpStart = performance.now();
+        state.fingerprint = await computeFileFingerprint(
+          state.sourceType,
+          state.realFile,
+          state.fileName,
+          state.fileSize,
+          state.fileSeed
+        );
+        const fpMs = (performance.now() - fpStart).toFixed(1);
+
+        if (!preserveServer) {
+          server.clearFile(state.fingerprint, state.chunkSize);
+        }
+
+        // Slice file into chunks
+        const totalChunks = Math.max(1, Math.ceil(state.fileSize / state.chunkSize));
+        state.chunks = new Array(totalChunks);
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * state.chunkSize;
+          const end = Math.min(start + state.chunkSize, state.fileSize);
+          state.chunks[i] = createChunkObject(i, start, end);
+        }
+
+        // Reset session metrics
+        state.taskStatus = 'READY';
+        state.pendingQueue = [];
+        state.receipt = null;
+        state.uploadStartedAt = null;
+        state.elapsedBeforePauseMs = 0;
+        state.bytesInWindow = 0;
+        state.currentSpeedMBps = 0;
+        state.totalRetryEvents = 0;
+        state.forcedFaultBudget = 0;
+        state.telemetry = [{ tSec: 0, speedMBps: 0, progressPct: 0, capMBps: config.bandwidthMBps }];
+        state.matrixFilter = 'ALL';
+
+        // Reconcile with localStorage checkpoint & simulated server
+        let restoredFromLS = 0;
+        if (restoreCheckpoint) {
+          const rec = CheckpointStore.getRecord(checkpointStorageKey());
+          if (rec && rec.totalChunks === totalChunks && rec.bitmapHex) {
+            const restoredIdx = decodeBitmapHex(rec.bitmapHex, totalChunks);
+            for (const idx of restoredIdx) {
+              const c = state.chunks[idx];
+              const hash = (rec.chunkHashes && rec.chunkHashes[idx])
+                || await computeSyntheticOrCachedHash(c);
+              c.hash = hash;
+              c.status = 'INSTANT_HIT';
+              c.uploadedBytes = c.size;
+              pushChunkLog(c, '从 localStorage 断点位图恢复 (秒传跳过)');
+              // Ensure mock server reflects persisted chunks as already on storage
+              server.storeChunk(state.fingerprint, state.chunkSize, idx, hash, c.size);
+              restoredFromLS++;
+            }
+          }
+        }
+
+        // Queue remaining pending chunks
+        for (let i = 0; i < totalChunks; i++) {
+          if (state.chunks[i].status === 'PENDING') {
+            state.pendingQueue.push(i);
+          }
+        }
+
+        // Update UI
+        updateSourceSelectorsUI();
+        updateMetaCardUI();
+        buildChunkMatrixDOM();
+        renderWorkerCards();
+        updateMergePanelUI('STANDBY');
+        updateLegendActiveUI();
+        updateAllMetricsUI();
+        drawTelemetryChart();
+
+        const initBitmap = encodeBitmapHex(totalChunks, i => state.chunks[i].status === 'SUCCESS' || state.chunks[i].status === 'INSTANT_HIT');
+        updateCheckpointUI(restoredFromLS, initBitmap);
+
+        if (!quiet) {
+          addLog('STATE', null,
+            `任务初始化: ${state.fileName} (${formatBytes(state.fileSize)}) → 切片 ${totalChunks} 块 × ${chunkSizeMB} MB，指纹 ${state.fingerprint.slice(0, 12)}… (${fpMs}ms)`
+          );
+          if (restoredFromLS > 0) {
+            addLog('HASH', null,
+              `命中 localStorage 持久化断点位图: 恢复 ${restoredFromLS}/${totalChunks} 片 (${((restoredFromLS / totalChunks) * 100).toFixed(1)}%)，启动时自动跳过重传`
+            );
+          }
+        }
+      }
+
+      async function computeSyntheticOrCachedHash(chunk) {
+        if (state.sourceType === 'REAL' && state.realFile) {
+          const blob = state.realFile.slice(chunk.start, chunk.end);
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          return await computeSHA256(buf);
+        }
+        const synth = generateSyntheticChunkBytes(state.fileSeed, chunk.index, chunk.start, chunk.size);
+        return await computeSHA256(synth);
+      }
+
+      /* =========================================================================
+       * 9. PRESET SCENARIOS (40% BREAKPOINT / 100% INSTANT HIT)
+       * ========================================================================= */
+      async function applyPresetUploadedRatio(ratio) {
+        const wasRunning = state.taskStatus === 'UPLOADING' || state.taskStatus === 'MERGING';
+        if (wasRunning) {
+          state.sessionRunId++;
+          stopWorkersHard();
+        }
+        const total = state.chunks.length;
+        const targetCount = ratio >= 1 ? total : Math.max(1, Math.round(total * ratio));
+
+        // Reset chunks first
+        server.clearFile(state.fingerprint, state.chunkSize);
+        state.receipt = null;
+        state.pendingQueue = [];
+        state.elapsedBeforePauseMs = 0;
+        state.uploadStartedAt = null;
+        state.totalRetryEvents = 0;
+        state.currentSpeedMBps = 0;
+
+        // Pick realistic pattern: contiguous prefix (~75% of target) + scattered verified chunks (~25% of target)
+        const preloadedSet = new Set();
+        if (ratio >= 1) {
+          for (let i = 0; i < total; i++) preloadedSet.add(i);
+        } else {
+          const prefixLen = Math.floor(targetCount * 0.72);
+          for (let i = 0; i < prefixLen; i++) preloadedSet.add(i);
+          let cursor = prefixLen + 1;
+          while (preloadedSet.size < targetCount && cursor < total) {
+            preloadedSet.add(cursor);
+            cursor += 2;
+          }
+          for (let i = 0; preloadedSet.size < targetCount && i < total; i++) {
+            preloadedSet.add(i);
+          }
+        }
+
+        // Pre-populate server chunk store + deterministic hashes
+        for (let i = 0; i < total; i++) {
+          const c = state.chunks[i];
+          c.uploadedBytes = 0;
+          c.retryCount = 0;
+          c.retryAt = 0;
+          c.lastError = '';
+          c.workerId = null;
+          c.hashMs = 0;
+          c.transferMs = 0;
+          c.status = 'PENDING';
+          c.logs = [`${formatTimeMs()} 场景初始化就绪`];
+
+          if (preloadedSet.has(i)) {
+            const synth = generateSyntheticChunkBytes(state.fileSeed, i, c.start, c.size);
+            const h = sha256PureJS(synth.subarray(0, 256)); // instant deterministic digest for preset seeding
+            server.storeChunk(state.fingerprint, state.chunkSize, i, h, c.size);
+            c.hash = h;
+          }
+          state.pendingQueue.push(i);
+          syncChunkTileDOM(i);
+        }
+
+        // Also seed localStorage bitmap for realistic breakpoint state
+        const bitmapHex = encodeBitmapHex(total, i => preloadedSet.has(i));
+        const seededHashes = {};
+        for (const idx of preloadedSet) seededHashes[idx] = state.chunks[idx].hash;
+        CheckpointStore.saveRecord(checkpointStorageKey(), {
+          fp: state.fingerprint,
+          fileName: state.fileName,
+          fileSize: state.fileSize,
+          chunkSize: state.chunkSize,
+          totalChunks: total,
+          doneCount: preloadedSet.size,
+          bitmapHex,
+          chunkHashes: seededHashes,
+          updatedAt: Date.now()
+        });
+        updateCheckpointUI(preloadedSet.size, bitmapHex);
+
+        state.taskStatus = 'READY';
+        state.telemetry = [{ tSec: 0, speedMBps: 0, progressPct: 0, capMBps: config.bandwidthMBps }];
+        updateMergePanelUI('STANDBY');
+        renderWorkerCards();
+        updateAllMetricsUI();
+        drawTelemetryChart();
+
+        const pctLabel = Math.round((preloadedSet.size / total) * 100);
+        addLog('STATE', null,
+          `已注入「服务端预存 ${pctLabel}%」场景 (${preloadedSet.size}/${total} 片已在对象存储就绪) — 点击「开始上传」或自动预检即可触发秒传与断点续传！`
+        );
+        showToast(`已载入 ${pctLabel}% 预存场景，立即开始秒传预检...`);
+
+        // Automatically kick off preflight + upload so one click demonstrates Instant Hit & Resume immediately!
+        await startOrResumeUpload();
+      }
+
+      /* =========================================================================
+       * 10. CONCURRENCY POOL STATE MACHINE & UPLOAD EXECUTION
+       * ========================================================================= */
+      function stopWorkersHard() {
+        for (const w of state.workers) {
+          if (w.chunkIndex !== null) {
+            const c = state.chunks[w.chunkIndex];
+            if (c && (c.status === 'HASHING' || c.status === 'UPLOADING')) {
+              c.status = 'PENDING';
+              c.uploadedBytes = 0;
+              c.workerId = null;
+              pushChunkLog(c, '任务暂停/中断，退回待调度队列');
+              syncChunkTileDOM(c.index);
+              if (!state.pendingQueue.includes(c.index)) {
+                state.pendingQueue.unshift(c.index);
+              }
+            }
+          }
+          w.chunkIndex = null;
+          w.progress = 0;
+          w.speedMBps = 0;
+          w.retryCount = 0;
+          w.hashPromiseId++;
+          w.state = w.enabled ? 'IDLE' : 'DISABLED';
+        }
+      }
+
+      async function startOrResumeUpload() {
+        if (state.taskStatus === 'UPLOADING' || state.taskStatus === 'PREFLIGHT' || state.taskStatus === 'MERGING') {
+          return;
+        }
+        if (state.taskStatus === 'PARTIAL_FAILED') {
+          retryAllFailedChunks();
+          return;
+        }
+        if (state.taskStatus === 'COMPLETED') {
+          // Re-run against already uploaded server object -> 100% Instant Hit!
+          for (const c of state.chunks) {
+            c.status = 'PENDING';
+            c.uploadedBytes = 0;
+            c.retryCount = 0;
+            c.retryAt = 0;
+            c.backoffRemainingMs = 0;
+            c.lastError = '';
+            c.workerId = null;
+            syncChunkTileDOM(c.index);
+          }
+          state.pendingQueue = state.chunks.map(c => c.index);
+          state.elapsedBeforePauseMs = 0;
+          state.totalRetryEvents = 0;
+          state.telemetry = [{ tSec: 0, speedMBps: 0, progressPct: 0, capMBps: config.bandwidthMBps }];
+          state.receipt = null;
+        }
+
+        const wasPaused = state.taskStatus === 'PAUSED';
+        const runId = ++state.sessionRunId;
+        state.taskStatus = 'PREFLIGHT';
+        state.uploadStartedAt = performance.now();
+        state.lastTickTs = performance.now();
+        state.windowStartTs = performance.now();
+        state.bytesInWindow = 0;
+
+        // Restore any frozen backoff timers from paused state
+        if (wasPaused) {
+          const resumeNow = performance.now();
+          for (const c of state.chunks) {
+            if (c.status === 'RETRY_WAIT' && c.backoffRemainingMs > 0) {
+              c.retryAt = resumeNow + c.backoffRemainingMs;
+              c.backoffRemainingMs = 0;
+            }
+          }
+        }
+        updateAllMetricsUI();
+
+        addLog('STATE', null, `发起秒传/断点预检握手 POST /api/uploads/preflight (fp=${state.fingerprint.slice(0, 12)}…)`);
+
+        // Short visual preflight sweep (140ms) to reveal protocol handshake
+        await delay(140);
+        if (runId !== state.sessionRunId) return;
+
+        // Check server preflight
+        const pre = server.preflightCheck(state.fingerprint, state.chunkSize, state.chunks.length);
+        let instantCount = 0;
+        if (pre.uploadedIndices.length > 0) {
+          for (const idx of pre.uploadedIndices) {
+            const c = state.chunks[idx];
+            if (c && c.status !== 'SUCCESS' && c.status !== 'INSTANT_HIT') {
+              c.status = 'INSTANT_HIT';
+              c.uploadedBytes = c.size;
+              c.hash = pre.hashes[idx] || c.hash;
+              c.transferMs = 1;
+              pushChunkLog(c, '服务端预检命中已存在分片 → 秒传跳过 (0 字节传输)');
+              syncChunkTileDOM(idx);
+              instantCount++;
+            }
+          }
+          // Rebuild pendingQueue without already completed chunks
+          state.pendingQueue = state.chunks
+            .filter(c => c.status === 'PENDING')
+            .map(c => c.index);
+        }
+
+        if (instantCount > 0) {
+          const savedBytes = instantCount * state.chunkSize;
+          addLog('HASH', null,
+            `秒传预检命中 ${instantCount} 片 (节省流量 ~${formatBytes(Math.min(savedBytes, state.fileSize))})，剩余 ${state.pendingQueue.length} 片进入并发调度池`
+          );
+          persistCheckpoint();
+        } else {
+          addLog('STATE', null, `预检完成: 待传 ${state.pendingQueue.length} 片，启动 ${config.concurrency} 路并发 Worker`);
+        }
+
+        // Record initial post-preflight progress sample
+        pushTelemetrySample(performance.now(), { type: 'START', label: instantCount > 0 ? `秒传 ${instantCount} 片` : (wasPaused ? '继续上传' : '开始上传') });
+
+        // Check if 100% already hit!
+        if (isAllChunksDone()) {
+          await runServerMergeAndVerify(runId);
+          return;
+        }
+
+        state.taskStatus = 'UPLOADING';
+        updateAllMetricsUI();
+        dispatchWorkers();
+      }
+
+      function pauseUpload() {
+        if (state.taskStatus !== 'UPLOADING' && state.taskStatus !== 'PREFLIGHT') return;
+        const pauseNow = performance.now();
+        state.sessionRunId++;
+        if (state.uploadStartedAt !== null) {
+          state.elapsedBeforePauseMs += pauseNow - state.uploadStartedAt;
+          state.uploadStartedAt = null;
+        }
+        stopWorkersHard();
+        // Freeze remaining backoff duration for any RETRY_WAIT chunks
+        for (const c of state.chunks) {
+          if (c.status === 'RETRY_WAIT') {
+            c.backoffRemainingMs = Math.max(200, c.retryAt - pauseNow);
+          }
+        }
+        state.taskStatus = 'PAUSED';
+        state.currentSpeedMBps = 0;
+        persistCheckpoint();
+        pushTelemetrySample(pauseNow, { type: 'PAUSE', label: '暂停' });
+        addLog('STATE', null, `任务已暂停，当前断点位图已持久化至 localStorage (${countCompletedChunks()}/${state.chunks.length} 片已完成)`);
+        renderWorkerCards();
+        updateBackoffStripUI(pauseNow);
+        updateAllMetricsUI();
+        drawTelemetryChart();
+      }
+
+      async function cancelAndResetTask() {
+        state.sessionRunId++;
+        stopWorkersHard();
+        CheckpointStore.deleteRecord(checkpointStorageKey());
+        server.clearFile(state.fingerprint, state.chunkSize);
+        addLog('WARN', null, '任务已取消并重置，已清除本次任务的断点缓存与临时服务端分片');
+        await initializeTask({ preserveServer: false, restoreCheckpoint: false, quiet: true });
+        showToast('任务已重置为初始状态');
+      }
+
+      async function simulatePageRefreshRestore() {
+        const wasUploading = state.taskStatus === 'UPLOADING';
+        // 1. Persist exact current bitmap
+        persistCheckpoint();
+        const savedCount = countCompletedChunks();
+
+        // 2. Abort runtime memory state (simulating browser tab reload)
+        state.sessionRunId++;
+        if (state.uploadStartedAt !== null) {
+          state.elapsedBeforePauseMs += performance.now() - state.uploadStartedAt;
+          state.uploadStartedAt = null;
+        }
+        stopWorkersHard();
+
+        dom.reloadOverlayMsg.textContent = `已写入 ${savedCount}/${state.chunks.length} 片位图至 localStorage，正在销毁内存上下文并冷启动重建...`;
+        dom.reloadOverlay.classList.add('active');
+        await delay(520);
+
+        // 3. Reconstruct task purely from persisted localStorage + server reconciliation
+        await initializeTask({
+          preserveServer: true,
+          restoreCheckpoint: true,
+          quiet: true
+        });
+        dom.reloadOverlay.classList.remove('active');
+
+        const restoredNow = countCompletedChunks();
+        addLog('STATE', null,
+          `[模拟页面刷新恢复] 内存状态已重建 → 从 localStorage 恢复断点位图 ${restoredNow}/${state.chunks.length} 片，零进度丢失！`
+        );
+        showToast(`刷新恢复成功：保留 ${restoredNow}/${state.chunks.length} 片断点进度`);
+
+        if (wasUploading && restoredNow < state.chunks.length) {
+          await startOrResumeUpload();
+        }
+      }
+
+      /* =========================================================================
+       * 11. DYNAMIC WORKER DISPATCHER (1–8 Hot Scale-Up & Graceful Drain)
+       * ========================================================================= */
+      function setConcurrency(newVal) {
+        const prev = config.concurrency;
+        config.concurrency = newVal;
+        dom.valConcurrency.textContent = `${newVal} 路并发`;
+
+        for (let i = 0; i < 8; i++) {
+          const w = state.workers[i];
+          const shouldEnable = i < newVal;
+          w.enabled = shouldEnable;
+          if (shouldEnable && w.state === 'DISABLED') {
+            w.state = 'IDLE';
+          } else if (!shouldEnable) {
+            if (w.chunkIndex !== null) {
+              w.state = 'DRAINING'; // Gracefully finish in-flight chunk then park
+            } else {
+              w.state = 'DISABLED';
+            }
+          }
+        }
+
+        if (prev !== newVal) {
+          addLog('STATE', null,
+            `并发池动态${newVal > prev ? '扩容' : '缩容'}: ${prev} → ${newVal} 路 Worker${newVal < prev ? ' (多余活跃槽位平滑排空中)' : ''}`
+          );
+        }
+        if (state.taskStatus === 'UPLOADING') {
+          dispatchWorkers();
+        }
+        renderWorkerCards();
+        updatePoolSummaryUI();
+      }
+
+      function dispatchWorkers() {
+        if (state.taskStatus !== 'UPLOADING') return;
+
+        for (const w of state.workers) {
+          if (!w.enabled) continue;
+          if (w.state !== 'IDLE' || w.chunkIndex !== null) continue;
+          if (state.pendingQueue.length === 0) break;
+
+          const chunkIndex = state.pendingQueue.shift();
+          const chunk = state.chunks[chunkIndex];
+          if (!chunk || chunk.status === 'SUCCESS' || chunk.status === 'INSTANT_HIT') {
+            continue;
+          }
+          assignChunkToWorker(w, chunk);
+        }
+        renderWorkerCards();
+        updatePoolSummaryUI();
+        checkTaskCompletionOrPartialFail();
+      }
+
+      async function assignChunkToWorker(worker, chunk) {
+        const runId = state.sessionRunId;
+        const hashId = ++worker.hashPromiseId;
+        worker.chunkIndex = chunk.index;
+        worker.state = worker.enabled ? 'HASHING' : 'DRAINING';
+        worker.progress = 0;
+        worker.speedMBps = 0;
+        worker.retryCount = chunk.retryCount;
+        worker.faultTriggered = false;
+
+        chunk.workerId = worker.id;
+        chunk.status = 'HASHING';
+        chunk.uploadedBytes = 0;
+        pushChunkLog(chunk, `Worker #${worker.id} 接管，开始计算 SHA-256`);
+        syncChunkTileDOM(chunk.index);
+        renderWorkerCards();
+
+        const hashStart = performance.now();
+        let digest = chunk.hash;
+        if (!digest) {
+          if (state.sourceType === 'REAL' && state.realFile) {
+            // Truly invoke Blob.slice() & read local file binary bytes
+            const blob = state.realFile.slice(chunk.start, chunk.end);
+            const ab = await blob.arrayBuffer();
+            digest = await computeSHA256(new Uint8Array(ab));
+            pushChunkLog(chunk, `Blob.slice(${chunk.start}, ${chunk.end}) 读取 ${ab.byteLength.toLocaleString()} B`);
+          } else {
+            const bytes = generateSyntheticChunkBytes(state.fileSeed, chunk.index, chunk.start, chunk.size);
+            digest = await computeSHA256(bytes);
+          }
+        }
+        const realHashMs = performance.now() - hashStart;
+
+        // Keep brief perceptible purple hashing phase (~90ms) so heatmap & worker cards clearly show SHA-256 stage
+        const minVisualMs = state.chunks.length > 400 ? 35 : 95;
+        if (realHashMs < minVisualMs) {
+          await delay(minVisualMs - realHashMs);
+        }
+
+        if (runId !== state.sessionRunId || hashId !== worker.hashPromiseId) return;
+
+        chunk.hash = digest;
+        chunk.hashMs = Math.max(1, Math.round(realHashMs));
+        pushChunkLog(chunk, `SHA-256 完成 (${chunk.hashMs}ms): ${digest.slice(0, 12)}…`);
+
+        // Secondary chunk-level deduplication / Instant Hit check by exact content hash
+        if (server.verifyChunk(state.fingerprint, state.chunkSize, chunk.index, digest)) {
+          chunk.status = 'INSTANT_HIT';
+          chunk.uploadedBytes = chunk.size;
+          chunk.transferMs = 1;
+          chunk.workerId = null;
+          pushChunkLog(chunk, '内容哈希二次校验命中服务端 → 秒传跳过');
+          addLog('HASH', chunk.index, `W-${worker.id} 指纹二次命中秒传 (${digest.slice(0, 10)}…)`);
+          syncChunkTileDOM(chunk.index);
+          persistCheckpoint();
+          releaseWorker(worker);
+          dispatchWorkers();
+          return;
+        }
+
+        // Transition to UPLOADING
+        chunk.status = 'UPLOADING';
+        chunk.startedAt = performance.now();
+        worker.state = worker.enabled ? 'UPLOADING' : 'DRAINING';
+
+        // Decide fault injection trigger point for this attempt
+        const roll = Math.random() * 100;
+        if (config.isOffline) {
+          worker.faultAtRatio = 0.05;
+        } else if (state.forcedFaultBudget > 0) {
+          state.forcedFaultBudget--;
+          worker.faultAtRatio = 0.28 + Math.random() * 0.35;
+          worker.forcedReason = FAULT_REASONS[0];
+        } else if (roll < config.errorRatePct) {
+          worker.faultAtRatio = 0.22 + Math.random() * 0.65;
+          worker.forcedReason = null;
+        } else {
+          worker.faultAtRatio = -1;
+          worker.forcedReason = null;
+        }
+
+        pushChunkLog(chunk, `开始分片上传 (W-${worker.id}, 尝试 #${chunk.retryCount + 1})`);
+        syncChunkTileDOM(chunk.index);
+        renderWorkerCards();
+      }
+
+      function releaseWorker(worker) {
+        worker.chunkIndex = null;
+        worker.progress = 0;
+        worker.speedMBps = 0;
+        worker.retryCount = 0;
+        worker.faultAtRatio = -1;
+        worker.faultTriggered = false;
+        worker.state = worker.enabled ? 'IDLE' : 'DISABLED';
+      }
+
+      function handleChunkTransferFailure(worker, chunk, reasonObj) {
+        const reason = reasonObj || FAULT_REASONS[Math.floor(Math.random() * FAULT_REASONS.length)];
+        chunk.lastError = reason.msg;
+        chunk.workerId = null;
+        chunk.uploadedBytes = 0;
+        releaseWorker(worker);
+
+        if (chunk.retryCount < config.maxRetries) {
+          chunk.retryCount++;
+          state.totalRetryEvents++;
+          const delayMs = config.expBackoff
+            ? 1000 * Math.pow(2, chunk.retryCount - 1) // 1s -> 2s -> 4s -> 8s -> 16s -> 32s
+            : 500;
+          chunk.retryAt = performance.now() + delayMs;
+          chunk.status = 'RETRY_WAIT';
+          const delaySec = (delayMs / 1000).toFixed(1);
+          pushChunkLog(chunk, `失败: ${reason.msg} → 退避 ${delaySec}s 后第 ${chunk.retryCount}/${config.maxRetries} 次重传`);
+          addLog('WARN', chunk.index, `${reason.msg} → 进入${config.expBackoff ? '指数退避' : '固定退避'} ${delaySec}s (重试 ${chunk.retryCount}/${config.maxRetries})`);
+        } else {
+          chunk.status = 'FAILED';
+          chunk.retryAt = 0;
+          pushChunkLog(chunk, `彻底失败 (已达最大重试 ${config.maxRetries} 次): ${reason.msg}`);
+          addLog('ERROR', chunk.index, `彻底失败 (${reason.msg})，已耗尽 ${config.maxRetries} 次重试 — 点击热力图红块可单独重传`);
+        }
+
+        syncChunkTileDOM(chunk.index);
+        renderWorkerCards();
+        updateAllMetricsUI();
+        dispatchWorkers();
+      }
+
+      function triggerSingleChunkRetry(chunkIndex) {
+        const chunk = state.chunks[chunkIndex];
+        if (!chunk) return;
+        if (chunk.status !== 'FAILED' && chunk.status !== 'RETRY_WAIT') return;
+
+        const wasWait = chunk.status === 'RETRY_WAIT';
+        if (!wasWait) {
+          chunk.retryCount = 0;
+        }
+        chunk.retryAt = 0;
+        chunk.lastError = '';
+        chunk.uploadedBytes = 0;
+        chunk.status = 'PENDING';
+        pushChunkLog(chunk, wasWait ? '手动跳过退避倒计时，立即插队重传' : '用户点击失败分片，单独触发重传');
+        addLog('STATE', chunk.index, wasWait ? '手动跳过退避倒计时，立即重新调度' : '手动触发单分片重传');
+        syncChunkTileDOM(chunkIndex);
+
+        if (!state.pendingQueue.includes(chunkIndex)) {
+          state.pendingQueue.unshift(chunkIndex);
+        }
+
+        if (state.taskStatus === 'PARTIAL_FAILED' || state.taskStatus === 'PAUSED' || state.taskStatus === 'READY') {
+          state.taskStatus = 'UPLOADING';
+          if (state.uploadStartedAt === null) {
+            state.uploadStartedAt = performance.now();
+          }
+          state.lastTickTs = performance.now();
+        }
+        updateAllMetricsUI();
+        dispatchWorkers();
+      }
+
+      function retryAllFailedChunks() {
+        const failed = state.chunks.filter(c => c.status === 'FAILED');
+        if (!failed.length) return;
+        for (const c of failed) {
+          c.retryCount = 0;
+          c.retryAt = 0;
+          c.lastError = '';
+          c.uploadedBytes = 0;
+          c.status = 'PENDING';
+          pushChunkLog(c, '批量重试全部失败分片');
+          syncChunkTileDOM(c.index);
+          if (!state.pendingQueue.includes(c.index)) {
+            state.pendingQueue.push(c.index);
+          }
+        }
+        addLog('STATE', null, `已将 ${failed.length} 个彻底失败分片重新加入调度队列`);
+        if (state.taskStatus === 'PARTIAL_FAILED' || state.taskStatus === 'PAUSED' || state.taskStatus === 'READY') {
+          state.taskStatus = 'UPLOADING';
+          if (state.uploadStartedAt === null) state.uploadStartedAt = performance.now();
+          state.lastTickTs = performance.now();
+        }
+        updateAllMetricsUI();
+        dispatchWorkers();
+      }
+
+      function isAllChunksDone() {
+        return state.chunks.length > 0 && state.chunks.every(c => c.status === 'SUCCESS' || c.status === 'INSTANT_HIT');
+      }
+
+      function checkTaskCompletionOrPartialFail() {
+        if (state.taskStatus !== 'UPLOADING') return;
+        if (isAllChunksDone()) {
+          runServerMergeAndVerify(state.sessionRunId);
+          return;
+        }
+        const anyActive = state.workers.some(w => w.chunkIndex !== null);
+        const anyRetryWait = state.chunks.some(c => c.status === 'RETRY_WAIT');
+        const anyPending = state.pendingQueue.length > 0;
+        const failedCount = state.chunks.filter(c => c.status === 'FAILED').length;
+
+        if (!anyActive && !anyRetryWait && !anyPending && failedCount > 0) {
+          state.taskStatus = 'PARTIAL_FAILED';
+          if (state.uploadStartedAt !== null) {
+            state.elapsedBeforePauseMs += performance.now() - state.uploadStartedAt;
+            state.uploadStartedAt = null;
+          }
+          state.currentSpeedMBps = 0;
+          addLog('ERROR', null, `并发池已空闲，存在 ${failedCount} 个彻底失败分片。可点击矩阵红色分片单独重传，或点击「重传失败片」完成任务。`);
+          updateAllMetricsUI();
+        }
+      }
+
+      /* =========================================================================
+       * 12. SERVER MERGE & VERIFY + FINAL STORAGE RECEIPT
+       * ========================================================================= */
+      async function runServerMergeAndVerify(runId) {
+        if (state.taskStatus === 'MERGING' || state.taskStatus === 'COMPLETED') return;
+        state.taskStatus = 'MERGING';
+        state.currentSpeedMBps = 0;
+        persistCheckpoint();
+        pushTelemetrySample(performance.now(), { type: 'MERGE', label: '合并校验' });
+        updateMergePanelUI('MERGING');
+        updateAllMetricsUI();
+
+        const total = state.chunks.length;
+        addLog('STATE', null, `全部 ${total} 个分片已落盘，进入服务端「合并组装校验 (Merge & Verify)」阶段...`);
+
+        const concatHashes = [];
+        const stepBatch = Math.max(1, Math.ceil(total / 36));
+        for (let i = 0; i < total; i++) {
+          if (runId !== state.sessionRunId) return;
+          const c = state.chunks[i];
+          const ok = server.verifyChunk(state.fingerprint, state.chunkSize, i, c.hash);
+          if (!ok) {
+            // Unexpected integrity mismatch -> mark failed for safe re-upload
+            c.status = 'FAILED';
+            c.lastError = 'Merge 阶段服务端哈希核验缺失';
+            syncChunkTileDOM(i);
+            state.taskStatus = 'PARTIAL_FAILED';
+            addLog('ERROR', i, '服务端 Merge 校验发现分片校验和不匹配，已标红等待重传');
+            updateMergePanelUI('STANDBY');
+            updateAllMetricsUI();
+            return;
+          }
+          concatHashes.push(c.hash);
+
+          if (i % stepBatch === 0 || i === total - 1) {
+            const pct = Math.round(((i + 1) / total) * 100);
+            dom.mergeCurrentText.textContent = `核验分片 #${String(i).padStart(4, '0')}/${total - 1} · SHA-256 ${c.hash.slice(0, 14)}… [OK]`;
+            dom.mergePctText.textContent = `${pct}%`;
+            dom.mergeBarFill.style.width = `${pct}%`;
+            await delay(26);
+          }
+        }
+
+        if (runId !== state.sessionRunId) return;
+
+        // Compute combined Merkle / Root SHA-256 ETag over all ordered chunk digests
+        const rootHash = await computeSHA256(encodeUTF8(concatHashes.join(':')));
+        const totalElapsedMs = getElapsedMs();
+        const instantChunks = state.chunks.filter(c => c.status === 'INSTANT_HIT').length;
+        const uploadedChunks = state.chunks.filter(c => c.status === 'SUCCESS').length;
+        const actualTransferredBytes = state.chunks
+          .filter(c => c.status === 'SUCCESS')
+          .reduce((acc, c) => acc + c.size, 0);
+        const avgThroughputMBps = totalElapsedMs > 0
+          ? (actualTransferredBytes / MB) / (totalElapsedMs / 1000)
+          : 0;
+
+        const receipt = {
+          status: 'VERIFIED_COMMITTED',
+          objectUri: `oss://chunked-vault-prod/objects/${state.fingerprint.slice(0, 8)}/${state.fileName}`,
+          etag: `"${rootHash.slice(0, 32)}-${total}"`,
+          rootSha256: rootHash,
+          fileFingerprint: state.fingerprint,
+          fileSizeBytes: state.fileSize,
+          fileSizeReadable: formatBytes(state.fileSize),
+          chunkCount: total,
+          chunkSizeReadable: `${config.chunkSizeMB} MB`,
+          uploadedChunks,
+          instantHitChunks: instantChunks,
+          instantHitRatio: `${((instantChunks / total) * 100).toFixed(1)}%`,
+          totalRetries: state.totalRetryEvents,
+          elapsedSeconds: Number((totalElapsedMs / 1000).toFixed(2)),
+          avgThroughputMBps: Number(avgThroughputMBps.toFixed(2)),
+          committedAt: new Date().toISOString()
+        };
+
+        server.commitObject(state.fingerprint, state.chunkSize, receipt);
+        state.receipt = receipt;
+
+        if (state.uploadStartedAt !== null) {
+          state.elapsedBeforePauseMs += performance.now() - state.uploadStartedAt;
+          state.uploadStartedAt = null;
+        }
+        state.taskStatus = 'COMPLETED';
+        pushTelemetrySample(performance.now(), { type: 'DONE', label: '落盘完成' });
+
+        addLog('STATE', null,
+          `合并组装校验通过 (100% 完整)！Root SHA-256: ${rootHash.slice(0, 16)}… · 耗时 ${receipt.elapsedSeconds}s · 秒传率 ${receipt.instantHitRatio}`
+        );
+        updateMergePanelUI('COMPLETED');
+        updateAllMetricsUI();
+        drawTelemetryChart();
+        showToast('全部分片合并校验通过，已签发落盘凭证！');
+      }
+
+      /* =========================================================================
+       * 13. HIGH-PRECISION SIMULATION LOOP (Bandwidth, Backoff Timers, Telemetry)
+       * ========================================================================= */
+      let lastUiFlushTs = 0;
+
+      function simulationTick(now) {
+        requestAnimationFrame(simulationTick);
+
+        if (state.taskStatus !== 'UPLOADING') return;
+
+        const dtMs = Math.min(120, Math.max(4, now - (state.lastTickTs || now)));
+        state.lastTickTs = now;
+        const dtSec = dtMs / 1000;
+
+        // 1. Check backoff timers for RETRY_WAIT chunks
+        let wokeAny = false;
+        for (const c of state.chunks) {
+          if (c.status === 'RETRY_WAIT' && now >= c.retryAt) {
+            c.status = 'PENDING';
+            c.retryAt = 0;
+            pushChunkLog(c, `退避倒计时结束，重新进入并发队列 (第 ${c.retryCount} 次重传)`);
+            syncChunkTileDOM(c.index);
+            if (!state.pendingQueue.includes(c.index)) {
+              state.pendingQueue.unshift(c.index);
+            }
+            wokeAny = true;
+          }
+        }
+        if (wokeAny) {
+          dispatchWorkers();
+        }
+
+        // 2. Advance active uploading workers regulated by simulated bandwidth
+        const uploadingWorkers = state.workers.filter(
+          w => (w.state === 'UPLOADING' || w.state === 'DRAINING') &&
+               w.chunkIndex !== null &&
+               state.chunks[w.chunkIndex] &&
+               state.chunks[w.chunkIndex].status === 'UPLOADING'
+        );
+
+        const activeN = uploadingWorkers.length;
+        if (activeN > 0) {
+          if (config.isOffline) {
+            // Immediately drop all in-flight transfers with network disconnect error
+            for (const w of uploadingWorkers) {
+              const c = state.chunks[w.chunkIndex];
+              if (c) {
+                handleChunkTransferFailure(w, c, {
+                  code: 0,
+                  msg: 'ERR_INTERNET_DISCONNECTED (网络已断开)'
+                });
+              }
+            }
+          } else {
+            const basePerWorkerMBps = config.bandwidthMBps / activeN;
+            for (const w of uploadingWorkers) {
+              const c = state.chunks[w.chunkIndex];
+              if (!c) continue;
+
+              // Realistic organic TCP jitter + brief slow-start ramp
+              const progressRatio = c.uploadedBytes / c.size;
+              const slowStart = Math.min(1, 0.55 + progressRatio * 2.2);
+              const wave = 1 + 0.09 * Math.sin(now * 0.0042 + w.phaseOffset) + 0.04 * Math.cos(now * 0.011 + w.id);
+              const effMBps = Math.max(0.25, basePerWorkerMBps * slowStart * wave);
+              w.speedMBps = effMBps;
+
+              const deltaBytes = effMBps * MB * dtSec;
+              c.uploadedBytes = Math.min(c.size, c.uploadedBytes + deltaBytes);
+              state.bytesInWindow += deltaBytes;
+
+              const pct = Math.min(100, (c.uploadedBytes / c.size) * 100);
+              w.progress = pct;
+
+              // Update heatmap tile fill level
+              const tile = state.chunkEls[c.index];
+              if (tile) {
+                tile.style.setProperty('--p', `${Math.max(12, Math.round(pct))}%`);
+              }
+
+              // Fault injection check
+              if (w.faultAtRatio > 0 && !w.faultTriggered && (c.uploadedBytes / c.size) >= w.faultAtRatio) {
+                w.faultTriggered = true;
+                handleChunkTransferFailure(w, c, w.forcedReason);
+                continue;
+              }
+
+              // Chunk finished!
+              if (c.uploadedBytes >= c.size) {
+                c.uploadedBytes = c.size;
+                c.transferMs = Math.max(1, Math.round(now - c.startedAt));
+                c.status = 'SUCCESS';
+                c.workerId = null;
+                server.storeChunk(state.fingerprint, state.chunkSize, c.index, c.hash, c.size);
+                pushChunkLog(c, `上传成功 (${c.transferMs}ms, 均速 ${((c.size / MB) / (c.transferMs / 1000)).toFixed(1)} MB/s)`);
+                addLog('NET', c.index,
+                  `W-${w.id} 分片上传成功 (${formatBytes(c.size)} · ${c.transferMs}ms${c.retryCount ? ` · 经 ${c.retryCount} 次重试恢复` : ''})`
+                );
+                syncChunkTileDOM(c.index);
+                persistCheckpoint();
+                releaseWorker(w);
+                dispatchWorkers();
+              }
+            }
+          }
+        }
+
+        // 3. Telemetry sampling every 250ms
+        if (now - state.windowStartTs >= 250) {
+          const winSec = (now - state.windowStartTs) / 1000;
+          const instantSpeed = config.isOffline ? 0 : (state.bytesInWindow / MB) / winSec;
+          state.currentSpeedMBps = state.currentSpeedMBps * 0.35 + instantSpeed * 0.65;
+          if (activeN === 0) state.currentSpeedMBps = 0;
+          state.bytesInWindow = 0;
+          state.windowStartTs = now;
+          pushTelemetrySample(now, state.pendingMarker);
+          state.pendingMarker = null;
+          drawTelemetryChart();
+        }
+
+        // 4. Periodic UI refresh (~12Hz)
+        if (now - lastUiFlushTs >= 80) {
+          lastUiFlushTs = now;
+          updateWorkerCardsLive();
+          updateBackoffStripUI(now);
+          updateAllMetricsUI();
+          if (state.hoveredChunkIndex >= 0) {
+            renderChunkPopoverContent(state.hoveredChunkIndex);
+          }
+        }
+      }
+
+      function pushTelemetrySample(now, marker = null) {
+        const tSec = getElapsedMs(now) / 1000;
+        const progressPct = getOverallProgressPct();
+        state.telemetry.push({
+          tSec,
+          speedMBps: Number(state.currentSpeedMBps.toFixed(2)),
+          progressPct: Number(progressPct.toFixed(2)),
+          capMBps: config.isOffline ? 0 : config.bandwidthMBps,
+          marker: marker || null
+        });
+        if (state.telemetry.length > 260) {
+          state.telemetry.shift();
+        }
+      }
+
+      /* =========================================================================
+       * 14. METRICS & UI RENDERING
+       * ========================================================================= */
+      function getElapsedMs(now = performance.now()) {
+        if (state.uploadStartedAt !== null) {
+          return state.elapsedBeforePauseMs + (now - state.uploadStartedAt);
+        }
+        return state.elapsedBeforePauseMs;
+      }
+
+      function countCompletedChunks() {
+        let n = 0;
+        for (const c of state.chunks) {
+          if (c.status === 'SUCCESS' || c.status === 'INSTANT_HIT') n++;
+        }
+        return n;
+      }
+
+      function getOverallProgressPct() {
+        if (!state.fileSize) return 0;
+        let doneBytes = 0;
+        for (const c of state.chunks) {
+          if (c.status === 'SUCCESS' || c.status === 'INSTANT_HIT') {
+            doneBytes += c.size;
+          } else if (c.status === 'UPLOADING') {
+            doneBytes += c.uploadedBytes;
+          }
+        }
+        return Math.min(100, (doneBytes / state.fileSize) * 100);
+      }
+
+      function updateAllMetricsUI() {
+        const counts = {
+          PENDING: 0, HASHING: 0, UPLOADING: 0,
+          SUCCESS: 0, INSTANT_HIT: 0, RETRY_WAIT: 0, FAILED: 0
+        };
+        let doneBytes = 0;
+        let successBytes = 0;
+        let instantBytes = 0;
+
+        for (const c of state.chunks) {
+          counts[c.status]++;
+          if (c.status === 'SUCCESS') {
+            doneBytes += c.size;
+            successBytes += c.size;
+          } else if (c.status === 'INSTANT_HIT') {
+            doneBytes += c.size;
+            instantBytes += c.size;
+          } else if (c.status === 'UPLOADING') {
+            doneBytes += c.uploadedBytes;
+          }
+        }
+
+        const total = state.chunks.length;
+        const completedChunks = counts.SUCCESS + counts.INSTANT_HIT;
+        const pct = state.fileSize > 0 ? Math.min(100, (doneBytes / state.fileSize) * 100) : 0;
+
+        // Top KPI cards
+        dom.kpiProgressPct.textContent = `${pct.toFixed(1)}%`;
+        dom.kpiProgressBar.style.width = `${pct.toFixed(2)}%`;
+        dom.kpiBytes.textContent = `${formatBytes(doneBytes)} / ${formatBytes(state.fileSize)}`;
+        dom.kpiChunksDone.textContent = `${completedChunks} / ${total} 片`;
+        dom.kpiSpeed.textContent = `${state.currentSpeedMBps.toFixed(2)} MB/s`;
+
+        const remainBytes = Math.max(0, state.fileSize - doneBytes);
+        if (state.taskStatus === 'COMPLETED') {
+          dom.kpiEta.textContent = '已完成';
+        } else if (state.taskStatus === 'UPLOADING' && state.currentSpeedMBps > 0.05) {
+          dom.kpiEta.textContent = `ETA ${formatDuration((remainBytes / MB) / state.currentSpeedMBps)}`;
+        } else {
+          dom.kpiEta.textContent = 'ETA --:--';
+        }
+
+        const elapsedSec = getElapsedMs() / 1000;
+        const avgMBps = elapsedSec > 0.1 ? (successBytes / MB) / elapsedSec : 0;
+
+        dom.kpiSuccessCount.textContent = String(counts.SUCCESS);
+        dom.kpiSuccessBytes.textContent = `${formatBytes(successBytes)} 实传`;
+        dom.kpiAvgSpeed.textContent = `均速 ${avgMBps.toFixed(1)} MB/s`;
+
+        dom.kpiInstantCount.textContent = String(counts.INSTANT_HIT);
+        dom.kpiInstantSaved.textContent = `节省 ${formatBytes(instantBytes)}`;
+        dom.kpiInstantRatio.textContent = `命中率 ${total ? Math.round((counts.INSTANT_HIT / total) * 100) : 0}%`;
+
+        dom.kpiRetryTotal.textContent = String(state.totalRetryEvents);
+        dom.kpiBackoffNow.textContent = `退避等待 ${counts.RETRY_WAIT} 片`;
+        dom.kpiBackoffMode.textContent = config.expBackoff ? '指数退避 ON' : '固定退避 0.5s';
+
+        dom.kpiFailedCount.textContent = String(counts.FAILED);
+        dom.kpiElapsed.textContent = `耗时 ${elapsedSec.toFixed(1)}s`;
+        dom.btnRetryAllFailed.style.display = counts.FAILED > 0 ? 'inline-flex' : 'none';
+
+        // Legend counts
+        $('cntALL').textContent = String(total);
+        $('cntPENDING').textContent = String(counts.PENDING);
+        $('cntHASHING').textContent = String(counts.HASHING);
+        $('cntUPLOADING').textContent = String(counts.UPLOADING);
+        $('cntSUCCESS').textContent = String(counts.SUCCESS);
+        $('cntINSTANT_HIT').textContent = String(counts.INSTANT_HIT);
+        $('cntRETRY_WAIT').textContent = String(counts.RETRY_WAIT);
+        $('cntFAILED').textContent = String(counts.FAILED);
+
+        dom.serverStoreSummary.textContent = `服务端已缓存分片: ${server.getChunkCount(state.fingerprint, state.chunkSize)} / ${total} 片`;
+
+        updateGlobalStatusPill();
+        updatePipelineStepper();
+        updatePoolSummaryUI();
+        updateToolbarButtons();
+      }
+
+      function updateGlobalStatusPill() {
+        const map = {
+          READY:          { tone: 'ready',   text: 'READY · 就绪' },
+          PREFLIGHT:      { tone: 'active',  text: 'PREFLIGHT · 秒传预检中' },
+          UPLOADING:      { tone: config.isOffline ? 'error' : 'active', text: config.isOffline ? 'OFFLINE · 等待网络恢复' : 'UPLOADING · 并发上传中' },
+          PAUSED:         { tone: 'paused',  text: 'PAUSED · 已暂停' },
+          MERGING:        { tone: 'merging', text: 'MERGING · 合并校验中' },
+          COMPLETED:      { tone: 'success', text: 'COMPLETED · 落盘完成' },
+          PARTIAL_FAILED: { tone: 'error',   text: 'PARTIAL FAILED · 部分失败' }
+        };
+        const info = map[state.taskStatus] || map.READY;
+        dom.globalStatePill.dataset.tone = info.tone;
+        dom.globalStateText.textContent = info.text;
+
+        dom.networkBadge.dataset.tone = config.isOffline ? 'error' : 'online';
+        dom.networkBadgeText.textContent = config.isOffline
+          ? 'OFFLINE · 网络已断开'
+          : `ONLINE · ${config.bandwidthMBps} MB/s`;
+      }
+
+      function updateToolbarButtons() {
+        const st = state.taskStatus;
+        const running = st === 'UPLOADING' || st === 'PREFLIGHT' || st === 'MERGING';
+        dom.btnStartResume.disabled = running;
+        dom.btnPause.disabled = !(st === 'UPLOADING' || st === 'PREFLIGHT');
+
+        if (st === 'PAUSED') {
+          dom.btnStartText.textContent = '继续上传';
+        } else if (st === 'COMPLETED') {
+          dom.btnStartText.textContent = '再次秒传';
+        } else if (st === 'PARTIAL_FAILED') {
+          dom.btnStartText.textContent = '重传失败分片';
+        } else if (countCompletedChunks() > 0 && countCompletedChunks() < state.chunks.length) {
+          dom.btnStartText.textContent = '继续断点续传';
+        } else {
+          dom.btnStartText.textContent = '开始上传';
+        }
+
+        // Disable chunk size switching while actively uploading/merging
+        const lockConfig = st === 'UPLOADING' || st === 'PREFLIGHT' || st === 'MERGING';
+        for (const btn of dom.chunkSizeGroup.querySelectorAll('.seg-btn')) {
+          btn.disabled = lockConfig;
+        }
+        for (const btn of dom.simSizeGroup.querySelectorAll('.seg-btn')) {
+          btn.disabled = lockConfig;
+        }
+      }
+
+      function updatePipelineStepper() {
+        const steps = dom.pipelineStepper.querySelectorAll('.pipe-step');
+        const st = state.taskStatus;
+        const states = {
+          READY:          ['done', '', '', '', ''],
+          PREFLIGHT:      ['done', 'active', '', '', ''],
+          UPLOADING:      ['done', 'done', 'active', '', ''],
+          PAUSED:         ['done', 'done', 'active', '', ''],
+          PARTIAL_FAILED: ['done', 'done', 'warn', '', ''],
+          MERGING:        ['done', 'done', 'done', 'active', ''],
+          COMPLETED:      ['done', 'done', 'done', 'done', 'done']
+        };
+        const arr = states[st] || states.READY;
+        steps.forEach((el, idx) => {
+          el.classList.remove('active', 'done', 'warn');
+          if (arr[idx]) el.classList.add(arr[idx]);
+        });
+      }
+
+      function updatePoolSummaryUI() {
+        const active = state.workers.filter(w => w.chunkIndex !== null).length;
+        const retryWait = state.chunks.filter(c => c.status === 'RETRY_WAIT').length;
+        dom.poolSummary.textContent = `活跃槽位 ${active}/${config.concurrency} · 待调度 ${state.pendingQueue.length} 片${retryWait ? ` · 退避中 ${retryWait} 片` : ''}`;
+      }
+
+      function updateSourceSelectorsUI() {
+        for (const btn of dom.simSizeGroup.querySelectorAll('.seg-btn')) {
+          btn.classList.toggle('active', state.sourceType === 'SIM' && Number(btn.dataset.simMb) === state.simSizeMB);
+        }
+        for (const btn of dom.chunkSizeGroup.querySelectorAll('.seg-btn')) {
+          btn.classList.toggle('active', Number(btn.dataset.chunkMb) === config.chunkSizeMB);
+        }
+        dom.chunkCountHint.textContent = `${state.chunks.length} 片 × ${config.chunkSizeMB} MB`;
+      }
+
+      function updateMetaCardUI() {
+        dom.metaFileName.textContent = state.fileName;
+        dom.metaFileName.title = state.fileName;
+        dom.metaSourceTag.textContent = state.sourceType === 'REAL' ? 'REAL FILE' : 'SIM FILE';
+        dom.metaSourceTag.className = `source-tag ${state.sourceType === 'REAL' ? 'real' : 'sim'}`;
+        dom.metaFileSize.textContent = `${formatBytes(state.fileSize)} (${state.fileSize.toLocaleString()} B)`;
+        dom.metaSlicePlan.textContent = `${state.chunks.length} 片 × ${config.chunkSizeMB} MB`;
+        dom.metaFingerprint.textContent = state.fingerprint;
+        dom.metaFingerprint.title = state.fingerprint;
+      }
+
+      /* ---------------- Worker Slot Cards ---------------- */
+      function renderWorkerCards() {
+        const visibleWorkers = state.workers.filter(w => w.enabled || w.chunkIndex !== null);
+        const frag = document.createDocumentFragment();
+        for (const w of visibleWorkers) {
+          const card = document.createElement('div');
+          card.className = 'worker-card';
+          card.id = `worker-card-${w.id}`;
+          card.dataset.state = config.isOffline && w.chunkIndex !== null ? 'OFFLINE' : w.state;
+          card.innerHTML = buildWorkerCardHTML(w);
+          frag.appendChild(card);
+        }
+        dom.workerGrid.innerHTML = '';
+        dom.workerGrid.appendChild(frag);
+      }
+
+      function updateWorkerCardsLive() {
+        const visibleWorkers = state.workers.filter(w => w.enabled || w.chunkIndex !== null);
+        if (dom.workerGrid.children.length !== visibleWorkers.length) {
+          renderWorkerCards();
+          return;
+        }
+        for (const w of visibleWorkers) {
+          const card = $(`worker-card-${w.id}`);
+          if (!card) continue;
+          const visualState = config.isOffline && w.chunkIndex !== null ? 'OFFLINE' : w.state;
+          card.dataset.state = visualState;
+          card.innerHTML = buildWorkerCardHTML(w);
+        }
+      }
+
+      function buildWorkerCardHTML(w) {
+        const c = w.chunkIndex !== null ? state.chunks[w.chunkIndex] : null;
+        const visualState = config.isOffline && c ? 'OFFLINE' : w.state;
+        const stateText = {
+          IDLE: 'IDLE 空闲',
+          HASHING: 'SHA-256',
+          UPLOADING: 'UPLOADING',
+          DRAINING: 'DRAINING',
+          OFFLINE: 'OFFLINE'
+        }[visualState] || visualState;
+
+        const chunkLabel = c ? `分片 #${String(c.index).padStart(4, '0')}` : '等待调度任务...';
+        const pct = c ? (visualState === 'HASHING' ? 100 : w.progress) : 0;
+        const offsetText = c
+          ? `${formatBytes(c.start)}–${formatBytes(c.end)} (${formatHexOffset(c.start)})`
+          : '偏移量 --';
+        const speedText = c && visualState === 'UPLOADING'
+          ? `${w.speedMBps.toFixed(1)} MB/s`
+          : (c && visualState === 'HASHING' ? '计算校验和...' : '0.0 MB/s');
+        const retryText = c
+          ? (c.retryCount > 0 ? `重试 ${c.retryCount}/${config.maxRetries}` : `首次尝试`)
+          : `槽位就绪`;
+
+        return `
+          <div class="worker-top">
+            <span class="worker-id mono">Worker #${w.id}</span>
+            <span class="worker-badge mono" data-state="${visualState}">${stateText}</span>
+          </div>
+          <div class="worker-chunk-row mono">
+            <span style="color: ${c ? 'var(--text-primary)' : 'var(--text-muted)'}; font-weight: 600;">${chunkLabel}</span>
+            <span style="color: ${c ? '#7dd3fc' : 'var(--text-muted)'};">${c ? `${pct.toFixed(0)}%` : '0%'}</span>
+          </div>
+          <div class="worker-offset mono" title="${offsetText}">${offsetText}</div>
+          <div class="worker-bar"><div class="worker-bar-fill" style="width: ${pct.toFixed(1)}%;"></div></div>
+          <div class="worker-foot mono">
+            <span style="color: ${visualState === 'UPLOADING' ? '#93c5fd' : 'var(--text-muted)'};">${speedText}</span>
+            <span style="color: ${c && c.retryCount > 0 ? '#fcd34d' : 'var(--text-muted)'};">${retryText}</span>
+          </div>
+        `;
+      }
+
+      function updateBackoffStripUI(now = performance.now()) {
+        const waiting = state.chunks.filter(c => c.status === 'RETRY_WAIT');
+        if (!waiting.length) {
+          dom.backoffStrip.classList.remove('visible');
+          return;
+        }
+        dom.backoffStrip.classList.add('visible');
+        const isPaused = state.taskStatus === 'PAUSED';
+        const remainOf = c => isPaused ? (c.backoffRemainingMs || 0) : Math.max(0, c.retryAt - now);
+        waiting.sort((a, b) => remainOf(a) - remainOf(b));
+        const top = waiting.slice(0, 12);
+        dom.backoffChipList.innerHTML = top.map(c => {
+          const leftSec = (remainOf(c) / 1000).toFixed(1);
+          return `<button type="button" class="backoff-chip mono" data-retry-chunk="${c.index}" title="点击跳过退避立即重传">#${String(c.index).padStart(4, '0')} · ${leftSec}s${isPaused ? ' (暂停)' : ''} (重试 ${c.retryCount}/${config.maxRetries})</button>`;
+        }).join('') + (waiting.length > 12 ? `<span style="color: var(--text-muted);">+${waiting.length - 12} 片...</span>` : '');
+      }
+
+      /* ---------------- Chunk Heatmap Matrix ---------------- */
+      function buildChunkMatrixDOM() {
+        const total = state.chunks.length;
+        // Adaptive tile density for 13 up to 1536 chunks
+        let size = 28, gap = 5, radius = 5, showLabel = true;
+        if (total > 700) {
+          size = 11; gap = 2; radius = 2; showLabel = false;
+        } else if (total > 320) {
+          size = 15; gap = 3; radius = 3; showLabel = false;
+        } else if (total > 140) {
+          size = 20; gap = 4; radius = 4; showLabel = false;
+        } else if (total > 64) {
+          size = 24; gap = 4; radius = 4; showLabel = true;
+        }
+
+        dom.chunkMatrix.style.setProperty('--tile-size', `${size}px`);
+        dom.chunkMatrix.style.setProperty('--tile-gap', `${gap}px`);
+        dom.chunkMatrix.style.setProperty('--tile-radius', `${radius}px`);
+
+        const frag = document.createDocumentFragment();
+        state.chunkEls = new Array(total);
+        for (let i = 0; i < total; i++) {
+          const el = document.createElement('div');
+          el.className = 'chunk-tile mono';
+          el.dataset.index = String(i);
+          el.dataset.state = state.chunks[i].status;
+          if (showLabel) {
+            const sp = document.createElement('span');
+            sp.textContent = String(i);
+            el.appendChild(sp);
+          }
+          state.chunkEls[i] = el;
+          frag.appendChild(el);
+        }
+        dom.chunkMatrix.innerHTML = '';
+        dom.chunkMatrix.appendChild(frag);
+      }
+
+      function syncChunkTileDOM(index) {
+        const el = state.chunkEls[index];
+        const c = state.chunks[index];
+        if (!el || !c) return;
+        el.dataset.state = c.status;
+        if (c.status !== 'UPLOADING') {
+          el.style.removeProperty('--p');
+        }
+        const dimmed = state.matrixFilter !== 'ALL' && c.status !== state.matrixFilter;
+        el.classList.toggle('dimmed', dimmed);
+      }
+
+      function applyMatrixFilter(filter) {
+        state.matrixFilter = filter;
+        updateLegendActiveUI();
+        for (let i = 0; i < state.chunks.length; i++) {
+          const el = state.chunkEls[i];
+          if (!el) continue;
+          el.classList.toggle('dimmed', filter !== 'ALL' && state.chunks[i].status !== filter);
+        }
+      }
+
+      function updateLegendActiveUI() {
+        for (const btn of dom.legendBar.querySelectorAll('.legend-btn')) {
+          btn.classList.toggle('active', btn.dataset.filter === state.matrixFilter);
+        }
+      }
+
+      /* ---------------- Chunk Hover Inspector Popover ---------------- */
+      function renderChunkPopoverContent(index) {
+        const c = state.chunks[index];
+        if (!c) return;
+        const toneMap = {
+          PENDING: 'ready', HASHING: 'merging', UPLOADING: 'active',
+          SUCCESS: 'success', INSTANT_HIT: 'online', RETRY_WAIT: 'paused', FAILED: 'error'
+        };
+        const backoffLeft = c.status === 'RETRY_WAIT'
+          ? `${Math.max(0, (c.retryAt - performance.now()) / 1000).toFixed(1)}s`
+          : null;
+
+        const pct = c.size > 0 ? ((c.uploadedBytes / c.size) * 100).toFixed(1) : '0.0';
+        const logsHtml = c.logs.slice(-4).map(line =>
+          `<div class="pop-log-line mono"><span>•</span><span>${escapeHtml(line)}</span></div>`
+        ).join('');
+
+        dom.chunkPopover.innerHTML = `
+          <div class="pop-head">
+            <span class="pop-title mono">分片 #${String(c.index).padStart(4, '0')} / ${state.chunks.length - 1}</span>
+            <span class="pill" data-tone="${toneMap[c.status] || 'ready'}" style="padding: 2px 8px; font-size: 10.5px;">
+              <span class="dot"></span>${STATUS_LABELS[c.status] || c.status}
+            </span>
+          </div>
+          <div class="pop-kv mono">
+            <span class="pop-k">字节范围</span>
+            <span class="pop-v">${c.start.toLocaleString()} – ${(c.end - 1).toLocaleString()} B</span>
+            <span class="pop-k">区间 / 大小</span>
+            <span class="pop-v">${formatBytes(c.start)} – ${formatBytes(c.end)} (${formatBytes(c.size)})</span>
+            <span class="pop-k">上传进度</span>
+            <span class="pop-v">${pct}%${c.workerId ? ` (Worker #${c.workerId})` : ''}</span>
+            <span class="pop-k">SHA-256</span>
+            <span class="pop-v" style="color: ${c.hash ? '#d8b4fe' : 'var(--text-muted)'};">${c.hash ? c.hash.slice(0, 32) + '…' : '尚未计算'}</span>
+            <span class="pop-k">耗时指标</span>
+            <span class="pop-v">Hash ${c.hashMs}ms · 传输 ${c.transferMs}ms</span>
+            <span class="pop-k">重试次数</span>
+            <span class="pop-v" style="color: ${c.retryCount > 0 ? '#fcd34d' : 'var(--text-secondary)'};">${c.retryCount} / ${config.maxRetries}${backoffLeft ? ` (倒计时 ${backoffLeft})` : ''}</span>
+          </div>
+          <div class="pop-logs">
+            <div style="color: var(--text-muted); font-weight: 600; margin-bottom: 2px;">分片状态日志</div>
+            ${logsHtml}
+          </div>
+          ${c.status === 'FAILED' ? '<div class="pop-hint">点击该失败分片可立即单独触发重传</div>' : ''}
+          ${c.status === 'RETRY_WAIT' ? '<div class="pop-hint" style="background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.42); color: #fcd34d;">点击该分片可跳过退避倒计时立即重传</div>' : ''}
+        `;
+      }
+
+      function positionPopover(clientX, clientY) {
+        const pad = 14;
+        const rect = dom.chunkPopover.getBoundingClientRect();
+        const w = rect.width || 316;
+        const h = rect.height || 230;
+        let left = clientX + 16;
+        let top = clientY + 16;
+        if (left + w + pad > window.innerWidth) left = Math.max(pad, clientX - w - 16);
+        if (top + h + pad > window.innerHeight) top = Math.max(pad, clientY - h - 16);
+        dom.chunkPopover.style.left = `${left}px`;
+        dom.chunkPopover.style.top = `${top}px`;
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      /* ---------------- Merge & Receipt Panel ---------------- */
+      function updateMergePanelUI(phase) {
+        dom.mergePanel.dataset.phase = phase;
+        dom.mergeStandbyView.style.display = phase === 'STANDBY' ? 'flex' : 'none';
+        dom.mergeProgressView.style.display = phase === 'MERGING' ? 'flex' : 'none';
+        dom.mergeReceiptView.style.display = phase === 'COMPLETED' ? 'flex' : 'none';
+
+        if (phase === 'STANDBY') {
+          dom.mergePhaseBadge.textContent = 'STANDBY · 待全部分片落盘';
+          dom.mergePhaseBadge.style.color = 'var(--text-muted)';
+        } else if (phase === 'MERGING') {
+          dom.mergePhaseBadge.textContent = 'VERIFYING · 逐片 SHA-256 核验中';
+          dom.mergePhaseBadge.style.color = '#d8b4fe';
+        } else if (phase === 'COMPLETED' && state.receipt) {
+          const r = state.receipt;
+          dom.mergePhaseBadge.textContent = `VERIFIED · ${r.committedAt.slice(11, 23)} UTC`;
+          dom.mergePhaseBadge.style.color = '#6ee7b7';
+          dom.receiptSummaryTag.textContent = `${r.chunkCount} 片完整组装 · 秒传率 ${r.instantHitRatio} · 总耗时 ${r.elapsedSeconds}s`;
+          dom.receiptGrid.innerHTML = `
+            <div class="receipt-item wide">
+              <span class="receipt-k">对象存储落盘路径 (Object URI)</span>
+              <span class="receipt-v" style="color: #7dd3fc;">${escapeHtml(r.objectUri)}</span>
+            </div>
+            <div class="receipt-item wide">
+              <span class="receipt-k">合并后 Root SHA-256 校验和</span>
+              <span class="receipt-v" style="color: #d8b4fe;">${escapeHtml(r.rootSha256)}</span>
+            </div>
+            <div class="receipt-item">
+              <span class="receipt-k">对象 ETag 凭证</span>
+              <span class="receipt-v">${escapeHtml(r.etag)}</span>
+            </div>
+            <div class="receipt-item">
+              <span class="receipt-k">文件大小 & 切片统计</span>
+              <span class="receipt-v">${escapeHtml(r.fileSizeReadable)} (${r.uploadedChunks} 实传 / ${r.instantHitChunks} 秒传)</span>
+            </div>
+            <div class="receipt-item">
+              <span class="receipt-k">平均实传吞吐 / 重试</span>
+              <span class="receipt-v">${r.avgThroughputMBps} MB/s · 重试 ${r.totalRetries} 次</span>
+            </div>
+          `;
+        }
+      }
+
+      /* =========================================================================
+       * 15. DUAL-AXIS REAL-TIME TELEMETRY CANVAS CHART (Throughput + Progress)
+       * ========================================================================= */
+      let chartHoverIndex = -1;
+
+      function drawTelemetryChart() {
+        const canvas = dom.telemetryCanvas;
+        const wrap = dom.chartWrap;
+        const rect = wrap.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) return;
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+          canvas.width = w * dpr;
+          canvas.height = h * dpr;
+        }
+
+        const ctx = canvas.getContext('2d');
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, w, h);
+
+        const pad = { top: 20, right: 48, bottom: 28, left: 52 };
+        const plotW = Math.max(10, w - pad.left - pad.right);
+        const plotH = Math.max(10, h - pad.top - pad.bottom);
+
+        const data = state.telemetry;
+        const maxSpeedVal = Math.max(
+          20,
+          config.bandwidthMBps * 1.15,
+          ...data.map(d => d.speedMBps * 1.15)
+        );
+        // Round Y max cleanly to nice step
+        const yMaxSpeed = Math.ceil(maxSpeedVal / 10) * 10;
+
+        // Horizontal grid lines & dual-axis labels
+        ctx.font = '10.5px ui-monospace, Menlo, Consolas, monospace';
+        const gridSteps = 4;
+        for (let i = 0; i <= gridSteps; i++) {
+          const ratio = i / gridSteps;
+          const y = pad.top + plotH * (1 - ratio);
+
+          ctx.strokeStyle = 'rgba(38, 53, 80, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pad.left, y);
+          ctx.lineTo(pad.left + plotW, y);
+          ctx.stroke();
+
+          // Left Y-axis: MB/s
+          ctx.fillStyle = '#7dd3fc';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`${Math.round(yMaxSpeed * ratio)}`, pad.left - 8, y);
+
+          // Right Y-axis: %
+          ctx.fillStyle = '#6ee7b7';
+          ctx.textAlign = 'left';
+          ctx.fillText(`${Math.round(100 * ratio)}%`, pad.left + plotW + 8, y);
+        }
+
+        // Axis headers
+        ctx.fillStyle = '#697b99';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText('MB/s', 6, 4);
+        ctx.textAlign = 'right';
+        ctx.fillText('进度 %', w - 6, 4);
+
+        // Bandwidth cap reference dashed line
+        const capVal = config.isOffline ? 0 : config.bandwidthMBps;
+        const capY = pad.top + plotH * (1 - Math.min(1, capVal / yMaxSpeed));
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = config.isOffline ? 'rgba(239, 68, 68, 0.7)' : 'rgba(245, 158, 11, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, capY);
+        ctx.lineTo(pad.left + plotW, capY);
+        ctx.stroke();
+        ctx.restore();
+
+        if (data.length >= 2) {
+          const xFor = i => pad.left + (i / (data.length - 1)) * plotW;
+          const ySpeed = v => pad.top + plotH * (1 - Math.min(1, v / yMaxSpeed));
+          const yPct = v => pad.top + plotH * (1 - Math.min(1, v / 100));
+
+          // 1. Progress area fill (subtle emerald)
+          const progGrad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+          progGrad.addColorStop(0, 'rgba(16, 185, 129, 0.16)');
+          progGrad.addColorStop(1, 'rgba(16, 185, 129, 0.01)');
+          ctx.beginPath();
+          ctx.moveTo(xFor(0), pad.top + plotH);
+          for (let i = 0; i < data.length; i++) {
+            ctx.lineTo(xFor(i), yPct(data[i].progressPct));
+          }
+          ctx.lineTo(xFor(data.length - 1), pad.top + plotH);
+          ctx.closePath();
+          ctx.fillStyle = progGrad;
+          ctx.fill();
+
+          // Progress stroke
+          ctx.beginPath();
+          for (let i = 0; i < data.length; i++) {
+            const x = xFor(i), y = yPct(data[i].progressPct);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = '#10b981';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          // 2. Throughput area fill (luminous sky blue)
+          const speedGrad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+          speedGrad.addColorStop(0, 'rgba(56, 189, 248, 0.34)');
+          speedGrad.addColorStop(1, 'rgba(56, 189, 248, 0.01)');
+          ctx.beginPath();
+          ctx.moveTo(xFor(0), pad.top + plotH);
+          for (let i = 0; i < data.length; i++) {
+            ctx.lineTo(xFor(i), ySpeed(data[i].speedMBps));
+          }
+          ctx.lineTo(xFor(data.length - 1), pad.top + plotH);
+          ctx.closePath();
+          ctx.fillStyle = speedGrad;
+          ctx.fill();
+
+          // Throughput stroke
+          ctx.beginPath();
+          for (let i = 0; i < data.length; i++) {
+            const x = xFor(i), y = ySpeed(data[i].speedMBps);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.1;
+          ctx.stroke();
+
+          // 3. Event marker pins (Offline / Online / Merge / Done)
+          for (let i = 0; i < data.length; i++) {
+            const m = data[i].marker;
+            if (!m) continue;
+            const x = xFor(i);
+            const color = m.type === 'OFFLINE' ? '#ef4444'
+              : m.type === 'ONLINE' ? '#06b6d4'
+              : m.type === 'MERGE' ? '#a855f7'
+              : m.type === 'DONE' ? '#10b981'
+              : '#f59e0b';
+            ctx.save();
+            ctx.setLineDash([2, 3]);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x, pad.top);
+            ctx.lineTo(x, pad.top + plotH);
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(x, pad.top + 4, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // 4. X-axis time ticks
+          ctx.fillStyle = '#697b99';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          const tickCount = 5;
+          for (let t = 0; t <= tickCount; t++) {
+            const idx = Math.round((t / tickCount) * (data.length - 1));
+            const x = xFor(idx);
+            ctx.fillText(`${data[idx].tSec.toFixed(1)}s`, x, pad.top + plotH + 8);
+          }
+
+          // 5. Hover crosshair
+          if (chartHoverIndex >= 0 && chartHoverIndex < data.length) {
+            const pt = data[chartHoverIndex];
+            const hx = xFor(chartHoverIndex);
+            const hyS = ySpeed(pt.speedMBps);
+            const hyP = yPct(pt.progressPct);
+
+            ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(hx, pad.top);
+            ctx.lineTo(hx, pad.top + plotH);
+            ctx.stroke();
+
+            ctx.fillStyle = '#38bdf8';
+            ctx.beginPath(); ctx.arc(hx, hyS, 4, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#10b981';
+            ctx.beginPath(); ctx.arc(hx, hyP, 4, 0, Math.PI * 2); ctx.fill();
+          }
+        } else {
+          ctx.fillStyle = '#697b99';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '12px ui-sans-serif, system-ui, sans-serif';
+          ctx.fillText('点击「开始上传」或预设场景后实时绘制吞吐与进度曲线', pad.left + plotW / 2, pad.top + plotH / 2);
+        }
+
+        ctx.restore();
+      }
+
+      /* =========================================================================
+       * 16. EVENT BINDINGS & INTERACTIVITY
+       * ========================================================================= */
+      function delay(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+      }
+
+      function updateBackoffScheduleLabel() {
+        if (!config.expBackoff) {
+          dom.backoffScheduleText.textContent = '固定快速重试: 0.5s';
+          return;
+        }
+        const n = Math.max(1, config.maxRetries);
+        const seq = [];
+        for (let i = 0; i < Math.min(n, 5); i++) {
+          seq.push(`${Math.pow(2, i)}s`);
+        }
+        dom.backoffScheduleText.textContent = config.maxRetries === 0
+          ? '最大重试为 0 (失败即标红)'
+          : `退避序列: ${seq.join(' → ')}${n > 5 ? ' → …' : ''}`;
+      }
+
+      // Primary lifecycle buttons
+      dom.btnStartResume.addEventListener('click', () => startOrResumeUpload());
+      dom.btnPause.addEventListener('click', () => pauseUpload());
+      dom.btnSimRefresh.addEventListener('click', () => simulatePageRefreshRestore());
+      dom.btnCancelReset.addEventListener('click', () => cancelAndResetTask());
+      dom.btnRetryAllFailed.addEventListener('click', () => retryAllFailedChunks());
+
+      // Real local file dropzone & picker
+      dom.dropzone.addEventListener('click', () => dom.fileInput.click());
+      dom.dropzone.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          dom.fileInput.click();
+        }
+      });
+      dom.fileInput.addEventListener('change', async e => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        await handleRealFileSelected(f);
+        dom.fileInput.value = '';
+      });
+      ['dragenter', 'dragover'].forEach(evt => {
+        dom.dropzone.addEventListener(evt, e => {
+          e.preventDefault();
+          e.stopPropagation();
+          dom.dropzone.classList.add('drag-over');
+        });
+      });
+      ['dragleave', 'drop'].forEach(evt => {
+        dom.dropzone.addEventListener(evt, e => {
+          e.preventDefault();
+          e.stopPropagation();
+          dom.dropzone.classList.remove('drag-over');
+        });
+      });
+      dom.dropzone.addEventListener('drop', async e => {
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) await handleRealFileSelected(f);
+      });
+
+      async function handleRealFileSelected(file) {
+        if (!file || file.size === 0) {
+          showToast('所选文件为空 (0 B)，请选择包含有效数据的本地文件');
+          addLog('WARN', null, `忽略空文件: ${file ? file.name : 'unknown'} (0 B)`);
+          return;
+        }
+        // Choose smart chunk size automatically if a huge file would exceed 2048 tiles
+        let chosenChunkMB = config.chunkSizeMB;
+        if (file.size / (chosenChunkMB * MB) > 2048) {
+          chosenChunkMB = 8;
+        }
+        showToast(`已载入真实文件: ${file.name} (${formatBytes(file.size)})`);
+        await initializeTask({
+          sourceType: 'REAL',
+          realFile: file,
+          chunkSizeMB: chosenChunkMB,
+          preserveServer: true,
+          restoreCheckpoint: true
+        });
+      }
+
+      // Simulated file size presets
+      dom.simSizeGroup.addEventListener('click', async e => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn || btn.disabled) return;
+        const mb = Number(btn.dataset.simMb);
+        // If 1.5 GB is chosen with 1 MB chunk, it cleanly renders 1536 tiles; keep current chunk size!
+        await initializeTask({
+          sourceType: 'SIM',
+          realFile: null,
+          simSizeMB: mb,
+          chunkSizeMB: config.chunkSizeMB,
+          preserveServer: true,
+          restoreCheckpoint: true
+        });
+      });
+
+      // Chunk size selector
+      dom.chunkSizeGroup.addEventListener('click', async e => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn || btn.disabled) return;
+        const mb = Number(btn.dataset.chunkMb);
+        if (mb === config.chunkSizeMB) return;
+        await initializeTask({
+          sourceType: state.sourceType,
+          realFile: state.realFile,
+          simSizeMB: state.simSizeMB,
+          chunkSizeMB: mb,
+          preserveServer: true,
+          restoreCheckpoint: true
+        });
+      });
+
+      // Preset 40% & 100% & Clear server
+      dom.btnPreset40.addEventListener('click', () => applyPresetUploadedRatio(0.4));
+      dom.btnPreset100.addEventListener('click', () => applyPresetUploadedRatio(1.0));
+      dom.btnClearServer.addEventListener('click', async () => {
+        server.clearAll();
+        CheckpointStore.deleteRecord(checkpointStorageKey());
+        addLog('WARN', null, '已清空本地仿真对象存储服务端记录及当前断点缓存');
+        await initializeTask({ preserveServer: false, restoreCheckpoint: false, quiet: true });
+        showToast('已清空模拟服务端存储');
+      });
+
+      dom.btnClearCheckpoint.addEventListener('click', () => {
+        CheckpointStore.deleteRecord(checkpointStorageKey());
+        updateCheckpointUI(0, '');
+        addLog('WARN', null, '已清除当前文件的 localStorage 持久化断点位图');
+        showToast('已清除本地断点位图');
+      });
+
+      // Sliders & Fault Injection controls
+      dom.sliderConcurrency.addEventListener('input', e => {
+        setConcurrency(Number(e.target.value));
+      });
+
+      dom.sliderBandwidth.addEventListener('input', e => {
+        config.bandwidthMBps = Number(e.target.value);
+        dom.valBandwidth.textContent = `${config.bandwidthMBps} MB/s`;
+        updateGlobalStatusPill();
+        drawTelemetryChart();
+      });
+
+      dom.sliderErrorRate.addEventListener('input', e => {
+        config.errorRatePct = Number(e.target.value);
+        dom.valErrorRate.textContent = `${config.errorRatePct}%`;
+        dom.valErrorRate.classList.toggle('warn', config.errorRatePct >= 15 && config.errorRatePct < 35);
+        dom.valErrorRate.classList.toggle('danger', config.errorRatePct >= 35);
+      });
+
+      dom.sliderMaxRetries.addEventListener('input', e => {
+        config.maxRetries = Number(e.target.value);
+        dom.valMaxRetries.textContent = `${config.maxRetries} 次`;
+        updateBackoffScheduleLabel();
+      });
+
+      dom.toggleBackoff.addEventListener('change', e => {
+        config.expBackoff = e.target.checked;
+        updateBackoffScheduleLabel();
+        updateAllMetricsUI();
+        addLog('STATE', null, `指数退避策略已切换为: ${config.expBackoff ? '开启 (1s → 2s → 4s…)' : '关闭 (固定 0.5s 重试)'}`);
+      });
+
+      dom.btnToggleOffline.addEventListener('click', () => {
+        config.isOffline = !config.isOffline;
+        if (config.isOffline) {
+          dom.btnToggleOffline.classList.remove('btn-danger');
+          dom.btnToggleOffline.classList.add('btn-danger-solid');
+          dom.btnOfflineText.textContent = '恢复网络';
+          state.pendingMarker = { type: 'OFFLINE', label: '断网' };
+          addLog('ERROR', null, '⚡ 故障注入: 已切断网络连接 (OFFLINE)，所有在途传输将立即中断并触发退避重试');
+          showToast('网络已断开 (OFFLINE)');
+        } else {
+          dom.btnToggleOffline.classList.remove('btn-danger-solid');
+          dom.btnToggleOffline.classList.add('btn-danger');
+          dom.btnOfflineText.textContent = '一键断网';
+          state.pendingMarker = { type: 'ONLINE', label: '恢复' };
+          addLog('STATE', null, '网络连接已恢复 (ONLINE)，退避队列与待调度分片将继续传输');
+          showToast('网络已恢复 (ONLINE)');
+          if (state.taskStatus === 'UPLOADING') {
+            dispatchWorkers();
+          }
+        }
+        updateGlobalStatusPill();
+        renderWorkerCards();
+        drawTelemetryChart();
+      });
+
+      dom.btnInject502.addEventListener('click', () => {
+        const activeUploading = state.workers.filter(
+          w => w.chunkIndex !== null && state.chunks[w.chunkIndex] && state.chunks[w.chunkIndex].status === 'UPLOADING'
+        );
+        if (activeUploading.length > 0) {
+          const victim = activeUploading[0];
+          const chunk = state.chunks[victim.chunkIndex];
+          addLog('WARN', chunk.index, '手动注入 HTTP 502 故障脉冲，模拟边缘网关瞬时错误');
+          handleChunkTransferFailure(victim, chunk, FAULT_REASONS[0]);
+          showToast(`已向分片 #${chunk.index} 注入 502 故障`);
+        } else {
+          state.forcedFaultBudget = Math.min(4, state.forcedFaultBudget + 1);
+          addLog('WARN', null, `已预置 502 故障脉冲 (待命中次数: ${state.forcedFaultBudget})，下次分片传输时触发`);
+          showToast('已预置 502 故障，上传开始后立即触发');
+        }
+      });
+
+      // Backoff chip click -> immediate retry
+      dom.backoffChipList.addEventListener('click', e => {
+        const chip = e.target.closest('[data-retry-chunk]');
+        if (!chip) return;
+        triggerSingleChunkRetry(Number(chip.dataset.retryChunk));
+      });
+
+      // Legend filter clicks
+      dom.legendBar.addEventListener('click', e => {
+        const btn = e.target.closest('.legend-btn');
+        if (!btn) return;
+        applyMatrixFilter(btn.dataset.filter);
+      });
+
+      // Delegated heatmap interactions (Hover popover + Click-to-retry)
+      dom.chunkMatrix.addEventListener('pointermove', e => {
+        const tile = e.target.closest('.chunk-tile');
+        if (!tile) {
+          hideChunkPopover();
+          return;
+        }
+        const idx = Number(tile.dataset.index);
+        if (idx !== state.hoveredChunkIndex) {
+          state.hoveredChunkIndex = idx;
+          renderChunkPopoverContent(idx);
+          dom.chunkPopover.classList.add('visible');
+        }
+        state.hoverClientX = e.clientX;
+        state.hoverClientY = e.clientY;
+        positionPopover(e.clientX, e.clientY);
+      });
+
+      dom.chunkMatrix.addEventListener('pointerleave', () => hideChunkPopover());
+
+      dom.chunkMatrix.addEventListener('click', e => {
+        const tile = e.target.closest('.chunk-tile');
+        if (!tile) return;
+        const idx = Number(tile.dataset.index);
+        const c = state.chunks[idx];
+        if (!c) return;
+        if (c.status === 'FAILED' || c.status === 'RETRY_WAIT') {
+          triggerSingleChunkRetry(idx);
+          showToast(`已触发分片 #${idx} 单独重传`);
+        }
+      });
+
+      function hideChunkPopover() {
+        state.hoveredChunkIndex = -1;
+        dom.chunkPopover.classList.remove('visible');
+      }
+
+      // Merge receipt actions
+      dom.btnTestInstantReupload.addEventListener('click', () => {
+        addLog('STATE', null, '发起相同文件二次上传，验证服务端全量秒传 (100% Instant Hit)...');
+        startOrResumeUpload();
+      });
+
+      dom.btnCopyReceipt.addEventListener('click', async () => {
+        if (!state.receipt) return;
+        const txt = JSON.stringify(state.receipt, null, 2);
+        try {
+          await navigator.clipboard.writeText(txt);
+          showToast('已复制落盘凭证 JSON 到剪贴板');
+        } catch (_) {
+          // Fallback download if clipboard blocked
+          downloadTextFile(`receipt-${state.fingerprint.slice(0, 8)}.json`, txt, 'application/json');
+          showToast('已导出落盘凭证 JSON 文件');
+        }
+      });
+
+      // Telemetry chart hover crosshair
+      dom.chartWrap.addEventListener('pointermove', e => {
+        const data = state.telemetry;
+        if (data.length < 2) return;
+        const rect = dom.chartWrap.getBoundingClientRect();
+        const padLeft = 52, padRight = 48;
+        const plotW = rect.width - padLeft - padRight;
+        const relX = e.clientX - rect.left - padLeft;
+        if (relX < 0 || relX > plotW) {
+          chartHoverIndex = -1;
+          dom.chartTooltip.style.display = 'none';
+          drawTelemetryChart();
+          return;
+        }
+        chartHoverIndex = Math.round((relX / plotW) * (data.length - 1));
+        const pt = data[chartHoverIndex];
+        dom.chartTooltip.innerHTML = `
+          <div>时间: <strong>${pt.tSec.toFixed(1)}s</strong></div>
+          <div style="color:#7dd3fc;">吞吐: <strong>${pt.speedMBps.toFixed(2)} MB/s</strong></div>
+          <div style="color:#6ee7b7;">进度: <strong>${pt.progressPct.toFixed(1)}%</strong></div>
+          ${pt.marker ? `<div style="color:#fcd34d;">事件: ${escapeHtml(pt.marker.label)}</div>` : ''}
+        `;
+        dom.chartTooltip.style.display = 'block';
+        const tipX = Math.min(rect.width - 145, Math.max(8, e.clientX - rect.left + 12));
+        const tipY = Math.max(8, e.clientY - rect.top - 72);
+        dom.chartTooltip.style.left = `${tipX}px`;
+        dom.chartTooltip.style.top = `${tipY}px`;
+        drawTelemetryChart();
+      });
+
+      dom.chartWrap.addEventListener('pointerleave', () => {
+        chartHoverIndex = -1;
+        dom.chartTooltip.style.display = 'none';
+        drawTelemetryChart();
+      });
+
+      // Log filter, auto-scroll, export & clear
+      dom.logFilterGroup.addEventListener('click', e => {
+        const pill = e.target.closest('.filter-pill');
+        if (!pill) return;
+        state.logFilter = pill.dataset.logFilter;
+        for (const p of dom.logFilterGroup.querySelectorAll('.filter-pill')) {
+          p.classList.toggle('active', p === pill);
+        }
+        rerenderLogs();
+      });
+
+      dom.btnToggleAutoScroll.addEventListener('click', () => {
+        state.autoScrollLog = !state.autoScrollLog;
+        dom.btnToggleAutoScroll.textContent = `自动滚动: ${state.autoScrollLog ? 'ON' : 'OFF'}`;
+        dom.btnToggleAutoScroll.dataset.on = String(state.autoScrollLog);
+      });
+
+      dom.btnClearLog.addEventListener('click', () => {
+        state.logs = [];
+        dom.logStream.innerHTML = '';
+        dom.logCountText.textContent = '0 条';
+      });
+
+      dom.btnExportLogTxt.addEventListener('click', () => {
+        const lines = state.logs.map(l => `[${l.iso}] [${l.level.padEnd(5, ' ')}] [${l.chunk}] ${l.message}`);
+        downloadTextFile(`chunk-uploader-log-${Date.now()}.log`, lines.join('\n'), 'text/plain;charset=utf-8');
+        showToast(`已导出 ${state.logs.length} 条文本日志`);
+      });
+
+      dom.btnExportLogJson.addEventListener('click', () => {
+        const payload = {
+          exportedAt: new Date().toISOString(),
+          file: { name: state.fileName, size: state.fileSize, fingerprint: state.fingerprint, chunkSize: state.chunkSize },
+          config: { ...config },
+          receipt: state.receipt,
+          logs: state.logs
+        };
+        downloadTextFile(`chunk-uploader-log-${Date.now()}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+        showToast(`已导出结构化 JSON 日志`);
+      });
+
+      function downloadTextFile(filename, content, mime) {
+        const blob = new Blob([content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      // Responsive Canvas ResizeObserver
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => drawTelemetryChart()).observe(dom.chartWrap);
+      } else {
+        window.addEventListener('resize', drawTelemetryChart);
+      }
+
+      /* =========================================================================
+       * 17. BOOTSTRAP DEFAULT 512 MB DEMO TASK
+       * ========================================================================= */
+      async function boot() {
+        updateBackoffScheduleLabel();
+        await initializeTask({
+          sourceType: 'SIM',
+          simSizeMB: 512,
+          chunkSizeMB: 4,
+          preserveServer: true,
+          restoreCheckpoint: true
+        });
+        addLog('STATE', null, '就绪：已预置 512 MB 工程归档演示任务（也可拖拽本机任意真实文件，或点击「预设已上传 40%」一键体验秒传与断点续传）');
+        requestAnimationFrame(simulationTick);
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>
