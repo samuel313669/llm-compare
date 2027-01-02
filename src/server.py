@@ -1253,7 +1253,7 @@ def parse_readme_metadata() -> tuple[list[str], dict]:
 
     current_cat = "未分类"
     for line in text.split("\n"):
-        m_cat = re.match(r"^### ([一二三四五六七八九十]+、.+?)(?:（\d+\s*篇）)?\s*$", line)
+        m_cat = re.match(r"^### ([零一二三四五六七八九十百千万]+、.+?)(?:（\d+\s*篇）)?\s*$", line)
         if m_cat:
             current_cat = m_cat.group(1).strip()
             if current_cat not in categories:

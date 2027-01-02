@@ -2574,6 +2574,21 @@ function getSelectedRunPromptIds() {
   if (scope === 'showcase14') return state.prompts.filter(p => Number(p.id) >= 187 && Number(p.id) <= 200).map(p => p.id);
   if (scope === 'community20') return state.prompts.filter(p => Number(p.id) >= 201 && Number(p.id) <= 220).map(p => p.id);
   if (scope === 'variety20') return state.prompts.filter(p => Number(p.id) >= 221 && Number(p.id) <= 240).map(p => p.id);
+  if (scope === 'mech20') return state.prompts.filter(p => Number(p.id) >= 241 && Number(p.id) <= 260).map(p => p.id);
+  if (scope === 'civic20') return state.prompts.filter(p => Number(p.id) >= 261 && Number(p.id) <= 280).map(p => p.id);
+  if (scope === 'arena20') return state.prompts.filter(p => Number(p.id) >= 281 && Number(p.id) <= 300).map(p => p.id);
+  if (scope === 'aiweb20') return state.prompts.filter(p => Number(p.id) >= 301 && Number(p.id) <= 320).map(p => p.id);
+  if (scope === 'life20') return state.prompts.filter(p => Number(p.id) >= 321 && Number(p.id) <= 340).map(p => p.id);
+  if (scope === 'expand100') return state.prompts.filter(p => Number(p.id) >= 241 && Number(p.id) <= 340).map(p => p.id);
+  if (scope === 'phys20') return state.prompts.filter(p => Number(p.id) >= 341 && Number(p.id) <= 360).map(p => p.id);
+  if (scope === 'ind20') return state.prompts.filter(p => Number(p.id) >= 361 && Number(p.id) <= 380).map(p => p.id);
+  if (scope === 'game20') return state.prompts.filter(p => Number(p.id) >= 381 && Number(p.id) <= 400).map(p => p.id);
+  if (scope === 'defi20') return state.prompts.filter(p => Number(p.id) >= 401 && Number(p.id) <= 420).map(p => p.id);
+  if (scope === 'eng20') return state.prompts.filter(p => Number(p.id) >= 421 && Number(p.id) <= 440).map(p => p.id);
+  if (scope === 'eco20') return state.prompts.filter(p => Number(p.id) >= 441 && Number(p.id) <= 460).map(p => p.id);
+  if (scope === 'toy20') return state.prompts.filter(p => Number(p.id) >= 461 && Number(p.id) <= 480).map(p => p.id);
+  if (scope === 'peak20') return state.prompts.filter(p => Number(p.id) >= 481 && Number(p.id) <= 500).map(p => p.id);
+  if (scope === 'expand160') return state.prompts.filter(p => Number(p.id) >= 341 && Number(p.id) <= 500).map(p => p.id);
   if (scope === 'cat' && curP) return state.prompts.filter(p => p.category === curP.category).map(p => p.id);
   if (scope === 'all') return state.prompts.map(p => p.id);
   if (scope === 'custom') return parseCustomIds(state.runCustomIds || '');
@@ -3272,6 +3287,21 @@ function renderRunModalBody() {
     ['showcase14', '模型秀场精选 14 题 (187-200)'],
     ['community20', '全网媒体精选 20 题 (201-220)'],
     ['variety20', '多元跨界新题 20 题 (221-240)'],
+    ['mech20', '工程与底层 20 题 (241-260)'],
+    ['civic20', '生命基建工艺声学 20 题 (261-280)'],
+    ['arena20', '盲画光影竞技解谜 20 题 (281-300)'],
+    ['aiweb20', '前沿AI金融官网工具 20 题 (301-320)'],
+    ['life20', '生活地学数学叙事 20 题 (321-340)'],
+    ['expand100', '全新百题扩展包 100 题 (241-340)'],
+    ['phys20', '物理与系统深潜 20 题 (341-360)'],
+    ['ind20', '重工医疗编码 20 题 (361-380)'],
+    ['game20', '桌游动作解谜盲画 20 题 (381-400)'],
+    ['defi20', '光影金融艺术官网 20 题 (401-420)'],
+    ['eng20', '工程AI声学利器 20 题 (421-440)'],
+    ['eco20', '体育生态数论考古 20 题 (441-460)'],
+    ['toy20', '创意设计社会经营 20 题 (461-480)'],
+    ['peak20', '特种前沿五百殿堂 20 题 (481-500)'],
+    ['expand160', '五百题大扩充 160 题 (341-500)'],
     ['cat', '当前分类'],
     ['all', `全部 (${state.prompts.length})`],
     ['custom', '自定义'],
@@ -4504,7 +4534,7 @@ function renderReportModalBody() {
   }).join('');
 
   const catHeaders = state.categories.map(c =>
-    `<th>${escapeHtml(c.replace(/^[一二三四五六]、/, '').slice(0, 8))}</th>`
+    `<th>${escapeHtml(c.replace(/^[零一二三四五六七八九十百千万]+、/, '').slice(0, 8))}</th>`
   ).join('');
   const catRows = summary.map((s, idx) => {
     const cells = state.categories.map(c => {
