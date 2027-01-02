@@ -1,0 +1,199 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>视界 · 黑洞光线追踪</title>
+<style>body{margin:0;background:black;color:white}canvas{display:block;width:100vw;height:100vh;touch-action:none}</style>
+<canvas></canvas>
+<style>
+body{font:13px system-ui;overflow:hidden;user-select:none}
+canvas{cursor:grab}canvas:active{cursor:grabbing}
+header,details{position:fixed;filter:drop-shadow(0 1px 5px #000)}
+header{top:5vh;left:4vw;pointer-events:none}
+b{font:24px Georgia;letter-spacing:.22em}
+small,output{font:11px monospace;color:#edc89a;letter-spacing:.1em}
+small{display:block;margin-top:9px}
+details{right:3vw;bottom:4vh;background:#101219cf;border:1px solid #ffffff30;border-radius:14px;backdrop-filter:blur(18px);max-height:90vh;overflow:auto}
+summary{cursor:pointer;padding:14px 18px;list-style:none;letter-spacing:2px}
+summary:before{content:"☷";color:#edc89a;margin-right:10px}
+summary:after{content:"＋";float:right;margin-left:26px}
+details[open] summary:after{content:"−"}
+section{padding:0 18px 16px;width:min(230px,75vw)}
+label{display:block;margin-top:12px;color:#ddd}
+output,input[type=checkbox]{float:right}
+input{accent-color:#efc58d;cursor:pointer}
+input[type=range]{width:100%;height:4px;margin:12px 0}
+select{width:100%;padding:7px;background:#202128;color:white;border:1px solid #ffffff30;border-radius:6px}
+</style>
+<header><b>视界</b><small>● LIVE　 /　 NULL GEODESICS</small></header>
+<details><summary>观测控制</summary><section>
+<select id="palette" aria-label="配色"><option>经典炽金</option><option>蓝移星云</option><option>红外热像</option></select>
+<label>黑洞质量<output></output><input type="range" min=".65" max="1.45" step=".01" value="1"></label>
+<label>旋转速度<output></output><input type="range" min="0" max="3" step=".05" value="1"></label>
+<label>曝光<output></output><input type="range" min=".1" max="2" step=".01" value=".68"></label>
+<label>辉光<output></output><input type="range" min="0" max="3" step=".05" value="1"></label>
+<label>自动环绕<input type="checkbox" id="orbit"></label>
+<small>拖动环绕　·　滚轮缩放</small></section></details>
+<script id="frag" type="text/plain">#version 300 es
+precision highp float;
+uniform vec2 size,angle;
+uniform float dist,mass,time,exposure,glow;
+uniform int mode;
+out vec4 color;
+float hash(vec2 p){
+ vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
+ q+=dot(q,q.yzx+33.33);
+ return fract((q.x+q.y)*q.z);
+}
+vec3 sky(vec3 d){
+ vec2 uv=vec2(atan(d.z,d.x),asin(clamp(d.y,-1.0,1.0)));
+ float s=0.0;
+ for(int i=0;i<3;i++){
+  vec2 p=uv*(105.0+90.0*float(i));
+  float h=hash(floor(p));
+  vec2 f=fract(p)-.5;
+  s+=smoothstep(.966,1.0,h)*exp(-dot(f,f)*35.0);
+ }
+ return vec3(.002,.003,.006)+s*vec3(.8,.88,1.0);
+}
+float noise2d(vec2 p){
+ vec2 i=floor(p),f=fract(p);
+ f=f*f*(3.0-2.0*f);
+ return mix(mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),
+ mix(hash(i+vec2(0.0,1.0)),hash(i+1.0),f.x),f.y);
+}
+float fbm(vec2 p){
+ float a=.52,t=0.0;
+ for(int i=0;i<5;i++){t+=a*noise2d(p);p=p*2.07+13.4;a*=.5;}
+ return t;
+}
+vec3 tint(float t){
+ vec3 hot=vec3(1.0,.91,.74),mid=vec3(1.0,.43,.085),cold=vec3(.42,.035,.005);
+ if(mode==1){mid=vec3(.12,.55,1.0);cold=vec3(.08,.025,.32);hot=vec3(.79,.97,1.0);}
+ if(mode==2){mid=vec3(1.0,.09,.026);cold=vec3(.28,.002,.055);hot=vec3(1.0,.7,.21);}
+ return mix(mix(cold,mid,smoothstep(.0,.65,t)),hot,smoothstep(.56,1.0,t));
+}
+vec4 disk(vec3 p,vec3 ray){
+ float r=length(p);
+ float a=smoothstep(2.9,3.1,r)*(1.0-smoothstep(4.0,10.0,r));
+ float phi=atan(p.z,p.x)-time*pow(3.0/r,1.5);
+ vec2 q=vec2(cos(phi),sin(phi));
+ float gas=fbm(q*3.0+r*4.0);
+ float bands=fbm(vec2(r*12.0+gas*1.4,q.x*2.0+q.y));
+ float fil=pow(.35*gas+.65*bands,3.0)*9.0;
+ float beam=dot(ray,vec3(p.z,0.0,-p.x))/r;
+ float heat=exp(-.29*(r-3.0));
+ vec3 hue=tint(heat+.095*beam+.12*(bands-.5));
+ hue.b+=.1*max(beam,0.0)*heat;
+ float energy=(.31+fil)*(.32+2.4*heat)*exp(.84*beam);
+ return vec4(hue*a*(energy+glow*.16*heat),min(.995,a*1.3));
+}
+void main(){
+ vec2 xy=(gl_FragCoord.xy-.5*size)/size.y;
+ vec3 right=vec3(cos(angle.x),0.0,-sin(angle.x));
+ vec3 eye=vec3(sin(angle.x)*cos(angle.y),sin(angle.y),cos(angle.x)*cos(angle.y));
+ vec3 side=normalize(right*xy.x+cross(eye,right)*xy.y+right*.000001);
+ float D=dist/mass;
+ float b=D*length(xy)/length(vec3(xy,1.34))/sqrt(1.0-1.0/D);
+ // Schwarzschild null orbit, u = Rs/r, integrated in orbital angle.
+ float u=1.0/D,v=sqrt(max(0.0,1.0/max(b*b,.000001)-u*u*(1.0-u)));
+ vec3 n=eye,c=vec3(0.0);
+ float tr=1.0;
+ const float h=.085;
+ mat2 turn=mat2(cos(h),sin(h),-sin(h),cos(h));
+ vec2 sc=vec2(1.0,0.0);
+ for(int i=0;i<104;i++){
+  float old=u;
+  v+=.5*h*u*(1.5*u-1.0);
+  u+=h*v;
+  v+=.5*h*u*(1.5*u-1.0);
+  sc=turn*sc;
+  vec3 next=eye*sc.x+side*sc.y;
+  if(n.y*next.y<=0.0){
+   float f=n.y/(n.y-next.y);
+   float inv=mix(old,u,f);
+   if(inv>.095 && inv<.35){
+    vec4 a=disk(normalize(mix(n,next,f))/inv,normalize(old*next-u*n));
+    c+=tr*a.rgb;
+    tr*=1.0-a.a;
+   }
+  }
+  if(u>=1.0)break;
+  if(u<=0.0){c+=tr*sky(normalize(mix(n,next,old/(old-u))));break;}
+  n=next;
+ }
+ float edge=abs(b-2.598);
+ c+=tr*tint(.83)*(exp(-edge*86.0)*2.0+.16*exp(-edge*10.0));
+ float halo=exp(-edge*3.2)*.09+exp(-edge*.85)*.032;
+ c+=glow*tint(.62)*halo*smoothstep(2.52,2.62,b);
+ c*=exposure;
+ c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
+ color=vec4(pow(clamp(c,0.0,1.0),vec3(.4545)),1.0);
+}
+</script>
+<script>
+const canvas=document.querySelector('canvas'),gl=canvas.getContext('webgl2',{alpha:false,antialias:false}),program=gl.createProgram()
+function shader(type,src){
+ const s=gl.createShader(type)
+ gl.shaderSource(s,src);gl.compileShader(s)
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s))
+ gl.attachShader(program,s)
+}
+shader(gl.VERTEX_SHADER,`#version 300 es
+void main(){gl_Position=vec4(gl_VertexID==1?3.0:-1.0,gl_VertexID==2?3.0:-1.0,0.0,1.0);}`)
+shader(gl.FRAGMENT_SHADER,document.querySelector('#frag').textContent)
+gl.linkProgram(program)
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program))
+gl.useProgram(program)
+const loc=k=>gl.getUniformLocation(program,k)
+
+const sliders=[...document.querySelectorAll('input[type=range]')]
+const [gravity,spin,light,bloom]=sliders
+for(const el of sliders){
+ el.oninput=()=>el.previousElementSibling.value=(+el.value).toFixed(2)+'×'
+ el.oninput()
+}
+let yaw=0,pitch=.105,distance=16,target=16,phase=0,last=0,scale=1,frames=0,total=0,drag=null
+canvas.onpointerdown=e=>{
+ if(e.button!==0)return
+ canvas.setPointerCapture(e.pointerId)
+ drag=e
+}
+canvas.onlostpointercapture=()=>drag=null
+canvas.onpointermove=e=>{
+ if(!drag||drag.pointerId!==e.pointerId)return
+ yaw-=(e.clientX-drag.clientX)*.006
+ pitch=Math.max(-1.56,Math.min(1.56,pitch+(e.clientY-drag.clientY)*.005))
+ drag=e
+}
+canvas.onwheel=e=>{
+ e.preventDefault()
+ target=Math.min(45,Math.max(9,target*Math.exp(e.deltaY*(e.deltaMode?.04:.001))))
+}
+const uniforms=Object.fromEntries(['mass','time','dist','exposure','glow','mode','angle','size'].map(k=>[k,loc(k)]))
+function draw(now){
+ const elapsed=now-last,dt=Math.min(.1,elapsed*.001)
+ last=now
+ total+=elapsed
+ if(++frames===30){
+  if(total>570)scale=Math.max(.5,scale*.87)
+  else if(total<515)scale=Math.min(1,scale*1.04)
+  total=frames=0
+ }
+ const ratio=Math.min(devicePixelRatio,1.5,Math.sqrt(2100000/(innerWidth*innerHeight)))*scale
+ const w=Math.round(innerWidth*ratio),h=Math.round(innerHeight*ratio)
+ if(canvas.width!==w||canvas.height!==h){
+  canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h)
+ }
+ if(orbit.checked&&!drag)yaw+=dt*.09
+ distance+=(target-distance)*(1-Math.exp(-dt*10))
+ phase+=dt*spin.value*.65
+ gl.uniform2f(uniforms.size,w,h)
+ gl.uniform2f(uniforms.angle,yaw,Math.abs(pitch)<.001?.001:pitch)
+ gl.uniform1f(uniforms.dist,distance*Math.max(1,h/w*.85))
+ gl.uniform1f(uniforms.mass,gravity.value)
+ gl.uniform1f(uniforms.time,phase)
+ gl.uniform1f(uniforms.exposure,light.value)
+ gl.uniform1f(uniforms.glow,bloom.value)
+ gl.uniform1i(uniforms.mode,palette.selectedIndex)
+ gl.drawArrays(gl.TRIANGLES,0,3)
+ requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
+</script></html>
