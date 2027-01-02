@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkyBloom Fireworks — 夜空音乐烟花秀</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #020208; font-family: system-ui, sans-serif; }
+    #stage { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    #ui-root { position: fixed; top: 12px; right: 12px; z-index: 10; max-width: min(320px, 92vw); }
+    #ui-root.pure-hide { opacity: 0; pointer-events: none; transition: opacity 0.4s; }
+    #ui-panel {
+      background: rgba(8, 12, 28, 0.82); border: 1px solid rgba(120, 160, 255, 0.25);
+      border-radius: 12px; color: #e8eeff; backdrop-filter: blur(8px);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45); overflow: hidden;
+    }
+    #ui-toggle {
+      width: 100%; padding: 10px 14px; border: none; background: rgba(40, 60, 120, 0.5);
+      color: #cfe0ff; cursor: pointer; font-size: 13px; text-align: left;
+    }
+    #ui-body { padding: 12px 14px 14px; display: none; font-size: 12px; gap: 10px; flex-direction: column; }
+    #ui-panel.open #ui-body { display: flex; }
+    #ui-panel label { display: flex; flex-direction: column; gap: 4px; color: #a8b8e8; }
+    #ui-panel input[type="text"], #ui-panel select {
+      padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(100, 140, 220, 0.35);
+      background: rgba(4, 8, 20, 0.9); color: #fff;
+    }
+    #ui-panel input[type="range"] { width: 100%; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .btn-row button {
+      flex: 1 1 auto; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(100, 150, 255, 0.4);
+      background: linear-gradient(180deg, rgba(50, 80, 160, 0.85), rgba(30, 45, 100, 0.9));
+      color: #eef4ff; cursor: pointer; font-size: 11px;
+    }
+    .btn-row button:hover { filter: brightness(1.08); }
+    .btn-row button:active { transform: scale(0.98); }
+    #hint {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      color: rgba(200, 210, 255, 0.55); font-size: 12px; pointer-events: none; z-index: 5;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <div id="ui-root">
+    <div id="ui-panel" class="open">
+      <button type="button" id="ui-toggle">▾ SkyBloom 控制台</button>
+      <div id="ui-body">
+        <label>文字烟花<input type="text" id="text-input" value="2026" maxlength="12" placeholder="2026 / HAPPY / 新年快乐" /></label>
+        <label>弹型
+          <select id="type-select">
+            <option value="random">随机</option>
+            <option value="chrysanthemum">菊花 Chrysanthemum</option>
+            <option value="willow">垂柳 Golden Willow</option>
+            <option value="saturn">土星环 Ring / Saturn</option>
+            <option value="heart">心形 Heart</option>
+            <option value="crossette">子母弹 Crossette</option>
+            <option value="text">文字 Text</option>
+          </select>
+        </label>
+        <label>重力 <span id="gravity-val">0.12</span>
+          <input type="range" id="gravity" min="0.05" max="0.22" step="0.01" value="0.12" />
+        </label>
+        <label>粒子密度 <span id="density-val">1.0</span>
+          <input type="range" id="density" min="0.5" max="1.5" step="0.05" value="1" />
+        </label>
+        <div class="btn-row">
+          <button type="button" id="btn-text">发射文字烟花</button>
+          <button type="button" id="btn-auto">自动盛典</button>
+          <button type="button" id="btn-finale">大结局 25 发</button>
+          <button type="button" id="btn-mute">🔊 音效</button>
+          <button type="button" id="btn-pure">隐藏 UI 纯享</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="hint">点击夜空发射烟花 · 首次交互解锁音效</div>
+
+  <script>
+(() => {
+  'use strict';
+
+  const TYPES = ['chrysanthemum', 'willow', 'saturn', 'heart', 'crossette', 'text'];
+  const MAX_PARTICLES = 8000;
+  const MAX_ROCKETS = 80;
+
+  const state = {
+    gravity: 0.12,
+    drag: 0.985,
+    density: 1,
+    muted: false,
+    autoShow: false,
+    skyGlow: 0,
+    reflectionBoost: 0,
+    audioUnlocked: false,
+    width: 0,
+    height: 0,
+    horizonY: 0,
+    lakeTop: 0,
+    time: 0,
+    stars: [],
+    buildings: [],
+    wavePhase: 0,
+  };
+
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const offText = document.createElement('canvas');
+  const offTextCtx = offText.getContext('2d');
+  const offRefl = document.createElement('canvas');
+  const offReflCtx = offRefl.getContext('2d');
+
+  let particlePool = [];
+  let activeParticles = [];
+  let rocketPool = [];
+  let activeRockets = [];
+  let audio = null;
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function randInt(a, b) { return (a + Math.random() * (b - a + 1)) | 0; }
+  function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function hsl(h, s, l, a = 1) { return `hsla(${h},${s}%,${l}%,${a})`; }
+
+  class Particle {
+    constructor() { this.reset(); }
+    reset() {
+      this.x = 0; this.y = 0; this.vx = 0; this.vy = 0;
+      this.life = 0; this.maxLife = 1; this.size = 2; this.hue = 0;
+      this.sat = 80; this.lit = 60; this.alpha = 1; this.twinkle = Math.random() * Math.PI * 2;
+      this.twinkleSpeed = rand(0.08, 0.22); this.trail = []; this.trailLen = 6;
+      this.drag = state.drag; this.gravity = state.gravity; this.glow = 1;
+      this.secondary = false; this.crossetteSeed = false; this.burstAt = -1;
+      this.dead = true;
+    }
+    init(o) {
+      Object.assign(this, o);
+      this.trail = [];
+      this.dead = false;
+    }
+    step(dt) {
+      this.trail.push({ x: this.x, y: this.y });
+      if (this.trail.length > this.trailLen) this.trail.shift();
+      this.vx *= this.drag;
+      this.vy *= this.drag;
+      this.vy += this.gravity * dt;
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      this.life -= dt;
+      this.twinkle += this.twinkleSpeed * dt;
+      if (this.burstAt > 0 && this.life <= this.burstAt && !this.secondary) {
+        this.secondary = true;
+        spawnCrossetteBurst(this.x, this.y, this.hue);
+      }
+      if (this.life <= 0) this.dead = true;
+    }
+  }
+
+  class Rocket {
+    constructor() { this.reset(); }
+    reset() {
+      this.x = 0; this.y = 0; this.vx = 0; this.vy = 0; this.trail = [];
+      this.hue = 45; this.type = 'chrysanthemum'; this.textPoints = null;
+      this.exploded = false; this.dead = true; this.targetX = 0; this.targetY = 0;
+    }
+    init(o) {
+      Object.assign(this, o);
+      this.trail = [];
+      this.exploded = false;
+      this.dead = false;
+    }
+    step(dt) {
+      const g = state.gravity * 0.85;
+      this.trail.push({ x: this.x, y: this.y, a: 1 });
+      if (this.trail.length > 22) this.trail.shift();
+      this.vy += g * dt;
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      for (let i = 0; i < this.trail.length; i++) this.trail[i].a *= 0.92;
+      const spd = Math.hypot(this.vx, this.vy);
+      if (!this.exploded && (this.vy >= -0.5 || this.y <= this.targetY || spd < 2.5)) {
+        this.explode();
+      }
+      if (this.y < -80 || this.exploded) {
+        if (this.exploded) this.dead = true;
+      }
+    }
+    explode() {
+      this.exploded = true;
+      if (audio) audio.playBurst(this.type);
+      burstFirework(this.x, this.y, this.type, this.hue, this.textPoints);
+    }
+  }
+
+  function acquireParticle() {
+    let p = particlePool.pop();
+    if (!p) p = new Particle();
+    activeParticles.push(p);
+    return p;
+  }
+
+  function releaseDeadParticles() {
+    const next = [];
+    for (let i = 0; i < activeParticles.length; i++) {
+      const p = activeParticles[i];
+      if (p.dead) particlePool.push(p);
+      else next.push(p);
+    }
+    activeParticles = next;
+  }
+
+  function acquireRocket() {
+    let r = rocketPool.pop();
+    if (!r) r = new Rocket();
+    activeRockets.push(r);
+    return r;
+  }
+
+  function releaseDeadRockets() {
+    const next = [];
+    for (let i = 0; i < activeRockets.length; i++) {
+      const r = activeRockets[i];
+      if (r.dead) rocketPool.push(r);
+      else next.push(r);
+    }
+    activeRockets = next;
+  }
+
+  function particleCountForBurst() {
+    const n = Math.round(rand(100, 240) * state.density);
+    return clamp(n, 60, Math.min(320, MAX_PARTICLES - activeParticles.length));
+  }
+
+  function spawnParticle(cfg) {
+    if (activeParticles.length >= MAX_PARTICLES) return null;
+    return acquireParticle().init(cfg);
+  }
+
+  function heartPoint(t, scale) {
+    const x = 16 * Math.pow(Math.sin(t), 3);
+    const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+    return { x: x * scale * 0.42, y: y * scale * 0.42 };
+  }
+
+  function sampleHeartDirections(count) {
+    const dirs = [];
+    for (let i = 0; i < count; i++) {
+      const t = (i / count) * Math.PI * 2 + rand(-0.02, 0.02);
+      const p = heartPoint(t, 1);
+      const len = Math.hypot(p.x, p.y) || 1;
+      const speed = rand(2.8, 4.8) * (0.85 + len * 0.08);
+      dirs.push({ vx: (p.x / len) * speed, vy: (p.y / len) * speed });
+    }
+    return dirs;
+  }
+
+  function sampleSphereDirections(count) {
+    const dirs = [];
+    for (let i = 0; i < count; i++) {
+      const theta = Math.acos(1 - 2 * (i + 0.5) / count);
+      const phi = Math.PI * (1 + Math.sqrt(5)) * i;
+      const sx = Math.sin(theta) * Math.cos(phi);
+      const sy = Math.sin(theta) * Math.sin(phi);
+      const sz = Math.cos(theta);
+      const speed = rand(3.5, 6.5);
+      dirs.push({ vx: sx * speed, vy: sy * speed * 0.92 + sz * 0.3, ring: false, sz });
+    }
+    return dirs;
+  }
+
+  function sampleSaturnDirections(count) {
+    const dirs = [];
+    const ringCount = Math.floor(count * 0.55);
+    const coreCount = count - ringCount;
+    const tilt = 0.65;
+    for (let i = 0; i < ringCount; i++) {
+      const a = (i / ringCount) * Math.PI * 2;
+      const rx = Math.cos(a);
+      const rz = Math.sin(a);
+      const vx = rx * rand(4.2, 5.8);
+      const vy = rz * rand(4.2, 5.8) * tilt;
+      dirs.push({ vx, vy, ring: true });
+    }
+    for (let i = 0; i < coreCount; i++) {
+      const theta = Math.acos(1 - 2 * Math.random());
+      const phi = rand(0, Math.PI * 2);
+      const speed = rand(2, 4);
+      dirs.push({
+        vx: Math.sin(theta) * Math.cos(phi) * speed,
+        vy: Math.sin(theta) * Math.sin(phi) * speed,
+        ring: false,
+      });
+    }
+    return dirs;
+  }
+
+  function sampleWillowDirections(count) {
+    const dirs = [];
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, Math.PI * 2);
+      const speed = rand(2.5, 5.5);
+      dirs.push({
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed * 0.35 - rand(0.5, 2),
+        willow: true,
+      });
+    }
+    return dirs;
+  }
+
+  function sampleTextDirections(points, cx, cy) {
+    const dirs = [];
+    for (let i = 0; i < points.length; i++) {
+      const pt = points[i];
+      const dx = pt.x - cx;
+      const dy = pt.y - cy;
+      const dist = Math.hypot(dx, dy) || 1;
+      const speed = rand(0.5, 2.2);
+      dirs.push({ vx: (dx / dist) * speed, vy: (dy / dist) * speed, targetX: pt.x, targetY: pt.y });
+    }
+    return dirs;
+  }
+
+  function spawnCrossetteBurst(x, y, hue) {
+    const n = randInt(12, 22);
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, Math.PI * 2);
+      const sp = rand(2, 5);
+      spawnParticle({
+        x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: rand(35, 55), maxLife: 55, size: rand(1.2, 2.2),
+        hue: hue + rand(-20, 20), sat: 90, lit: rand(55, 75),
+        trailLen: randInt(4, 8), gravity: state.gravity * 0.9, drag: 0.98,
+      });
+    }
+    if (audio) audio.playCrackle();
+  }
+
+  function burstFirework(x, y, type, hue, textPoints) {
+    state.skyGlow = Math.min(1, state.skyGlow + 0.35);
+    state.reflectionBoost = Math.min(1, state.reflectionBoost + 0.45);
+    const count = particleCountForBurst();
+    let dirs;
+    const baseHue = hue ?? randInt(0, 360);
+
+    if (type === 'heart') dirs = sampleHeartDirections(count);
+    else if (type === 'saturn') dirs = sampleSaturnDirections(count);
+    else if (type === 'willow') dirs = sampleWillowDirections(count);
+    else if (type === 'text' && textPoints && textPoints.length) {
+      dirs = sampleTextDirections(textPoints, x, y);
+    } else dirs = sampleSphereDirections(count);
+
+    for (let i = 0; i < dirs.length; i++) {
+      const d = dirs[i];
+      let h = baseHue + rand(-15, 15);
+      let lit = rand(52, 72);
+      let life = rand(70, 120);
+      let trailLen = randInt(8, 16);
+      let drag = state.drag;
+      let grav = state.gravity;
+
+      if (type === 'willow' || d.willow) {
+        h = rand(42, 52);
+        lit = rand(58, 78);
+        life = rand(140, 220);
+        trailLen = randInt(18, 28);
+        drag = 0.992;
+        grav = state.gravity * 0.65;
+      } else if (type === 'heart') {
+        h = rand(330, 350);
+        lit = rand(58, 72);
+      } else if (type === 'saturn' && d.ring) {
+        h = rand(180, 220);
+        lit = rand(60, 78);
+      } else if (type === 'crossette') {
+        if (Math.random() < 0.22) {
+          life = rand(90, 130);
+        }
+      } else if (type === 'text') {
+        h = randInt(35, 55);
+        lit = rand(62, 80);
+        life = rand(100, 160);
+      }
+
+      const burstDelay = type === 'crossette' && Math.random() < 0.25 ? rand(45, 65) : -1;
+
+      spawnParticle({
+        x, y,
+        vx: d.vx ?? 0,
+        vy: d.vy ?? 0,
+        life,
+        maxLife: life,
+        size: type === 'willow' ? rand(1.5, 2.5) : rand(1.2, 2.8),
+        hue: h,
+        sat: type === 'willow' ? 95 : rand(75, 95),
+        lit,
+        trailLen,
+        drag,
+        gravity: grav,
+        glow: type === 'text' ? 1.4 : 1,
+        burstAt: burstDelay,
+        crossetteSeed: burstDelay > 0,
+      });
+    }
+  }
+
+  function rasterizeText(text) {
+    const w = 640;
+    const h = 200;
+    offText.width = w;
+    offText.height = h;
+    offTextCtx.clearRect(0, 0, w, h);
+    const hasCJK = /[\u4e00-\u9fff]/.test(text);
+    const fontSize = hasCJK ? 72 : 88;
+    offTextCtx.font = `bold ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+    offTextCtx.textAlign = 'center';
+    offTextCtx.textBaseline = 'middle';
+    offTextCtx.fillStyle = '#fff';
+    offTextCtx.fillText(text, w / 2, h / 2);
+    const data = offTextCtx.getImageData(0, 0, w, h).data;
+    const points = [];
+    const step = 4;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const i = (y * w + x) * 4;
+        if (data[i + 3] > 128) points.push({ x, y });
+      }
+    }
+    return points;
+  }
+
+  function mapTextPointsToSky(points, cx, cy) {
+    if (!points.length) return [];
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of points) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    const tw = maxX - minX || 1;
+    const th = maxY - minY || 1;
+    const scale = Math.min(state.width * 0.55 / tw, state.horizonY * 0.35 / th);
+    const out = [];
+    for (const p of points) {
+      out.push({
+        x: cx + (p.x - (minX + maxX) / 2) * scale,
+        y: cy + (p.y - (minY + maxY) / 2) * scale,
+      });
+    }
+    return out;
+  }
+
+  function pickType(forced) {
+    if (forced && forced !== 'random') return forced;
+    return TYPES[randInt(0, TYPES.length - 2)];
+  }
+
+  function launchFirework(targetX, targetY, opts = {}) {
+    if (activeRockets.length >= MAX_ROCKETS) return;
+    unlockAudio();
+    const type = pickType(opts.type);
+    const startX = targetX + rand(-30, 30);
+    const startY = state.height + 10;
+    const dx = targetX - startX;
+    const dy = targetY - startY;
+    const dist = Math.hypot(dx, dy);
+    const speed = rand(10, 14);
+    const vx = (dx / dist) * speed * 0.55;
+    const vy = -(speed * 1.15);
+    let textPoints = null;
+    if (type === 'text') {
+      const raw = rasterizeText(opts.text || '2026');
+      textPoints = mapTextPointsToSky(raw, targetX, targetY);
+    }
+    if (audio) audio.playLaunch();
+    acquireRocket().init({
+      x: startX,
+      y: startY,
+      vx,
+      vy,
+      targetX,
+      targetY,
+      type,
+      hue: type === 'willow' ? 48 : type === 'heart' ? 340 : randInt(0, 360),
+      textPoints,
+    });
+  }
+
+  function initScene() {
+    state.stars = [];
+    for (let i = 0; i < 180; i++) {
+      state.stars.push({
+        x: Math.random(),
+        y: Math.random() * 0.72,
+        r: rand(0.4, 1.4),
+        tw: rand(0, Math.PI * 2),
+        sp: rand(0.02, 0.08),
+      });
+    }
+    state.buildings = [];
+    let x = -20;
+    while (x < state.width + 40) {
+      const bw = randInt(28, 90);
+      const bh = rand(state.height * 0.06, state.height * 0.16);
+      const windows = [];
+      const cols = Math.max(2, (bw / 14) | 0);
+      const rows = Math.max(3, (bh / 16) | 0);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (Math.random() < 0.35) {
+            windows.push({ ox: c * 12 + 6, oy: r * 14 + 8 });
+          }
+        }
+      }
+      state.buildings.push({ x, w: bw, h: bh, windows });
+      x += bw + randInt(4, 18);
+    }
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    state.width = window.innerWidth;
+    state.height = window.innerHeight;
+    canvas.width = state.width * dpr;
+    canvas.height = state.height * dpr;
+    canvas.style.width = state.width + 'px';
+    canvas.style.height = state.height + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    state.horizonY = state.height * 0.78;
+    state.lakeTop = state.height * 0.8;
+    offRefl.width = state.width;
+    offRefl.height = state.height - state.lakeTop;
+    initScene();
+  }
+
+  function drawSky() {
+    const g = ctx.createLinearGradient(0, 0, 0, state.horizonY);
+    const glow = state.skyGlow;
+    g.addColorStop(0, `rgb(${8 + glow * 40},${10 + glow * 30},${32 + glow * 50})`);
+    g.addColorStop(0.55, `rgb(${4 + glow * 25},${8 + glow * 22},${28 + glow * 40})`);
+    g.addColorStop(1, `rgb(${12 + glow * 35},${16 + glow * 28},${40 + glow * 45})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, state.width, state.lakeTop);
+
+    for (const s of state.stars) {
+      s.tw += s.sp;
+      const a = 0.25 + Math.sin(s.tw) * 0.2;
+      ctx.fillStyle = `rgba(220,230,255,${a})`;
+      ctx.beginPath();
+      ctx.arc(s.x * state.width, s.y * state.horizonY, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const mx = state.width * 0.78;
+    const my = state.height * 0.12;
+    const moonG = ctx.createRadialGradient(mx, my, 8, mx, my, 48);
+    moonG.addColorStop(0, 'rgba(255,248,220,0.95)');
+    moonG.addColorStop(0.5, 'rgba(255,248,220,0.35)');
+    moonG.addColorStop(1, 'rgba(255,248,220,0)');
+    ctx.fillStyle = moonG;
+    ctx.beginPath();
+    ctx.arc(mx, my, 44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,252,235,0.9)';
+    ctx.beginPath();
+    ctx.arc(mx, my, 22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawCityAndLake() {
+    const baseY = state.lakeTop;
+    const lakeH = state.height - baseY;
+    const lakeG = ctx.createLinearGradient(0, baseY, 0, state.height);
+    lakeG.addColorStop(0, '#0a1628');
+    lakeG.addColorStop(0.35, '#061018');
+    lakeG.addColorStop(1, '#030608');
+    ctx.fillStyle = lakeG;
+    ctx.fillRect(0, baseY, state.width, lakeH);
+
+    ctx.fillStyle = '#050810';
+    for (const b of state.buildings) {
+      const by = baseY - b.h;
+      ctx.fillRect(b.x, by, b.w, b.h);
+      ctx.fillStyle = 'rgba(255,210,120,0.75)';
+      for (const w of b.windows) {
+        ctx.fillRect(b.x + w.ox, by + w.oy, 5, 7);
+      }
+      ctx.fillStyle = '#050810';
+    }
+
+    ctx.strokeStyle = 'rgba(80,120,180,0.15)';
+    ctx.beginPath();
+    ctx.moveTo(0, baseY + 2);
+    ctx.lineTo(state.width, baseY + 2);
+    ctx.stroke();
+  }
+
+  function drawParticlesLayer(alphaMul, flipY, clipLake) {
+    const baseY = state.lakeTop;
+    for (const p of activeParticles) {
+      if (p.dead) continue;
+      const tw = 0.65 + Math.sin(p.twinkle) * 0.35;
+      const lifeT = clamp(p.life / p.maxLife, 0, 1);
+      const a = alphaMul * lifeT * tw * p.alpha;
+      if (a < 0.02) continue;
+      let px = p.x;
+      let py = flipY ? baseY + (p.y - baseY) * -1 + (state.height - baseY) : p.y;
+      if (clipLake && py < baseY) continue;
+      if (flipY) {
+        const wave = Math.sin(state.wavePhase + p.x * 0.02) * 3 + Math.sin(state.wavePhase * 1.7 + p.y * 0.015) * 2;
+        px += wave * state.reflectionBoost;
+      }
+      ctx.globalAlpha = a * (flipY ? 0.35 * (0.5 + state.reflectionBoost) : 1);
+      ctx.strokeStyle = hsl(p.hue, p.sat, p.lit, 0.9);
+      ctx.lineWidth = p.size * (flipY ? 0.85 : 1);
+      ctx.lineCap = 'round';
+      const trail = p.trail;
+      if (trail.length > 1) {
+        ctx.beginPath();
+        ctx.moveTo(trail[0].x + (flipY ? Math.sin(state.wavePhase) * 2 : 0), flipY ? baseY + (trail[0].y - baseY) * -1 + (state.height - baseY) : trail[0].y);
+        for (let i = 1; i < trail.length; i++) {
+          const t = trail[i];
+          let tx = t.x;
+          let ty = flipY ? baseY + (t.y - baseY) * -1 + (state.height - baseY) : t.y;
+          if (flipY) tx += Math.sin(state.wavePhase + t.x * 0.02) * 2;
+          ctx.lineTo(tx, ty);
+        }
+        ctx.lineTo(px, py);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = hsl(p.hue, p.sat, p.lit + 15, 0.95);
+        ctx.beginPath();
+        ctx.arc(px, py, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawRockets() {
+    for (const r of activeRockets) {
+      if (r.dead || r.exploded) continue;
+      for (let i = 0; i < r.trail.length; i++) {
+        const t = r.trail[i];
+        ctx.globalAlpha = t.a * 0.7;
+        ctx.fillStyle = hsl(45, 100, 65);
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, 2.2 - i * 0.06, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#fff8dc';
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawReflection() {
+    const baseY = state.lakeTop;
+    const h = state.height - baseY;
+    if (h <= 0) return;
+    offReflCtx.clearRect(0, 0, state.width, h);
+    offReflCtx.save();
+    offReflCtx.translate(0, h);
+    offReflCtx.scale(1, -1);
+    offReflCtx.filter = `blur(${2 + state.reflectionBoost * 3}px)`;
+    offReflCtx.globalAlpha = 0.45 + state.reflectionBoost * 0.35;
+    offReflCtx.drawImage(canvas, 0, 0, state.width, baseY, 0, 0, state.width, baseY);
+    offReflCtx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, baseY, state.width, h);
+    ctx.clip();
+    ctx.globalAlpha = 0.55 + state.reflectionBoost * 0.25;
+    ctx.drawImage(offRefl, 0, baseY, state.width, h);
+    ctx.restore();
+    drawParticlesLayer(0.5, true, true);
+  }
+
+  function drawFrame() {
+    drawSky();
+    drawParticlesLayer(1, false, false);
+    drawRockets();
+    drawCityAndLake();
+    drawReflection();
+    state.skyGlow *= 0.96;
+    state.reflectionBoost *= 0.94;
+    state.wavePhase += 0.04;
+  }
+
+  function step(dt) {
+    state.time += dt;
+    for (const r of activeRockets) if (!r.dead) r.step(dt);
+    for (const p of activeParticles) if (!p.dead) p.step(dt);
+    releaseDeadRockets();
+    releaseDeadParticles();
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(2.5, (now - last) / 16.67);
+    last = now;
+    step(dt);
+    if (state.autoShow && Math.random() < 0.035) {
+      launchFirework(rand(state.width * 0.15, state.width * 0.85), rand(state.height * 0.15, state.horizonY * 0.55));
+    }
+    drawFrame();
+    requestAnimationFrame(loop);
+  }
+
+  function createAudio() {
+    let ctxA = null;
+    let master = null;
+    let muteGain = null;
+
+    function ensure() {
+      if (ctxA) return ctxA;
+      ctxA = new (window.AudioContext || window.webkitAudioContext)();
+      master = ctxA.createGain();
+      muteGain = ctxA.createGain();
+      master.connect(muteGain);
+      muteGain.connect(ctxA.destination);
+      master.gain.value = 0.85;
+      return ctxA;
+    }
+
+    function playLaunch() {
+      if (state.muted) return;
+      const ac = ensure();
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      const filter = ac.createBiquadFilter();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(1800, t);
+      osc.frequency.exponentialRampToValueAtTime(420, t + 0.45);
+      filter.type = 'bandpass';
+      filter.frequency.value = 1200;
+      filter.Q.value = 0.8;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(master);
+      osc.start(t);
+      osc.stop(t + 0.55);
+    }
+
+    function playBurst(kind) {
+      if (state.muted) return;
+      const ac = ensure();
+      const t = ac.currentTime;
+      const bufferSize = ac.sampleRate * 0.35;
+      const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+      const noise = ac.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ac.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = kind === 'willow' ? 900 : 420;
+      const gain = ac.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(kind === 'willow' ? 0.08 : 0.22, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+      const pan = ac.createStereoPanner();
+      pan.pan.value = rand(-0.35, 0.35);
+      const delay = ac.createDelay();
+      delay.delayTime.value = 0.12;
+      const delayGain = ac.createGain();
+      delayGain.gain.value = 0.25;
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(pan);
+      pan.connect(master);
+      gain.connect(delay);
+      delay.connect(delayGain);
+      delayGain.connect(master);
+      noise.start(t);
+      noise.stop(t + 0.5);
+    }
+
+    function playCrackle() {
+      if (state.muted) return;
+      const ac = ensure();
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(rand(800, 2400), t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.04, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(t);
+      osc.stop(t + 0.1);
+    }
+
+    function setMuted(m) {
+      state.muted = m;
+      if (muteGain) muteGain.gain.value = m ? 0 : 1;
+    }
+
+    function unlock() {
+      const ac = ensure();
+      if (ac.state === 'suspended') ac.resume();
+      state.audioUnlocked = true;
+    }
+
+    return { playLaunch, playBurst, playCrackle, setMuted, unlock };
+  }
+
+  function unlockAudio() {
+    if (!audio) audio = createAudio();
+    audio.unlock();
+  }
+
+  function runGrandFinale() {
+    const n = 25;
+    const duration = 5000;
+    for (let i = 0; i < n; i++) {
+      setTimeout(() => {
+        launchFirework(rand(state.width * 0.1, state.width * 0.9), rand(state.height * 0.12, state.horizonY * 0.6), { type: 'random' });
+      }, (duration / n) * i + rand(0, 80));
+    }
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (y < state.horizonY) {
+      launchFirework(x, y, { type: document.getElementById('type-select').value });
+    }
+  });
+
+  const uiPanel = document.getElementById('ui-panel');
+  document.getElementById('ui-toggle').addEventListener('click', () => {
+    uiPanel.classList.toggle('open');
+    document.getElementById('ui-toggle').textContent = uiPanel.classList.contains('open') ? '▾ SkyBloom 控制台' : '▸ SkyBloom 控制台';
+  });
+
+  document.getElementById('gravity').addEventListener('input', (e) => {
+    state.gravity = +e.target.value;
+    document.getElementById('gravity-val').textContent = state.gravity.toFixed(2);
+  });
+  document.getElementById('density').addEventListener('input', (e) => {
+    state.density = +e.target.value;
+    document.getElementById('density-val').textContent = state.density.toFixed(2);
+  });
+
+  document.getElementById('btn-text').addEventListener('click', () => {
+    const text = document.getElementById('text-input').value.trim() || '2026';
+    launchFirework(state.width * 0.5, state.height * 0.38, { type: 'text', text });
+  });
+  document.getElementById('btn-auto').addEventListener('click', () => {
+    state.autoShow = !state.autoShow;
+    document.getElementById('btn-auto').textContent = state.autoShow ? '停止自动盛典' : '自动盛典';
+  });
+  document.getElementById('btn-finale').addEventListener('click', () => runGrandFinale());
+  document.getElementById('btn-mute').addEventListener('click', () => {
+    unlockAudio();
+    state.muted = !state.muted;
+    if (audio) audio.setMuted(state.muted);
+    document.getElementById('btn-mute').textContent = state.muted ? '🔇 静音' : '🔊 音效';
+  });
+  document.getElementById('btn-pure').addEventListener('click', () => {
+    document.getElementById('ui-root').classList.toggle('pure-hide');
+  });
+
+  window.addEventListener('resize', resize);
+  resize();
+  audio = createAudio();
+  requestAnimationFrame(loop);
+
+  window.SkyBloom = {
+    ready: true,
+    state,
+    launchFirework,
+    burstFirework,
+    sampleHeartDirections,
+    sampleSaturnDirections,
+    rasterizeText,
+    heartPoint,
+    get activeParticleCount() { return activeParticles.length; },
+    get activeRocketCount() { return activeRockets.length; },
+    createAudio,
+    unlockAudio,
+    TYPES,
+    MAX_PARTICLES,
+  };
+})();
+  </script>
+</body>
+</html>

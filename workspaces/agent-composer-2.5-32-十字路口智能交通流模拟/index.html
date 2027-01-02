@@ -1,0 +1,1166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>十字路口智能交通仿真与信号灯优化实验室</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2332;
+      --border: #2d3a4f;
+      --text: #e8eef5;
+      --muted: #8b9cb3;
+      --accent: #3d9cf5;
+      --green: #2ecc71;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  header h1 { font-size: 1.1rem; font-weight: 600; letter-spacing: 0.02em; }
+  .layout {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  #sim-wrap {
+    flex: 1;
+    position: relative;
+    min-width: 0;
+  }
+  #sim {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 520px;
+    cursor: crosshair;
+  }
+  aside#dashboard {
+    width: 300px;
+    border-left: 1px solid var(--border);
+    background: var(--panel);
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: rgba(0,0,0,0.25);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .card h2 { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+  .metric { font-size: 1.6rem; font-weight: 700; color: var(--accent); }
+  .metric span { font-size: 0.85rem; color: var(--muted); font-weight: 400; }
+  #sparkline { width: 100%; height: 56px; display: block; }
+  .controls label { display: block; font-size: 0.8rem; color: var(--muted); margin: 8px 0 4px; }
+  .controls input[type=range] { width: 100%; }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  button, .seg button {
+    background: #243044;
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.8rem;
+  }
+  button:hover { border-color: var(--accent); }
+  button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .seg { display: flex; gap: 4px; }
+  .phase-pill {
+    font-size: 0.75rem;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: #243044;
+    border: 1px solid var(--border);
+  }
+  @media (max-width: 900px) {
+    .layout { flex-direction: column; }
+    aside#dashboard { width: 100%; border-left: none; border-top: 1px solid var(--border); }
+  }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>城市十字路口 · 智能交通仿真与信号灯优化实验室</h1>
+    <span id="phase-label" class="phase-pill">—</span>
+  </header>
+  <div class="layout">
+    <div id="sim-wrap"><canvas id="sim"></canvas></div>
+    <aside id="dashboard">
+      <div class="card">
+        <h2>吞吐 Throughput</h2>
+        <div class="metric" id="m-throughput">0 <span>辆</span></div>
+      </div>
+      <div class="card">
+        <h2>排队 Queue</h2>
+        <div class="metric" id="m-queue">0 <span>辆</span></div>
+        <canvas id="sparkline"></canvas>
+      </div>
+      <div class="card">
+        <h2>平均等待 Avg Wait</h2>
+        <div class="metric" id="m-wait">0.0 <span>秒</span></div>
+      </div>
+      <div class="card controls">
+        <h2>配时模式</h2>
+        <div class="btn-row seg" id="mode-btns">
+          <button type="button" data-mode="fixed" class="active">固定配时</button>
+          <button type="button" data-mode="adaptive">智能感应</button>
+        </div>
+        <label>东西向车流倍率 <span id="ew-val">1.0×</span></label>
+        <input type="range" id="ew-rate" min="0.2" max="3" step="0.1" value="1" />
+        <label>南北向车流倍率 <span id="ns-val">1.0×</span></label>
+        <input type="range" id="ns-rate" min="0.2" max="3" step="0.1" value="1" />
+        <p style="font-size:0.72rem;color:var(--muted);margin-top:8px;">点击路口四角信号灯可手动切换该方向显示（实验用）</p>
+      </div>
+      <div class="card controls">
+        <h2>模拟速度</h2>
+        <div class="btn-row seg" id="speed-btns">
+          <button type="button" data-speed="0" id="btn-pause">暂停</button>
+          <button type="button" data-speed="1" class="active">1×</button>
+          <button type="button" data-speed="2">2×</button>
+          <button type="button" data-speed="4">4×</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+  <script>
+var TrafficLab = globalThis.TrafficLab = globalThis.TrafficLab || {};
+TrafficLab.CONST = {
+  LANE_W: 24,
+  ROAD_LEN: 320,
+  IX_HALF: 88,
+  VEHICLE_TYPES: ['car', 'suv', 'bus', 'ambulance'],
+  TYPE_WEIGHTS: { car: 0.52, suv: 0.28, bus: 0.12, ambulance: 0.08 },
+  TYPE_SIZE: {
+    car: { l: 38, w: 18 },
+    suv: { l: 44, w: 20 },
+    bus: { l: 62, w: 22 },
+    ambulance: { l: 46, w: 20 },
+  },
+  IDM: {
+    v0: 120,
+    a: 55,
+    b: 70,
+    s0: 8,
+    T: 1.2,
+    delta: 4,
+  },
+  FIXED_PHASE_SEC: {
+    ew_through: 22,
+    ew_left: 14,
+    ns_through: 22,
+    ns_left: 14,
+    yellow: 4,
+    allRed: 2,
+  },
+  ADAPTIVE: {
+    minGreen: 8,
+    maxGreen: 40,
+    extensionPerVehicle: 1.2,
+    skipEmptyAfter: 3,
+  },
+  SPAWN_BASE_MS: 2200,
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+TrafficLab.geom = {
+  dirs: ['S', 'W', 'N', 'E'],
+  dirVec: {
+    N: { x: 0, y: 1 },
+    E: { x: -1, y: 0 },
+    S: { x: 0, y: -1 },
+    W: { x: 1, y: 0 },
+  },
+  unitTowardIX(approach) {
+    const d = TrafficLab.geom.dirVec[approach];
+    const len = Math.hypot(d.x, d.y) || 1;
+    return { x: d.x / len, y: d.y / len };
+  },
+  leftOf(d) {
+    return { N: 'W', W: 'S', S: 'E', E: 'N' }[d];
+  },
+  rightOf(d) {
+    return { N: 'E', E: 'S', S: 'W', W: 'N' }[d];
+  },
+  opposite(d) {
+    return { N: 'S', S: 'N', E: 'W', W: 'E' }[d];
+  },
+  movementExitDir(approach, movement) {
+    if (movement === 'straight') return TrafficLab.geom.opposite(approach);
+    if (movement === 'left') return TrafficLab.geom.leftOf(approach);
+    return TrafficLab.geom.rightOf(approach);
+  },
+  laneIndex(movement) {
+    return { right: 0, straight: 1, left: 2 }[movement];
+  },
+  approachOffset(approach, laneIdx) {
+    const half = (3 * TrafficLab.CONST.LANE_W) / 2 - TrafficLab.CONST.LANE_W / 2;
+    const t = laneIdx * TrafficLab.CONST.LANE_W - half;
+    const v = TrafficLab.geom.unitTowardIX(approach);
+    const nx = -v.y;
+    const ny = v.x;
+    const base =
+      approach === 'S'
+        ? { x: 0, y: TrafficLab.CONST.IX_HALF + TrafficLab.CONST.ROAD_LEN }
+        : approach === 'N'
+          ? { x: 0, y: -(TrafficLab.CONST.IX_HALF + TrafficLab.CONST.ROAD_LEN) }
+          : approach === 'E'
+            ? { x: TrafficLab.CONST.IX_HALF + TrafficLab.CONST.ROAD_LEN, y: 0 }
+            : { x: -(TrafficLab.CONST.IX_HALF + TrafficLab.CONST.ROAD_LEN), y: 0 };
+    return { x: base.x + nx * t, y: base.y + ny * t };
+  },
+  laneHeading(approach) {
+    const v = TrafficLab.geom.unitTowardIX(approach);
+    return Math.atan2(v.y, v.x);
+  },
+  stopLineS() {
+    return TrafficLab.CONST.ROAD_LEN - 14;
+  },
+  bezierQuadratic(p0, p1, p2, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+      y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
+    };
+  },
+  bezierTangent(p0, p1, p2, t) {
+    const u = 1 - t;
+    return {
+      x: 2 * u * (p1.x - p0.x) + 2 * t * (p2.x - p1.x),
+      y: 2 * u * (p1.y - p0.y) + 2 * t * (p2.y - p1.y),
+    };
+  },
+  dist(a, b) {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  },
+  buildLanePath(approach, movement) {
+    const laneIdx = TrafficLab.geom.laneIndex(movement);
+    const outer = TrafficLab.geom.approachOffset(approach, laneIdx);
+    const v = TrafficLab.geom.unitTowardIX(approach);
+    const approachLen = TrafficLab.CONST.ROAD_LEN;
+    const stopS = TrafficLab.geom.stopLineS();
+    const p0 = { x: outer.x + v.x * stopS, y: outer.y + v.y * stopS };
+    const exitDir = TrafficLab.geom.movementExitDir(approach, movement);
+    const exitOuter = TrafficLab.geom.approachOffset(exitDir, laneIdx);
+    const ev = TrafficLab.geom.unitTowardIX(exitDir);
+    const p2 = {
+      x: exitOuter.x + ev.x * (TrafficLab.CONST.ROAD_LEN - 24),
+      y: exitOuter.y + ev.y * (TrafficLab.CONST.ROAD_LEN - 24),
+    };
+    const midApproach = { x: p0.x + v.x * TrafficLab.CONST.IX_HALF * 0.55, y: p0.y + v.y * TrafficLab.CONST.IX_HALF * 0.55 };
+    const midExit = { x: p2.x - ev.x * TrafficLab.CONST.IX_HALF * 0.55, y: p2.y - ev.y * TrafficLab.CONST.IX_HALF * 0.55 };
+    const p1 = { x: (midApproach.x + midExit.x) / 2, y: (midApproach.y + midExit.y) / 2 };
+    const curveLen =
+      Math.hypot(midApproach.x - p0.x, midApproach.y - p0.y) +
+      Math.hypot(p2.x - midExit.x, p2.y - midExit.y) +
+      Math.hypot(midExit.x - midApproach.x, midExit.y - midApproach.y) * 0.5;
+    const totalLen = approachLen + curveLen;
+    return {
+      approach,
+      movement,
+      outer,
+      start: outer,
+      stopS,
+      approachLen,
+      bezier: { p0, p1, p2 },
+      curveLen,
+      totalLen,
+      exitDir,
+    };
+  },
+  pointOnPath(path, s) {
+    const v = TrafficLab.geom.unitTowardIX(path.approach);
+    if (s <= path.approachLen) {
+      return {
+        x: path.outer.x + v.x * s,
+        y: path.outer.y + v.y * s,
+        inCurve: false,
+      };
+    }
+    const u = Math.min(1, (s - path.approachLen) / path.curveLen);
+    const p = TrafficLab.geom.bezierQuadratic(path.bezier.p0, path.bezier.p1, path.bezier.p2, u);
+    return { ...p, inCurve: true, curveT: u };
+  },
+  headingOnPath(path, s) {
+    const v = TrafficLab.geom.unitTowardIX(path.approach);
+    if (s < path.approachLen - 0.5) return Math.atan2(v.y, v.x);
+    if (s <= path.approachLen) return Math.atan2(v.y, v.x);
+    const u = Math.min(1, (s - path.approachLen) / path.curveLen);
+    const tg = TrafficLab.geom.bezierTangent(path.bezier.p0, path.bezier.p1, path.bezier.p2, u);
+    return Math.atan2(tg.y, tg.x);
+  },
+  allPaths() {
+    const out = [];
+    for (const d of TrafficLab.geom.dirs) {
+      for (const m of ['right', 'straight', 'left']) {
+        out.push(TrafficLab.geom.buildLanePath(d, m));
+      }
+    }
+    return out;
+  },
+  signalCornerPositions() {
+    return {
+      S: { x: TrafficLab.CONST.IX_HALF + 36, y: TrafficLab.CONST.IX_HALF + 28 },
+      N: { x: -(TrafficLab.CONST.IX_HALF + 36), y: -(TrafficLab.CONST.IX_HALF + 28) },
+      E: { x: TrafficLab.CONST.IX_HALF + 28, y: -(TrafficLab.CONST.IX_HALF + 36) },
+      W: { x: -(TrafficLab.CONST.IX_HALF + 28), y: TrafficLab.CONST.IX_HALF + 36 },
+    };
+  },
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+TrafficLab.draw = {
+  worldToScreen(ctx, w, h, p) {
+    const scale = Math.min((w - 40) / (2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF + 60)), (h - 40) / (2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF + 60)));
+    return {
+      x: w / 2 + p.x * scale,
+      y: h / 2 + p.y * scale,
+      scale,
+    };
+  },
+  drawScene(ctx, w, h, signals, now) {
+    ctx.save();
+    ctx.fillStyle = '#3d5c3a';
+    ctx.fillRect(0, 0, w, h);
+    const paths = TrafficLab.geom.allPaths();
+    const sc = TrafficLab.draw.worldToScreen(ctx, w, h, { x: 0, y: 0 }).scale;
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(sc, sc);
+
+    const asphalt = (x0, y0, x1, y1) => {
+      const g = ctx.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, '#3a3f46');
+      g.addColorStop(0.5, '#4a515a');
+      g.addColorStop(1, '#353a40');
+      return g;
+    };
+
+    const armW = 3 * TrafficLab.CONST.LANE_W + 18;
+    ctx.fillStyle = asphalt(0, -TrafficLab.CONST.ROAD_LEN, 0, TrafficLab.CONST.ROAD_LEN);
+    ctx.fillRect(-armW / 2, -TrafficLab.CONST.ROAD_LEN - TrafficLab.CONST.IX_HALF, armW, 2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF));
+    ctx.fillRect(-TrafficLab.CONST.ROAD_LEN - TrafficLab.CONST.IX_HALF, -armW / 2, 2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF), armW);
+
+    ctx.fillStyle = '#2e343b';
+    ctx.fillRect(-TrafficLab.CONST.IX_HALF - 4, -TrafficLab.CONST.IX_HALF - 4, 2 * TrafficLab.CONST.IX_HALF + 8, 2 * TrafficLab.CONST.IX_HALF + 8);
+
+    for (let i = -1; i <= 1; i++) {
+      const off = i * TrafficLab.CONST.LANE_W;
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([10, 14]);
+      ctx.beginPath();
+      ctx.moveTo(off, -TrafficLab.CONST.ROAD_LEN - TrafficLab.CONST.IX_HALF);
+      ctx.lineTo(off, TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-TrafficLab.CONST.ROAD_LEN - TrafficLab.CONST.IX_HALF, off);
+      ctx.lineTo(TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF, off);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#f0f2f5';
+    ctx.strokeRect(-TrafficLab.CONST.IX_HALF - armW / 2, -TrafficLab.CONST.IX_HALF - armW / 2, armW, armW);
+    ctx.strokeRect(TrafficLab.CONST.IX_HALF - armW / 2, -TrafficLab.CONST.IX_HALF - armW / 2, armW, armW);
+    ctx.strokeRect(-TrafficLab.CONST.IX_HALF - armW / 2, TrafficLab.CONST.IX_HALF - armW / 2, armW, armW);
+    ctx.strokeRect(TrafficLab.CONST.IX_HALF - armW / 2, TrafficLab.CONST.IX_HALF - armW / 2, armW, armW);
+
+    const drawCrosswalk = (cx, cy, horiz) => {
+      ctx.fillStyle = '#eceff3';
+      for (let i = -5; i <= 5; i++) {
+        if (horiz) ctx.fillRect(cx - 70, cy + i * 8 - 3, 140, 5);
+        else ctx.fillRect(cx + i * 8 - 3, cy - 70, 5, 140);
+      }
+    };
+    drawCrosswalk(0, TrafficLab.CONST.IX_HALF + 24, true);
+    drawCrosswalk(0, -TrafficLab.CONST.IX_HALF - 24, true);
+    drawCrosswalk(TrafficLab.CONST.IX_HALF + 24, 0, false);
+    drawCrosswalk(-TrafficLab.CONST.IX_HALF - 24, 0, false);
+
+    const stopOff = TrafficLab.geom.stopLineS();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ffffff';
+    for (const d of ['N', 'S', 'E', 'W']) {
+      const lane0 = TrafficLab.geom.approachOffset(d, 0);
+      const lane2 = TrafficLab.geom.approachOffset(d, 2);
+      const h = TrafficLab.geom.laneHeading(d);
+      const nx = -Math.sin(h);
+      const ny = Math.cos(h);
+      const mid = {
+        x: (lane0.x + lane2.x) / 2 + Math.cos(h) * stopOff,
+        y: (lane0.y + lane2.y) / 2 + Math.sin(h) * stopOff,
+      };
+      ctx.beginPath();
+      ctx.moveTo(mid.x - nx * armW / 2, mid.y - ny * armW / 2);
+      ctx.lineTo(mid.x + nx * armW / 2, mid.y + ny * armW / 2);
+      ctx.stroke();
+    }
+
+    TrafficLab.draw.drawArrows(ctx);
+    TrafficLab.draw.drawGreenery(ctx);
+    TrafficLab.draw.drawSignalHeads(ctx, signals, now);
+
+    ctx.restore();
+  },
+  drawArrows(ctx) {
+    const drawOne = (approach, movement) => {
+      const idx = TrafficLab.geom.laneIndex(movement);
+      const p = TrafficLab.geom.approachOffset(approach, idx);
+      const h = TrafficLab.geom.laneHeading(approach);
+      const back = 55;
+      const x = p.x - Math.cos(h) * back;
+      const y = p.y - Math.sin(h) * back;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(h);
+      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      ctx.beginPath();
+      if (movement === 'straight') {
+        ctx.moveTo(0, -8);
+        ctx.lineTo(6, 0);
+        ctx.lineTo(2, 0);
+        ctx.lineTo(2, 10);
+        ctx.lineTo(-2, 10);
+        ctx.lineTo(-2, 0);
+        ctx.lineTo(-6, 0);
+      } else if (movement === 'left') {
+        ctx.moveTo(-8, 4);
+        ctx.lineTo(-2, 4);
+        ctx.lineTo(-2, 10);
+        ctx.lineTo(2, 10);
+        ctx.lineTo(2, -2);
+        ctx.lineTo(8, -2);
+        ctx.lineTo(0, -12);
+      } else {
+        ctx.moveTo(8, 4);
+        ctx.lineTo(2, 4);
+        ctx.lineTo(2, 10);
+        ctx.lineTo(-2, 10);
+        ctx.lineTo(-2, -2);
+        ctx.lineTo(-8, -2);
+        ctx.lineTo(0, -12);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+    for (const d of TrafficLab.geom.dirs) {
+      drawOne(d, 'right');
+      drawOne(d, 'straight');
+      drawOne(d, 'left');
+    }
+  },
+  drawGreenery(ctx) {
+    const corners = [
+      { x: TrafficLab.CONST.IX_HALF + 48, y: TrafficLab.CONST.IX_HALF + 48 },
+      { x: -TrafficLab.CONST.IX_HALF - 48, y: TrafficLab.CONST.IX_HALF + 48 },
+      { x: -TrafficLab.CONST.IX_HALF - 48, y: -TrafficLab.CONST.IX_HALF - 48 },
+      { x: TrafficLab.CONST.IX_HALF + 48, y: -TrafficLab.CONST.IX_HALF - 48 },
+    ];
+    for (const c of corners) {
+      ctx.fillStyle = '#c9a66b';
+      ctx.fillRect(c.x - 22, c.y - 14, 44, 28);
+      ctx.fillStyle = '#2d6a3e';
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y - 6, 26, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#3d8b4f';
+      ctx.beginPath();
+      ctx.arc(c.x - 10, c.y - 10, 8, 0, Math.PI * 2);
+      ctx.arc(c.x + 12, c.y - 8, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  },
+  drawSignalHeads(ctx, signals, now) {
+    const corners = TrafficLab.geom.signalCornerPositions();
+    for (const [dir, pos] of Object.entries(corners)) {
+      const state = signals.displayForDir(dir, now);
+      ctx.fillStyle = '#1c2229';
+      ctx.fillRect(pos.x - 10, pos.y - 28, 20, 56);
+      const colors = [
+        { key: 'red', y: pos.y - 18 },
+        { key: 'yellow', y: pos.y },
+        { key: 'green', y: pos.y + 18 },
+      ];
+      for (const lamp of colors) {
+        const on = state.color === lamp.key;
+        ctx.beginPath();
+        ctx.arc(pos.x, lamp.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = on
+          ? lamp.key === 'red'
+            ? '#ff3b3b'
+            : lamp.key === 'yellow'
+              ? '#ffd93b'
+              : '#2ecc71'
+          : '#2a3038';
+        ctx.fill();
+        if (on) {
+          ctx.shadowColor = ctx.fillStyle;
+          ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+      ctx.fillStyle = '#eef3fa';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(Math.ceil(state.countdown)), pos.x, pos.y + 42);
+    }
+  },
+};
+
+var TrafficLab = globalThis.TrafficLab;
+var FP = TrafficLab.CONST.FIXED_PHASE_SEC;
+
+var PHASES = [
+  { id: 'ew_through', name: '东西直右', ew: 'through', ns: 'red', min: FP.ew_through },
+  { id: 'yellow_1', name: '黄灯清空', ew: 'yellow', ns: 'yellow', min: FP.yellow },
+  { id: 'all_red_1', name: '全红', ew: 'red', ns: 'red', min: FP.allRed },
+  { id: 'ew_left', name: '东西左转', ew: 'left', ns: 'red', min: FP.ew_left },
+  { id: 'yellow_2', name: '黄灯清空', ew: 'yellow', ns: 'yellow', min: FP.yellow },
+  { id: 'all_red_2', name: '全红', ew: 'red', ns: 'red', min: FP.allRed },
+  { id: 'ns_through', name: '南北直右', ew: 'red', ns: 'through', min: FP.ns_through },
+  { id: 'yellow_3', name: '黄灯清空', ew: 'yellow', ns: 'yellow', min: FP.yellow },
+  { id: 'all_red_3', name: '全红', ew: 'red', ns: 'red', min: FP.allRed },
+  { id: 'ns_left', name: '南北左转', ew: 'red', ns: 'left', min: FP.ns_left },
+  { id: 'yellow_4', name: '黄灯清空', ew: 'yellow', ns: 'yellow', min: FP.yellow },
+  { id: 'all_red_4', name: '全红', ew: 'red', ns: 'red', min: FP.allRed },
+];
+
+function groupForDir(dir) {
+  return dir === 'E' || dir === 'W' ? 'ew' : 'ns';
+}
+
+TrafficLab.SignalController = class SignalController {
+  constructor() {
+    this.phaseIndex = 0;
+    this.phaseElapsed = 0;
+    this.mode = 'fixed';
+    this.manualOverride = null;
+    this.queueStats = { ew: { count: 0, wait: 0 }, ns: { count: 0, wait: 0 } };
+    this._extension = 0;
+    this._emptySec = 0;
+  }
+
+  get phase() {
+    return PHASES[this.phaseIndex];
+  }
+
+  setQueueStats(stats) {
+    this.queueStats = stats;
+  }
+
+  allows(approach, movement, s, path, pastStop) {
+    if (pastStop || s > path.stopS + 4) return true;
+    const grp = groupForDir(approach);
+    const state = this._axisState(grp);
+    if (state === 'red' || state === 'yellow') return false;
+    if (movement === 'left') return state === 'left';
+    return state === 'through';
+  }
+
+  _axisState(group) {
+    if (this.manualOverride && this.manualOverride[group]) {
+      return this.manualOverride[group];
+    }
+    return this.phase[`${group}`];
+  }
+
+  displayForDir(dir, now) {
+    const grp = groupForDir(dir);
+    const axis = this._axisState(grp);
+    const color = axis === 'through' || axis === 'left' ? 'green' : axis === 'yellow' ? 'yellow' : 'red';
+    const remain = Math.max(0, this._phaseRemaining());
+    return { color, countdown: remain };
+  }
+
+  _phaseRemaining() {
+    const target = this._targetDuration();
+    return target - this.phaseElapsed;
+  }
+
+  _targetDuration() {
+    const p = this.phase;
+    if (this.mode !== 'adaptive') return p.min + this._extension;
+    const A = TrafficLab.CONST.ADAPTIVE;
+    if (p.ew === 'yellow' || p.ns === 'yellow' || (p.ew === 'red' && p.ns === 'red' && !p.id.includes('all_red'))) {
+      return p.min;
+    }
+    if (p.ew === 'red' && p.ns === 'red') return p.min;
+    const busy = p.ew !== 'red' ? this.queueStats.ew : this.queueStats.ns;
+    let d = p.min + busy.count * A.extensionPerVehicle;
+    d = Math.min(A.maxGreen, Math.max(A.minGreen, d));
+    return d;
+  }
+
+  tick(dt, stats) {
+    this.setQueueStats(stats);
+    const A = TrafficLab.CONST.ADAPTIVE;
+    this.phaseElapsed += dt;
+
+    if (this.mode === 'adaptive' && !this.manualOverride) {
+      const p = this.phase;
+      const isGreen = p.ew === 'through' || p.ew === 'left' || p.ns === 'through' || p.ns === 'left';
+      if (isGreen) {
+        const busy = p.ew !== 'red' ? stats.ew : stats.ns;
+        if (busy.count === 0) this._emptySec += dt;
+        else this._emptySec = 0;
+      }
+    }
+
+    const target = this._targetDuration();
+    let advance = this.phaseElapsed >= target;
+    if (
+      this.mode === 'adaptive' &&
+      !this.manualOverride &&
+      this._emptySec >= A.skipEmptyAfter &&
+      (this.phase.ew === 'through' || this.phase.ew === 'left' || this.phase.ns === 'through' || this.phase.ns === 'left')
+    ) {
+      advance = true;
+    }
+
+    if (advance) {
+      this.phaseIndex = (this.phaseIndex + 1) % PHASES.length;
+      this.phaseElapsed = 0;
+      this._extension = 0;
+      this._emptySec = 0;
+    }
+  }
+
+  toggleManualDir(dir) {
+    const grp = groupForDir(dir);
+    this.manualOverride = this.manualOverride || {};
+    const cycle = ['red', 'yellow', 'through', 'left'];
+    const cur = this.manualOverride[grp] || this.phase[grp];
+    const idx = cycle.indexOf(cur === 'through' || cur === 'left' ? cur : cur);
+    this.manualOverride[grp] = cycle[(idx + 1) % cycle.length];
+  }
+
+  clearManual() {
+    this.manualOverride = null;
+  }
+
+  setMode(mode) {
+    this.mode = mode;
+    if (mode === 'adaptive') this.clearManual();
+  }
+
+  exportState() {
+    return {
+      phaseId: this.phase.id,
+      phaseIndex: this.phaseIndex,
+      allowsSample: this.allows('S', 'straight', 10, TrafficLab.geom.buildLanePath('S', 'straight'), false),
+    };
+  }
+};
+
+TrafficLab.PHASES = PHASES;
+
+var TrafficLab = globalThis.TrafficLab;
+
+TrafficLab.idm = {
+  accel(v, vLead, gap, params) {
+    const { v0, a, b, s0, T, delta } = params || TrafficLab.CONST.IDM;
+    const dv = v - vLead;
+    const sStar = s0 + Math.max(0, v * T + (v * dv) / (2 * Math.sqrt(a * b)));
+    const free = 1 - Math.pow(v / v0, delta);
+    const interact = -Math.pow(sStar / Math.max(gap, 0.5), 2);
+    return a * (free + interact);
+  },
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+let _nextId = 1;
+
+TrafficLab.Vehicle = class Vehicle {
+  constructor(approach, movement, type) {
+    this.id = _nextId++;
+    this.approach = approach;
+    this.movement = movement;
+    this.type = type || 'car';
+    this.path = TrafficLab.geom.buildLanePath(approach, movement);
+    this.s = 0;
+    this.v = 0;
+    this.waitTime = 0;
+    this.braking = false;
+    this.blinkOn = true;
+    this._blinkT = 0;
+    this.done = false;
+    this.hue = Math.floor(Math.random() * 360);
+  }
+
+  length() {
+    return TrafficLab.CONST.TYPE_SIZE[this.type].l;
+  }
+
+  width() {
+    return TrafficLab.CONST.TYPE_SIZE[this.type].w;
+  }
+
+  pastStopLine() {
+    return this.s > this.path.stopS + 6;
+  }
+
+  update(dt, signals, leaders) {
+    if (this.done) return;
+    const pastStop = this.pastStopLine();
+    const mayGo = signals.allows(this.approach, this.movement, this.s, this.path, pastStop);
+    const stopS = this.path.stopS;
+    let vDes = TrafficLab.CONST.IDM.v0;
+    let gap = 1e6;
+    let vLead = 0;
+
+    if (leaders.length) {
+      const lead = leaders[0];
+      gap = lead.s - this.s - lead.length() * 0.55;
+      vLead = lead.v;
+    }
+
+    let holdStop = false;
+    if (!mayGo && this.s < this.path.approachLen && !pastStop) {
+      const distStop = stopS - this.s;
+      if (distStop < 90) {
+        holdStop = true;
+        vDes = Math.min(vDes, Math.max(0, distStop * 2.2));
+        if (distStop < 3) vDes = 0;
+      } else vDes = Math.min(vDes, distStop * 1.5);
+    }
+
+    if (gap < 120) {
+      vDes = Math.min(vDes, Math.max(0, gap * 2));
+    }
+
+    if (this.s < stopS && !mayGo) this.waitTime += dt;
+
+    let acc = TrafficLab.idm.accel(this.v, vLead, gap, TrafficLab.CONST.IDM);
+    if (holdStop && this.s >= stopS - 1) {
+      acc = Math.min(acc, -TrafficLab.CONST.IDM.b);
+      if (this.s > stopS) this.s = stopS;
+    }
+    acc = Math.max(-TrafficLab.CONST.IDM.b, Math.min(TrafficLab.CONST.IDM.a, acc));
+    if (vDes === 0 && this.v < 2) acc = Math.min(acc, -30);
+
+    this.v = Math.max(0, this.v + acc * dt);
+    if (this.v > vDes) this.v = Math.max(vDes, this.v - TrafficLab.CONST.IDM.b * dt * 0.5);
+
+    const nextS = this.s + this.v * dt;
+    const maxS = leaders.length ? leaders[0].s - leaders[0].length() * 0.5 - 2 : this.path.totalLen;
+    this.s = Math.min(nextS, maxS);
+    this.braking = acc < -8 || (holdStop && this.v > 1);
+
+    if (this.movement !== 'straight') {
+      this._blinkT += dt;
+      if (this._blinkT > 0.35) {
+        this._blinkT = 0;
+        this.blinkOn = !this.blinkOn;
+      }
+    }
+
+    if (this.s >= this.path.totalLen - 8) this.done = true;
+  }
+
+  posHeading() {
+    const p = TrafficLab.geom.pointOnPath(this.path, this.s);
+    const h = TrafficLab.geom.headingOnPath(this.path, this.s);
+    return { x: p.x, y: p.y, h, inCurve: p.inCurve };
+  }
+};
+
+TrafficLab.drawVehicle = function drawVehicle(ctx, v, now) {
+  const { x, y, h } = v.posHeading();
+  const { w, l } = TrafficLab.CONST.TYPE_SIZE[v.type];
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(h);
+  const body =
+    v.type === 'bus'
+      ? '#f0c14b'
+      : v.type === 'ambulance'
+        ? '#f5f5f5'
+        : `hsl(${v.hue}, 55%, 48%)`;
+  ctx.fillStyle = body;
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = 1.2;
+  const rx = l / 2;
+  const ry = w / 2;
+  ctx.beginPath();
+  ctx.roundRect(-rx, -ry, l, w, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(180,210,255,0.75)';
+  ctx.fillRect(-rx + 6, -ry + 3, l * 0.35, w - 6);
+
+  if (v.type === 'ambulance') {
+    ctx.fillStyle = '#e74c3c';
+    ctx.fillRect(-4, -ry - 2, 8, w + 4);
+  }
+
+  const blinkSide = v.movement === 'left' ? -1 : v.movement === 'right' ? 1 : 0;
+  if (blinkSide && v.blinkOn) {
+    ctx.fillStyle = '#ffb020';
+    ctx.fillRect(blinkSide * (rx - 4), -ry + 2, 5, w - 4);
+  }
+
+  if (v.braking) {
+    ctx.fillStyle = '#ff3030';
+    ctx.shadowColor = '#ff3030';
+    ctx.shadowBlur = 8;
+    ctx.fillRect(-rx - 2, -ry + 3, 4, w - 6);
+    ctx.fillRect(-rx - 2, ry - 7, 4, w - 6);
+    ctx.shadowBlur = 0;
+  } else {
+    ctx.fillStyle = '#fff8d0';
+    ctx.fillRect(rx - 6, -ry + 4, 5, 4);
+    ctx.fillRect(rx - 6, ry - 8, 5, 4);
+  }
+
+  ctx.restore();
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+function pickType() {
+  const w = TrafficLab.CONST.TYPE_WEIGHTS;
+  let r = Math.random();
+  for (const t of TrafficLab.CONST.VEHICLE_TYPES) {
+    r -= w[t];
+    if (r <= 0) return t;
+  }
+  return 'car';
+}
+
+function pickMovement() {
+  const r = Math.random();
+  if (r < 0.25) return 'left';
+  if (r < 0.78) return 'straight';
+  return 'right';
+}
+
+TrafficLab.Spawner = class Spawner {
+  constructor(sim) {
+    this.sim = sim;
+    this._timers = { ew: 0, ns: 0 };
+  }
+
+  axisForApproach(d) {
+    return d === 'E' || d === 'W' ? 'ew' : 'ns';
+  }
+
+  rateMul(axis) {
+    return this.sim.rates[axis] || 1;
+  }
+
+  tick(dt) {
+    for (const axis of ['ew', 'ns']) {
+      this._timers[axis] -= dt;
+      if (this._timers[axis] > 0) continue;
+      const base = TrafficLab.CONST.SPAWN_BASE_MS / 1000 / this.rateMul(axis);
+      this._timers[axis] = base * (0.65 + Math.random() * 0.7);
+      this._spawnOnAxis(axis);
+    }
+  }
+
+  _spawnOnAxis(axis) {
+    const approaches = axis === 'ew' ? ['E', 'W'] : ['N', 'S'];
+    const approach = approaches[Math.floor(Math.random() * approaches.length)];
+    const movement = pickMovement();
+    const lanePath = TrafficLab.geom.buildLanePath(approach, movement);
+    const occupied = this.sim.vehicles.some(
+      (v) =>
+        v.approach === approach &&
+        v.movement === movement &&
+        v.s < 28
+    );
+    if (occupied) return;
+    const type = pickType();
+    this.sim.vehicles.push(new TrafficLab.Vehicle(approach, movement, type));
+  }
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+TrafficLab.Metrics = class Metrics {
+  constructor() {
+    this.throughput = 0;
+    this.queueHistory = [];
+    this._waitSum = 0;
+    this._waitN = 0;
+  }
+
+  recordExit(v) {
+    this.throughput++;
+    this._waitSum += v.waitTime;
+    this._waitN++;
+  }
+
+  sampleQueue(q) {
+    this.queueHistory.push(q);
+    if (this.queueHistory.length > 80) this.queueHistory.shift();
+  }
+
+  avgWait() {
+    return this._waitN ? this._waitSum / this._waitN : 0;
+  }
+
+  currentQueue(vehicles) {
+    let q = 0;
+    for (const v of vehicles) {
+      const stopS = v.path.stopS;
+      if (v.s < stopS && v.v < 3) q++;
+    }
+    return q;
+  }
+
+  axisQueue(vehicles) {
+    const out = { ew: { count: 0, wait: 0 }, ns: { count: 0, wait: 0 } };
+    for (const v of vehicles) {
+      const stopS = v.path.stopS;
+      if (v.s >= stopS || v.v >= 12) continue;
+      const axis = v.approach === 'E' || v.approach === 'W' ? 'ew' : 'ns';
+      out[axis].count++;
+      out[axis].wait += v.waitTime;
+    }
+    return out;
+  }
+
+  drawSparkline(ctx, w, h) {
+    const data = this.queueHistory;
+    ctx.clearRect(0, 0, w, h);
+    if (data.length < 2) return;
+    const max = Math.max(4, ...data);
+    ctx.strokeStyle = '#3d9cf5';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < data.length; i++) {
+      const x = (i / (data.length - 1)) * (w - 4) + 2;
+      const y = h - 4 - (data[i] / max) * (h - 8);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+TrafficLab.Simulation = class Simulation {
+  constructor() {
+    this.vehicles = [];
+    this.signals = new TrafficLab.SignalController();
+    this.spawner = new TrafficLab.Spawner(this);
+    this.metrics = new TrafficLab.Metrics();
+    this.rates = { ew: 1, ns: 1 };
+    this.speedMul = 1;
+    this.paused = false;
+    this.time = 0;
+  }
+
+  laneKey(v) {
+    return `${v.approach}:${v.movement}`;
+  }
+
+  leadersFor(v) {
+    const key = this.laneKey(v);
+    return this.vehicles
+      .filter((o) => o !== v && this.laneKey(o) === key && o.s > v.s)
+      .sort((a, b) => a.s - b.s);
+  }
+
+  tick(dt) {
+    if (this.paused || this.speedMul === 0) return;
+    const step = dt * this.speedMul;
+    this.time += step;
+    const stats = this.metrics.axisQueue(this.vehicles);
+    this.signals.tick(step, stats);
+    this.spawner.tick(step);
+
+    for (const v of this.vehicles) {
+      v.update(step, this.signals, this.leadersFor(v));
+    }
+
+    const finished = this.vehicles.filter((v) => v.done);
+    for (const v of finished) this.metrics.recordExit(v);
+    this.vehicles = this.vehicles.filter((v) => !v.done);
+
+    const q = this.metrics.currentQueue(this.vehicles);
+    this.metrics.sampleQueue(q);
+  }
+
+  hitTestSignal(wx, wy) {
+    const corners = TrafficLab.geom.signalCornerPositions();
+  let best = null;
+    let bestD = 40;
+    for (const [dir, pos] of Object.entries(corners)) {
+      const d = TrafficLab.geom.dist(pos, { x: wx, y: wy });
+      if (d < bestD) {
+        bestD = d;
+        best = dir;
+      }
+    }
+    return best;
+  }
+
+  screenToWorld(canvas, x, y) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const sc = Math.min((w - 40) / (2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF + 60)), (h - 40) / (2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF + 60)));
+    return { x: (x - w / 2) / sc, y: (y - h / 2) / sc };
+  }
+
+  render(ctx, w, h, now) {
+    TrafficLab.draw.drawScene(ctx, w, h, this.signals, now);
+    ctx.save();
+    const sc = Math.min((w - 40) / (2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF + 60)), (h - 40) / (2 * (TrafficLab.CONST.ROAD_LEN + TrafficLab.CONST.IX_HALF + 60)));
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(sc, sc);
+    const sorted = [...this.vehicles].sort((a, b) => a.posHeading().y - b.posHeading().y);
+    for (const v of sorted) TrafficLab.drawVehicle(ctx, v, now);
+    ctx.restore();
+  }
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+TrafficLab.UI = class UI {
+  constructor(sim, canvas) {
+    this.sim = sim;
+    this.canvas = canvas;
+    this._bind();
+  }
+
+  _bind() {
+    const $ = (id) => document.getElementById(id);
+    $('mode-btns').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mode]');
+      if (!btn) return;
+      document.querySelectorAll('#mode-btns button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      this.sim.signals.setMode(btn.dataset.mode);
+    });
+
+    const ew = $('ew-rate');
+    const ns = $('ns-rate');
+    const syncRates = () => {
+      this.sim.rates.ew = parseFloat(ew.value);
+      this.sim.rates.ns = parseFloat(ns.value);
+      $('ew-val').textContent = `${this.sim.rates.ew.toFixed(1)}×`;
+      $('ns-val').textContent = `${this.sim.rates.ns.toFixed(1)}×`;
+    };
+    ew.addEventListener('input', syncRates);
+    ns.addEventListener('input', syncRates);
+    syncRates();
+
+    $('speed-btns').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-speed]');
+      if (!btn) return;
+      const sp = parseInt(btn.dataset.speed, 10);
+      this.sim.speedMul = sp;
+      this.sim.paused = sp === 0;
+      document.querySelectorAll('#speed-btns button').forEach((b) => b.classList.remove('active'));
+      if (!this.sim.paused) btn.classList.add('active');
+      else $('btn-pause').classList.add('active');
+    });
+
+    this.canvas.addEventListener('click', (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = ((e.clientX - rect.left) / rect.width) * this.canvas.width;
+      const sy = ((e.clientY - rect.top) / rect.height) * this.canvas.height;
+      const w = this.sim.screenToWorld(this.canvas, sx, sy);
+      const dir = this.sim.hitTestSignal(w.x, w.y);
+      if (dir) this.sim.signals.toggleManualDir(dir);
+    });
+  }
+
+  update() {
+    const $ = (id) => document.getElementById(id);
+    $('m-throughput').innerHTML = `${this.sim.metrics.throughput} <span>辆</span>`;
+    const q = this.sim.metrics.currentQueue(this.sim.vehicles);
+    $('m-queue').innerHTML = `${q} <span>辆</span>`;
+    $('m-wait').innerHTML = `${this.sim.metrics.avgWait().toFixed(1)} <span>秒</span>`;
+    $('phase-label').textContent = this.sim.signals.phase.name;
+
+    const spark = document.getElementById('sparkline');
+    if (spark) {
+      const ctx = spark.getContext('2d');
+      this.sim.metrics.drawSparkline(ctx, spark.width, spark.height);
+    }
+  }
+
+  resizeSparkline() {
+    const spark = document.getElementById('sparkline');
+    if (!spark) return;
+    spark.width = spark.clientWidth * devicePixelRatio;
+    spark.height = spark.clientHeight * devicePixelRatio;
+  }
+};
+
+var TrafficLab = globalThis.TrafficLab;
+
+function boot() {
+  const canvas = document.getElementById('sim');
+  const sim = new TrafficLab.Simulation();
+  const ui = new TrafficLab.UI(sim, canvas);
+
+  function resize() {
+    const wrap = document.getElementById('sim-wrap');
+    canvas.width = wrap.clientWidth * devicePixelRatio;
+    canvas.height = Math.max(520, wrap.clientHeight) * devicePixelRatio;
+    ui.resizeSparkline();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    sim.tick(dt);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(devicePixelRatio, devicePixelRatio);
+    sim.render(ctx, canvas.width / devicePixelRatio, canvas.height / devicePixelRatio, now / 1000);
+    ui.update();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+}
+
+TrafficLab.__test = {
+  runHeadlessTicks(n = 120, dt = 1 / 30) {
+    const sim = new TrafficLab.Simulation();
+    for (let i = 0; i < n; i++) sim.tick(dt);
+    return sim;
+  },
+};
+  </script>
+</body>
+</html>

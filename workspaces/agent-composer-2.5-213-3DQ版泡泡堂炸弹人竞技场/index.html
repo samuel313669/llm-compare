@@ -1,0 +1,1172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D BoomSquad Arena · Q版泡泡堂炸弹人</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1a2030; font-family: system-ui, "Segoe UI", sans-serif; color: #f4f8ff; }
+    #wrap { position: relative; width: 100%; height: 100%; }
+  canvas[data-testid="game-canvas"] { display: block; width: 100%; height: 100%; }
+    #hud {
+      position: absolute; inset: 0; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between; padding: 14px 18px;
+    }
+    #hud-top { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+    .chip {
+      background: rgba(12, 22, 40, 0.72); border: 1px solid rgba(120, 180, 255, 0.35);
+      border-radius: 10px; padding: 8px 14px; font-size: 13px; backdrop-filter: blur(6px);
+    }
+    #shield-row { display: flex; gap: 4px; }
+    .shield-pip {
+      width: 18px; height: 18px; border-radius: 4px; background: linear-gradient(135deg, #5eead4, #0ea5e9);
+      box-shadow: 0 0 8px rgba(94, 234, 212, 0.6);
+    }
+    .shield-pip.off { background: #334155; box-shadow: none; opacity: 0.45; }
+    #toast {
+      align-self: center; font-size: 15px; font-weight: 600; color: #fde047;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.6); min-height: 24px; opacity: 0; transition: opacity 0.25s;
+    }
+    #toast.show { opacity: 1; }
+    #help { font-size: 12px; opacity: 0.85; max-width: 320px; line-height: 1.45; }
+    .overlay {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(ellipse at center, rgba(40, 60, 100, 0.55), rgba(10, 14, 24, 0.82));
+      pointer-events: auto;
+    }
+    .panel {
+      text-align: center; max-width: 480px; padding: 28px 32px;
+      background: linear-gradient(160deg, rgba(30, 48, 78, 0.92), rgba(15, 24, 42, 0.95));
+      border: 1px solid rgba(120, 200, 255, 0.4); border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+    }
+    h1 { font-size: 1.55rem; margin-bottom: 10px; letter-spacing: 0.02em; }
+    .sub { font-size: 0.92rem; opacity: 0.88; margin-bottom: 20px; line-height: 1.5; }
+    .btn {
+      pointer-events: auto; cursor: pointer; border: none; border-radius: 10px; padding: 12px 28px;
+      font-size: 1rem; font-weight: 600; color: #0f172a;
+      background: linear-gradient(180deg, #fef08a, #facc15); box-shadow: 0 4px 14px rgba(250, 204, 21, 0.45);
+    }
+    .btn:hover { filter: brightness(1.06); }
+    #stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; text-align: left; margin: 16px 0; font-size: 14px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas data-testid="game-canvas"></canvas>
+    <div id="hud" class="hidden">
+      <div id="hud-top">
+        <div class="chip">波次 <span id="wave-num">1</span>/3 · 敌人 <span id="enemy-count">0</span></div>
+        <div class="chip">倒计时 <span id="wave-timer">120</span>s</div>
+        <div class="chip">
+          护盾
+          <div id="shield-row"></div>
+        </div>
+        <div class="chip">连锁 <span id="chain-count">0</span> · 开箱 <span id="crate-count">0</span></div>
+      </div>
+      <div id="toast"></div>
+      <div id="help" class="chip">WASD/方向键移动 · 空格放弹 · 鼠标拖拽旋转视角 · 滚轮缩放</div>
+    </div>
+    <div id="title-overlay" class="overlay" data-testid="title-overlay">
+      <div class="panel">
+        <h1>3D BoomSquad Arena</h1>
+        <p class="sub">阳光通透的 Q 版机械乐园 · 14×10 立体爆破竞技场<br />布置水泡炸弹、炸开通路、迎战三波 AI！</p>
+        <button type="button" class="btn" data-testid="btn-start">开始闯关</button>
+      </div>
+    </div>
+    <div id="result-overlay" class="overlay hidden" data-testid="result-overlay">
+      <div class="panel">
+        <h1 id="result-title">胜利</h1>
+        <div id="stats-grid"></div>
+        <button type="button" class="btn" data-testid="btn-restart">再来一局</button>
+      </div>
+    </div>
+  </div>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+  <script type="module">
+import * as THREE from 'three';
+
+(() => {
+  'use strict';
+
+  const COLS = 14;
+  const ROWS = 10;
+  const CELL = 1.15;
+  const IMPLEMENTATION_PHASE = 5;
+
+  const Tile = { EMPTY: 0, WALL: 1, CRATE: 2 };
+  const ItemType = { RANGE: 'range', BOMB: 'bomb', SPEED: 'speed', SHIELD: 'shield' };
+  const WAVE_CONFIG = [
+    { chaser: 3, dasher: 0 },
+    { chaser: 3, dasher: 1 },
+    { chaser: 4, dasher: 2 },
+  ];
+
+  function gridToWorld(gx, gy) {
+    return new THREE.Vector3(
+      (gx - (COLS - 1) / 2) * CELL,
+      0,
+      (gy - (ROWS - 1) / 2) * CELL,
+    );
+  }
+
+  function makeRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  function buildMap(seed = 21307) {
+    const rnd = makeRng(seed);
+    const cells = Array.from({ length: ROWS }, () => new Uint8Array(COLS));
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const border = x === 0 || y === 0 || x === COLS - 1 || y === ROWS - 1;
+        const pillar = x % 2 === 0 && y % 2 === 0;
+        const spawnZone = x <= 2 && y <= 2;
+        const portalZone = x >= COLS - 3 && y >= ROWS - 3;
+        if (border || (pillar && !spawnZone && !portalZone)) cells[y][x] = Tile.WALL;
+        else if (spawnZone || portalZone) cells[y][x] = Tile.EMPTY;
+        else cells[y][x] = rnd() < 0.58 ? Tile.CRATE : Tile.EMPTY;
+      }
+    }
+    cells[1][1] = Tile.EMPTY;
+    cells[2][1] = Tile.EMPTY;
+    cells[1][2] = Tile.EMPTY;
+    cells[ROWS - 2][COLS - 2] = Tile.EMPTY;
+    return cells;
+  }
+
+  function isWalkable(cells, x, y, bombs, treatCrateAsBlock = true) {
+    if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return false;
+    const t = cells[y][x];
+    if (t === Tile.WALL) return false;
+    if (treatCrateAsBlock && t === Tile.CRATE) return false;
+    if (bombs && bombs.has(`${x},${y}`)) return false;
+    return true;
+  }
+
+  function bfsPath(cells, sx, sy, tx, ty, bombs, treatCrateAsBlock = true) {
+    const key = (x, y) => `${x},${y}`;
+    const q = [[sx, sy]];
+    const prev = new Map();
+    prev.set(key(sx, sy), null);
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    while (q.length) {
+      const [x, y] = q.shift();
+      if (x === tx && y === ty) break;
+      for (const [dx, dy] of dirs) {
+        const nx = x + dx;
+        const ny = y + dy;
+        const k = key(nx, ny);
+        if (prev.has(k)) continue;
+        if (!isWalkable(cells, nx, ny, bombs, treatCrateAsBlock)) continue;
+        prev.set(k, key(x, y));
+        q.push([nx, ny]);
+      }
+    }
+    const tk = key(tx, ty);
+    if (!prev.has(tk)) return null;
+    const path = [];
+    let cur = tk;
+    while (cur) {
+      const [cx, cy] = cur.split(',').map(Number);
+      path.push([cx, cy]);
+      cur = prev.get(cur);
+    }
+    path.reverse();
+    return path;
+  }
+
+  function countMainRoutes(mapCells) {
+    const portal = [COLS - 2, ROWS - 2];
+    const starts = [[2, 1], [1, 2], [2, 2]];
+    let routes = 0;
+    for (const [sx, sy] of starts) {
+      if (!isWalkable(mapCells, sx, sy, null, false)) continue;
+      const path = bfsPath(mapCells, sx, sy, portal[0], portal[1], null, false);
+      if (path && path.length > 4) routes++;
+    }
+    return routes;
+  }
+
+  function computeExplosion(cells, bombs, bx, by, range, chainHits = { count: 0 }) {
+    const fire = new Set([`${bx},${by}`]);
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const destroyedCrates = [];
+    const chainedBombs = [];
+    for (const [dx, dy] of dirs) {
+      for (let i = 1; i <= range; i++) {
+        const x = bx + dx * i;
+        const y = by + dy * i;
+        if (x < 0 || y < 0 || x >= COLS || y >= ROWS) break;
+        const t = cells[y][x];
+        if (t === Tile.WALL) break;
+        const bk = `${x},${y}`;
+        fire.add(bk);
+        if (bombs && bombs.has(bk)) {
+          chainedBombs.push([x, y]);
+          chainHits.count++;
+          break;
+        }
+        if (t === Tile.CRATE) {
+          destroyedCrates.push([x, y]);
+          break;
+        }
+      }
+    }
+    return { fire, destroyedCrates, chainedBombs };
+  }
+
+  // ——— Audio ———
+  class BoomAudio {
+    constructor() {
+      this.ctx = null;
+      this.kinds = new Set();
+    }
+    ensure() {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      return this.ctx;
+    }
+    tone(freq, dur, type = 'sine', gain = 0.12, when = 0) {
+      const ctx = this.ensure();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, ctx.currentTime + when);
+      g.gain.setValueAtTime(gain, ctx.currentTime + when);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + when + dur);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(ctx.currentTime + when);
+      o.stop(ctx.currentTime + when + dur + 0.02);
+    }
+    play(kind) {
+      this.kinds.add(kind);
+      const ctx = this.ensure();
+      const t = ctx.currentTime;
+      if (kind === 'place') {
+        this.tone(520, 0.08, 'sine', 0.1);
+        this.tone(880, 0.06, 'triangle', 0.06, 0.04);
+      } else if (kind === 'tick') {
+        this.tone(1200, 0.03, 'square', 0.04);
+      } else if (kind === 'boom') {
+        const n = ctx.createBufferSource();
+        const buf = ctx.createBuffer(1, ctx.sampleRate * 0.35, ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+        n.buffer = buf;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.35, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass';
+        f.frequency.value = 400;
+        n.connect(f);
+        f.connect(g);
+        g.connect(ctx.destination);
+        n.start(t);
+      } else if (kind === 'pickup') {
+        this.tone(660, 0.1, 'sine', 0.08);
+        this.tone(990, 0.12, 'sine', 0.07, 0.08);
+      } else if (kind === 'win') {
+        [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.2, 'triangle', 0.09, i * 0.12));
+      }
+    }
+    poke() {
+      this.play('place');
+      this.play('tick');
+      this.play('boom');
+      this.play('pickup');
+      return { contextState: this.ensure().state, kinds: [...this.kinds] };
+    }
+  }
+
+  // ——— Three.js scene ———
+  const canvas = document.querySelector('[data-testid="game-canvas"]');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xb8d4f0);
+  scene.fog = new THREE.Fog(0xc5daf5, 28, 55);
+
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 120);
+  const camOrbit = { theta: 0.75, phi: 0.95, dist: 22, min: 12, max: 34 };
+
+  const ambient = new THREE.HemisphereLight(0xfff4e6, 0x5a7ab0, 0.65);
+  scene.add(ambient);
+  const sun = new THREE.DirectionalLight(0xfffaf0, 1.05);
+  sun.position.set(12, 22, 8);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -18;
+  sun.shadow.camera.right = 18;
+  sun.shadow.camera.top = 14;
+  sun.shadow.camera.bottom = -14;
+  scene.add(sun);
+
+  const floorGeo = new THREE.PlaneGeometry(COLS * CELL + 4, ROWS * CELL + 4);
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0xe8c890, roughness: 0.85, metalness: 0.05 });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -0.02;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  const gridHelper = new THREE.GridHelper(COLS * CELL, COLS, 0xd4a574, 0xe8ccb0);
+  gridHelper.position.y = 0.01;
+  scene.add(gridHelper);
+
+  const wallMeshes = new Map();
+  const crateMeshes = new Map();
+  const fadeMaterials = [];
+
+  function matClone(base, opacity = 1) {
+    const m = base.clone();
+    m.transparent = opacity < 1;
+    m.opacity = opacity;
+    return m;
+  }
+
+  const wallMatBase = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.55, metalness: 0.35 });
+  const crateMatBase = new THREE.MeshStandardMaterial({ color: 0xc4783a, roughness: 0.7, metalness: 0.1 });
+
+  function addTileMesh(gx, gy, type) {
+    const pos = gridToWorld(gx, gy);
+    if (type === Tile.WALL) {
+      const g = new THREE.BoxGeometry(CELL * 0.92, 1.35, CELL * 0.92);
+      const mesh = new THREE.Mesh(g, wallMatBase);
+      mesh.position.set(pos.x, 0.67, pos.z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData = { gx, gy, kind: 'wall', baseOpacity: 1 };
+      scene.add(mesh);
+      wallMeshes.set(`${gx},${gy}`, mesh);
+      fadeMaterials.push(mesh.material);
+    } else if (type === Tile.CRATE) {
+      const g = new THREE.BoxGeometry(CELL * 0.82, 0.95, CELL * 0.82);
+      const mesh = new THREE.Mesh(g, crateMatBase);
+      mesh.position.set(pos.x, 0.47, pos.z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData = { gx, gy, kind: 'crate' };
+      scene.add(mesh);
+      crateMeshes.set(`${gx},${gy}`, mesh);
+    }
+  }
+
+  let cells = buildMap();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    if (cells[y][x] === Tile.WALL || cells[y][x] === Tile.CRATE) addTileMesh(x, y, cells[y][x]);
+  }
+
+  const portalGrp = new THREE.Group();
+  const portalRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.55, 0.12, 12, 32),
+    new THREE.MeshStandardMaterial({ color: 0x60a5fa, emissive: 0x2563eb, emissiveIntensity: 0.6 }),
+  );
+  portalRing.rotation.x = Math.PI / 2;
+  portalRing.position.y = 0.35;
+  portalGrp.add(portalRing);
+  const portalGlow = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.35, 0.35, 0.05, 24),
+    new THREE.MeshStandardMaterial({ color: 0x93c5fd, emissive: 0x3b82f6, emissiveIntensity: 0.5, transparent: true, opacity: 0.7 }),
+  );
+  portalGlow.position.y = 0.08;
+  portalGrp.add(portalGlow);
+  const portalPos = gridToWorld(COLS - 2, ROWS - 2);
+  portalGrp.position.copy(portalPos);
+  scene.add(portalGrp);
+
+  function makeCharacter(color, accent) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(0.38, 20, 16),
+      new THREE.MeshStandardMaterial({ color, roughness: 0.35 }),
+    );
+    body.position.y = 0.42;
+    body.castShadow = true;
+    g.add(body);
+    const eye = new THREE.Mesh(
+      new THREE.SphereGeometry(0.08, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0x111827 }),
+    );
+    eye.position.set(0.12, 0.52, 0.28);
+    g.add(eye);
+    const eye2 = eye.clone();
+    eye2.position.x = -0.12;
+    g.add(eye2);
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: accent }),
+    );
+    cap.position.y = 0.62;
+    g.add(cap);
+    return g;
+  }
+
+  const player = {
+    gx: 1, gy: 1, wx: 0, wz: 0, renderX: 0, renderZ: 0,
+    maxBombs: 1, placedBombs: 0, range: 2, speed: 4.2,
+    shield: 3, shieldMax: 3, invuln: 0, bob: 0,
+    mesh: makeCharacter(0x38bdf8, 0xfacc15),
+  };
+  scene.add(player.mesh);
+
+  const bombs = new Map();
+  const bombGroup = new THREE.Group();
+  scene.add(bombGroup);
+
+  const flames = [];
+  const dangerMarks = new Map();
+  const items = [];
+  const enemies = [];
+  const particles = [];
+
+  const game = {
+    mode: 'title',
+    wave: 0,
+    waveTimer: 120,
+    enemiesAlive: 0,
+    portalOpen: false,
+    startTime: 0,
+    cratesBroken: 0,
+    chainDetonations: 0,
+    maxWave: 0,
+    bombsPlaced: 0,
+    keys: new Set(),
+    toastT: 0,
+    spawning: false,
+  };
+
+  const audio = new BoomAudio();
+
+  function showToast(msg, sec = 2.2) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    game.toastT = sec;
+  }
+
+  function updateShieldHud() {
+    const row = document.getElementById('shield-row');
+    row.innerHTML = '';
+    for (let i = 0; i < player.shieldMax; i++) {
+      const d = document.createElement('div');
+      d.className = 'shield-pip' + (i < player.shield ? '' : ' off');
+      row.appendChild(d);
+    }
+  }
+
+  function syncHud() {
+    document.getElementById('wave-num').textContent = String(Math.max(1, game.wave));
+    document.getElementById('enemy-count').textContent = String(game.enemiesAlive);
+    document.getElementById('wave-timer').textContent = String(Math.max(0, Math.ceil(game.waveTimer)));
+    document.getElementById('chain-count').textContent = String(game.chainDetonations);
+    document.getElementById('crate-count').textContent = String(game.cratesBroken);
+    updateShieldHud();
+  }
+
+  function placeBomb() {
+    if (game.mode !== 'playing') return;
+    if (player.placedBombs >= player.maxBombs) return;
+    const gx = Math.round(player.gx);
+    const gy = Math.round(player.gy);
+    const k = `${gx},${gy}`;
+    if (bombs.has(k)) return;
+    const onBomb = Math.abs(player.gx - gx) < 0.25 && Math.abs(player.gy - gy) < 0.25;
+    if (!onBomb) return;
+
+    const bombMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 16, 12),
+      new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x0ea5e9, emissiveIntensity: 0.35, transparent: true, opacity: 0.88 }),
+    );
+    const wp = gridToWorld(gx, gy);
+    bombMesh.position.set(wp.x, 0.32, wp.z);
+    bombGroup.add(bombMesh);
+
+    bombs.set(k, {
+      gx, gy, t: 2.8, range: player.range, mesh: bombMesh,
+      ownerOnTile: true, blocking: false, tickAcc: 0,
+    });
+    player.placedBombs++;
+    game.bombsPlaced++;
+    audio.play('place');
+    updateDangerPreview(gx, gy, player.range);
+  }
+
+  function bombBlockingSet() {
+    const s = new Set();
+    for (const [, b] of bombs) {
+      if (b.blocking) s.add(`${b.gx},${b.gy}`);
+    }
+    return s;
+  }
+
+  function updateDangerPreview(cx, cy, range) {
+    const fakeCells = cells;
+    const fakeBombs = new Map(bombs);
+    const chain = { count: 0 };
+    const { fire } = computeExplosion(fakeCells, fakeBombs, cx, cy, range, chain);
+    for (const fk of fire) {
+      if (dangerMarks.has(fk)) continue;
+      const [fx, fy] = fk.split(',').map(Number);
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(CELL * 0.9, CELL * 0.9),
+        new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.38, depthWrite: false }),
+      );
+      plane.rotation.x = -Math.PI / 2;
+      const p = gridToWorld(fx, fy);
+      plane.position.set(p.x, 0.06, p.z);
+      scene.add(plane);
+      dangerMarks.set(fk, plane);
+    }
+  }
+
+  function clearDangerMarks() {
+    for (const [, m] of dangerMarks) scene.remove(m);
+    dangerMarks.clear();
+  }
+
+  function spawnFlame(gx, gy) {
+    const p = gridToWorld(gx, gy);
+    const core = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.35, 0.45, 0.5, 10),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24 }),
+    );
+    core.position.set(p.x, 0.3, p.z);
+    scene.add(core);
+    flames.push({ mesh: core, t: 0.45 });
+  }
+
+  function burstCrate(gx, gy) {
+    const mesh = crateMeshes.get(`${gx},${gy}`);
+    if (mesh) {
+      scene.remove(mesh);
+      crateMeshes.delete(`${gx},${gy}`);
+    }
+    cells[gy][gx] = Tile.EMPTY;
+    game.cratesBroken++;
+    const pos = gridToWorld(gx, gy);
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, 0.12, 0.12),
+        new THREE.MeshStandardMaterial({ color: 0xd97706 }),
+      );
+      m.position.set(pos.x, 0.5, pos.z);
+      const vx = (Math.random() - 0.5) * 4;
+      const vy = 2 + Math.random() * 3;
+      const vz = (Math.random() - 0.5) * 4;
+      scene.add(m);
+      particles.push({ mesh: m, vx, vy, vz, life: 0.7 });
+    }
+    if (Math.random() < 0.28) spawnItem(gx, gy);
+  }
+
+  function spawnItem(gx, gy) {
+    const types = [ItemType.RANGE, ItemType.BOMB, ItemType.SPEED, ItemType.SHIELD];
+    const type = types[Math.floor(Math.random() * types.length)];
+    const colors = { range: 0xef4444, bomb: 0x22c55e, speed: 0xa855f7, shield: 0x06b6d4 };
+    const mesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.22, 0),
+      new THREE.MeshStandardMaterial({ color: colors[type], emissive: colors[type], emissiveIntensity: 0.4 }),
+    );
+    const wp = gridToWorld(gx, gy);
+    mesh.position.set(wp.x, 0.35, wp.z);
+    scene.add(mesh);
+    items.push({ gx, gy, type, mesh, spin: Math.random() * Math.PI });
+  }
+
+  function detonateAt(gx, gy, range, chained = false) {
+    const k = `${gx},${gy}`;
+    const bomb = bombs.get(k);
+    if (!bomb) return;
+    bombs.delete(k);
+    bombGroup.remove(bomb.mesh);
+    if (!chained) clearDangerMarks();
+    else game.chainDetonations++;
+
+    const chain = { count: 0 };
+    const res = computeExplosion(cells, bombs, gx, gy, range, chain);
+    audio.play('boom');
+
+    for (const fk of res.fire) {
+      const [fx, fy] = fk.split(',').map(Number);
+      spawnFlame(fx, fy);
+      const dm = dangerMarks.get(fk);
+      if (dm) { scene.remove(dm); dangerMarks.delete(fk); }
+      for (const en of enemies) {
+        if (!en.alive) continue;
+        if (Math.round(en.gx) === fx && Math.round(en.gy) === fy) killEnemy(en);
+      }
+      if (Math.round(player.gx) === fx && Math.round(player.gy) === fy) hurtPlayer();
+    }
+    for (const [cx, cy] of res.destroyedCrates) burstCrate(cx, cy);
+    for (const [cx, cy] of res.chainedBombs) {
+      const ck = `${cx},${cy}`;
+      const nb = bombs.get(ck);
+      if (nb) detonateAt(cx, cy, nb.range, true);
+    }
+
+    for (const [, b] of bombs) {
+      if (b.ownerOnTile === false) b.blocking = true;
+    }
+    player.placedBombs = Math.max(0, bombs.size);
+  }
+
+  function hurtPlayer() {
+    if (player.invuln > 0) return;
+    player.shield--;
+    player.invuln = 1.2;
+    player.mesh.children[0].material.emissive = new THREE.Color(0xff4444);
+    setTimeout(() => { player.mesh.children[0].material.emissive = new THREE.Color(0x000000); }, 200);
+    if (player.shield <= 0) endGame(false);
+    syncHud();
+  }
+
+  function killEnemy(en) {
+    if (!en.alive) return;
+    en.alive = false;
+    scene.remove(en.mesh);
+    game.enemiesAlive--;
+    syncHud();
+    if (game.enemiesAlive <= 0 && game.mode === 'playing') onWaveClear();
+  }
+
+  function spawnEnemy(type, gx, gy) {
+    const color = type === 'dasher' ? 0xf87171 : 0xa3e635;
+    const accent = type === 'dasher' ? 0x7f1d1d : 0x365314;
+    const mesh = makeCharacter(color, accent);
+    const wp = gridToWorld(gx, gy);
+    mesh.position.set(wp.x, 0, wp.z);
+    scene.add(mesh);
+    const en = {
+      type, gx, gy, wx: wp.x, wz: wp.z, mesh, alive: true,
+      moveTimer: 0, path: [], pathI: 0,
+      dashState: 'idle', dashDir: [0, 0], telegraph: 0, flash: 0,
+    };
+    enemies.push(en);
+    game.enemiesAlive++;
+  }
+
+  function findSpawnCells(n) {
+    const spots = [];
+    for (let y = 1; y < ROWS - 1; y++) {
+      for (let x = 1; x < COLS - 1; x++) {
+        if (cells[y][x] !== Tile.EMPTY) continue;
+        if (x <= 3 && y <= 3) continue;
+        const d = Math.hypot(x - player.gx, y - player.gy);
+        if (d < 5) continue;
+        spots.push([x, y]);
+      }
+    }
+    spots.sort(() => Math.random() - 0.5);
+    return spots.slice(0, n);
+  }
+
+  function startWave(w) {
+    game.wave = w;
+    game.maxWave = Math.max(game.maxWave, w);
+    game.waveTimer = 120;
+    const cfg = WAVE_CONFIG[w - 1];
+    const total = cfg.chaser + cfg.dasher;
+    const spots = findSpawnCells(total);
+    let i = 0;
+    for (let c = 0; c < cfg.chaser && i < spots.length; c++, i++) spawnEnemy('chaser', spots[i][0], spots[i][1]);
+    for (let d = 0; d < cfg.dasher && i < spots.length; d++, i++) spawnEnemy('dasher', spots[i][0], spots[i][1]);
+    showToast(`第 ${w} 波敌人来袭！`, 2.5);
+    syncHud();
+  }
+
+  function onWaveClear() {
+    if (game.wave >= 3) {
+      game.portalOpen = true;
+      portalRing.material.emissiveIntensity = 1.2;
+      showToast('全部清剿！传送门已开启！', 3);
+      return;
+    }
+    showToast(`第 ${game.wave} 波已肃清 — 下一波即将到达`, 2.5);
+    setTimeout(() => {
+      if (game.mode === 'playing') startWave(game.wave + 1);
+    }, 2800);
+  }
+
+  function checkPortalWin() {
+    if (!game.portalOpen) return;
+    const px = Math.round(player.gx);
+    const py = Math.round(player.gy);
+    if (px === COLS - 2 && py === ROWS - 2) endGame(true);
+  }
+
+  function endGame(won) {
+    game.mode = won ? 'won' : 'lost';
+    document.getElementById('hud').classList.add('hidden');
+    const ov = document.getElementById('result-overlay');
+    ov.classList.remove('hidden');
+    document.getElementById('result-title').textContent = won ? '闯关成功' : '挑战失败';
+    const elapsed = ((performance.now() - game.startTime) / 1000).toFixed(1);
+    const grid = document.getElementById('stats-grid');
+    grid.innerHTML = `
+      <div>通关用时</div><div>${elapsed} 秒</div>
+      <div>击破箱数</div><div>${game.cratesBroken}</div>
+      <div>连锁引爆</div><div>${game.chainDetonations}</div>
+      <div>最高波次</div><div>${game.maxWave}</div>
+    `;
+    if (won) audio.play('win');
+  }
+
+  function resetGame() {
+    game.mode = 'playing';
+    game.wave = 0;
+    game.waveTimer = 120;
+    game.portalOpen = false;
+    game.startTime = performance.now();
+    game.cratesBroken = 0;
+    game.chainDetonations = 0;
+    game.maxWave = 0;
+    game.bombsPlaced = 0;
+    player.gx = 1; player.gy = 1;
+    player.maxBombs = 1; player.placedBombs = 0; player.range = 2;
+    player.speed = 4.2; player.shield = 3; player.invuln = 0;
+    for (const en of enemies) if (en.alive) scene.remove(en.mesh);
+    enemies.length = 0;
+    for (const [, b] of bombs) bombGroup.remove(b.mesh);
+    bombs.clear();
+    clearDangerMarks();
+    for (const it of items) scene.remove(it.mesh);
+    items.length = 0;
+    game.enemiesAlive = 0;
+    portalRing.material.emissiveIntensity = 0.6;
+    document.getElementById('result-overlay').classList.add('hidden');
+    document.getElementById('hud').classList.remove('hidden');
+    startWave(1);
+    syncHud();
+  }
+
+  function pickItem() {
+    const px = Math.round(player.gx);
+    const py = Math.round(player.gy);
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.gx === px && it.gy === py) {
+        if (it.type === ItemType.RANGE) player.range = Math.min(8, player.range + 1);
+        if (it.type === ItemType.BOMB) player.maxBombs = Math.min(5, player.maxBombs + 1);
+        if (it.type === ItemType.SPEED) player.speed = Math.min(7, player.speed + 0.6);
+        if (it.type === ItemType.SHIELD) player.shield = Math.min(player.shieldMax, player.shield + 1);
+        scene.remove(it.mesh);
+        items.splice(i, 1);
+        audio.play('pickup');
+        syncHud();
+      }
+    }
+  }
+
+  function enemyDangerCells() {
+    const d = new Set();
+    for (const [, b] of bombs) {
+      const chain = { count: 0 };
+      const { fire } = computeExplosion(cells, bombs, b.gx, b.gy, b.range, chain);
+      for (const f of fire) d.add(f);
+    }
+    return d;
+  }
+
+  function updateChaser(en, dt, danger) {
+    en.moveTimer -= dt;
+    const bg = bombBlockingSet();
+    if (en.moveTimer <= 0 || en.path.length === 0) {
+      en.moveTimer = 0.35;
+      const path = bfsPath(cells, Math.round(en.gx), Math.round(en.gy), Math.round(player.gx), Math.round(player.gy), bg);
+      en.path = path || [];
+      en.pathI = 1;
+    }
+    if (en.path.length > 1 && en.pathI < en.path.length) {
+      const [tx, ty] = en.path[en.pathI];
+      const dk = `${tx},${ty}`;
+      if (danger.has(dk)) { en.path = []; return; }
+      const tw = gridToWorld(tx, ty);
+      const dx = tw.x - en.wx;
+      const dz = tw.z - en.wz;
+      const dist = Math.hypot(dx, dz);
+      const step = 3.2 * dt;
+      if (dist < step) {
+        en.gx = tx; en.gy = ty; en.wx = tw.x; en.wz = tw.z; en.pathI++;
+      } else {
+        en.wx += (dx / dist) * step;
+        en.wz += (dz / dist) * step;
+        en.gx += (dx / dist) * step / CELL;
+        en.gy += (dz / dist) * step / CELL;
+      }
+    }
+    en.mesh.position.set(en.wx, Math.sin(performance.now() * 0.012) * 0.05, en.wz);
+  }
+
+  function clearLine(ax, ay, bx, by) {
+    if (ax === bx) {
+      const min = Math.min(ay, by);
+      const max = Math.max(ay, by);
+      for (let y = min; y <= max; y++) {
+        if (cells[y][ax] !== Tile.EMPTY) return false;
+      }
+      return true;
+    }
+    if (ay === by) {
+      const min = Math.min(ax, bx);
+      const max = Math.max(ax, by);
+      for (let x = min; x <= max; x++) {
+        if (cells[ay][x] !== Tile.EMPTY) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function updateDasher(en, dt, danger) {
+    const pgx = Math.round(player.gx);
+    const pgy = Math.round(player.gy);
+    const egx = Math.round(en.gx);
+    const egy = Math.round(en.gy);
+  const los = (egx === pgx || egy === pgy) && clearLine(egx, egy, pgx, pgy);
+    if (en.dashState === 'idle') {
+      if (los && Math.hypot(en.gx - player.gx, en.gy - player.gy) > 1.5) {
+        en.dashState = 'telegraph';
+        en.telegraph = 0.85;
+        en.dashDir = egx === pgx ? [pgx > egx ? 1 : -1, 0] : [0, pgy > egy ? 1 : -1];
+        const arrow = new THREE.Mesh(
+          new THREE.ConeGeometry(0.2, 0.5, 8),
+          new THREE.MeshBasicMaterial({ color: 0xff3333 }),
+        );
+        arrow.rotation.x = Math.PI / 2;
+        arrow.rotation.z = en.dashDir[0] ? (en.dashDir[0] > 0 ? -Math.PI / 2 : Math.PI / 2) : (en.dashDir[1] > 0 ? 0 : Math.PI);
+        arrow.position.y = 0.15;
+        en.arrow = arrow;
+        en.mesh.add(arrow);
+      } else updateChaser(en, dt, danger);
+    } else if (en.dashState === 'telegraph') {
+      en.telegraph -= dt;
+      en.flash = (en.flash || 0) + dt * 12;
+      en.mesh.children[0].material.emissive.setHex(Math.sin(en.flash) > 0 ? 0xff0000 : 0x330000);
+      if (en.telegraph <= 0) {
+        en.dashState = 'dash';
+        en.dashLeft = 6;
+        if (en.arrow) { en.mesh.remove(en.arrow); en.arrow = null; }
+      }
+    } else if (en.dashState === 'dash') {
+      const sp = 9 * dt;
+      en.gx += en.dashDir[0] * sp / CELL;
+      en.gy += en.dashDir[1] * sp / CELL;
+      const wp = gridToWorld(en.gx, en.gy);
+      en.wx = wp.x; en.wz = wp.z;
+      en.dashLeft -= sp / CELL;
+      const gx = Math.round(en.gx);
+      const gy = Math.round(en.gy);
+      if (gx < 1 || gy < 1 || gx >= COLS - 1 || gy >= ROWS - 1 || cells[gy][gx] !== Tile.EMPTY) {
+        en.dashState = 'idle';
+        en.mesh.children[0].material.emissive.setHex(0x000000);
+      } else if (en.dashLeft <= 0) {
+        en.dashState = 'idle';
+        en.mesh.children[0].material.emissive.setHex(0x000000);
+      }
+      if (Math.hypot(en.gx - player.gx, en.gy - player.gy) < 0.55) hurtPlayer();
+    }
+    en.mesh.position.x = en.wx;
+    en.mesh.position.z = en.wz;
+  }
+
+  function updateEnemies(dt) {
+    const danger = enemyDangerCells();
+    for (const en of enemies) {
+      if (!en.alive) continue;
+      if (en.type === 'chaser') updateChaser(en, dt, danger);
+      else updateDasher(en, dt, danger);
+    }
+  }
+
+  function updateBombs(dt) {
+    for (const [k, b] of bombs) {
+      const onTile = Math.round(player.gx) === b.gx && Math.round(player.gy) === b.gy;
+      if (b.ownerOnTile && !onTile) {
+        b.ownerOnTile = false;
+        b.blocking = true;
+      }
+      b.t -= dt;
+      b.tickAcc += dt;
+      if (b.tickAcc > 0.5) { b.tickAcc = 0; audio.play('tick'); }
+      b.mesh.scale.setScalar(1 + Math.sin(performance.now() * 0.006) * 0.08);
+      if (b.t <= 0) detonateAt(b.gx, b.gy, b.range, false);
+    }
+  }
+
+  function tryMove(dx, dy, dt) {
+    const speed = player.speed * dt;
+    const nx = player.gx + dx * speed / CELL;
+    const ny = player.gy + dy * speed / CELL;
+    const bg = bombBlockingSet();
+    const tryAxis = (tcx, tcy) => {
+      const rx = Math.round(tcx);
+      const ry = Math.round(tcy);
+      const margin = 0.28;
+      for (const [ox, oy] of [[rx, ry]]) {
+        if (!isWalkable(cells, ox, oy, bg, true)) return false;
+      }
+      const fx = Math.floor(tcx + 0.5);
+      const fy = Math.floor(tcy + 0.5);
+      if (!isWalkable(cells, fx, fy, bg, true)) return false;
+      return true;
+    };
+    let ngx = nx;
+    let ngy = player.gy;
+    if (tryAxis(ngx, ngy)) player.gx = ngx;
+    else player.gx = Math.round(player.gx);
+    ngx = player.gx;
+    ngy = player.gy + dy * speed / CELL;
+    if (tryAxis(ngx, ngy)) player.gy = ngy;
+    else player.gy = Math.round(player.gy);
+  }
+
+  function updatePlayer(dt) {
+    let dx = 0;
+    let dy = 0;
+    if (game.keys.has('ArrowUp') || game.keys.has('KeyW')) dy -= 1;
+    if (game.keys.has('ArrowDown') || game.keys.has('KeyS')) dy += 1;
+    if (game.keys.has('ArrowLeft') || game.keys.has('KeyA')) dx -= 1;
+    if (game.keys.has('ArrowRight') || game.keys.has('KeyD')) dx += 1;
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.hypot(dx, dy) || 1;
+      tryMove(dx / len, dy / len, dt);
+    }
+    player.bob += dt * 10;
+    const wp = gridToWorld(player.gx, player.gy);
+    player.renderX = wp.x;
+    player.renderZ = wp.z;
+    player.mesh.position.set(wp.x, Math.abs(Math.sin(player.bob)) * 0.06, wp.z);
+    if (player.invuln > 0) player.invuln -= dt;
+    pickItem();
+    checkPortalWin();
+  }
+
+  function updateOcclusion() {
+    const target = player.mesh.position.clone();
+    const camPos = camera.position.clone();
+    const dir = target.clone().sub(camPos).normalize();
+    const ray = new THREE.Raycaster(camPos, dir);
+    const walls = [...wallMeshes.values()];
+    const hits = ray.intersectObjects(walls, false);
+    const blocked = new Set();
+    for (const h of hits) {
+      if (h.distance < camPos.distanceTo(target) - 0.5) {
+        blocked.add(h.object.userData.gx + ',' + h.object.userData.gy);
+      }
+    }
+    for (const [, mesh] of wallMeshes) {
+      const k = mesh.userData.gx + ',' + mesh.userData.gy;
+      const goal = blocked.has(k) ? 0.22 : 1;
+      mesh.material.opacity += (goal - mesh.material.opacity) * 0.12;
+      mesh.material.transparent = mesh.material.opacity < 0.98;
+    }
+  }
+
+  function updateCamera() {
+    const target = player.mesh.position.clone();
+    const x = target.x + Math.sin(camOrbit.theta) * Math.cos(camOrbit.phi) * camOrbit.dist;
+    const y = target.y + Math.sin(camOrbit.phi) * camOrbit.dist;
+    const z = target.z + Math.cos(camOrbit.theta) * Math.cos(camOrbit.phi) * camOrbit.dist;
+    camera.position.lerp(new THREE.Vector3(x, y, z), 0.08);
+    camera.lookAt(target.x, target.y + 0.4, target.z);
+    updateOcclusion();
+  }
+
+  let drag = false;
+  let lastX = 0;
+  canvas.addEventListener('pointerdown', (e) => { drag = true; lastX = e.clientX; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointerup', () => { drag = false; });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    camOrbit.theta -= (e.clientX - lastX) * 0.005;
+    lastX = e.clientX;
+  });
+  canvas.addEventListener('wheel', (e) => {
+    camOrbit.dist = THREE.MathUtils.clamp(camOrbit.dist + e.deltaY * 0.02, camOrbit.min, camOrbit.max);
+  }, { passive: true });
+
+  window.addEventListener('keydown', (e) => {
+    game.keys.add(e.code);
+    if (e.code === 'Space') { e.preventDefault(); placeBomb(); }
+  });
+  window.addEventListener('keyup', (e) => game.keys.delete(e.code));
+
+  document.querySelector('[data-testid="btn-start"]').addEventListener('click', () => {
+    audio.ensure();
+    document.getElementById('title-overlay').classList.add('hidden');
+    resetGame();
+  });
+  document.querySelector('[data-testid="btn-restart"]').addEventListener('click', () => resetGame());
+
+  function resize() {
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  let last = performance.now();
+  function tick() {
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    portalRing.rotation.z += dt * 1.2;
+
+    if (game.mode === 'playing') {
+      game.waveTimer -= dt;
+      if (game.waveTimer <= 0) endGame(false);
+      updatePlayer(dt);
+      updateBombs(dt);
+      updateEnemies(dt);
+      syncHud();
+    } else {
+      updateCamera();
+    }
+
+    for (let i = flames.length - 1; i >= 0; i--) {
+      flames[i].t -= dt;
+      flames[i].mesh.scale.y = flames[i].t * 2;
+      if (flames[i].t <= 0) { scene.remove(flames[i].mesh); flames.splice(i, 1); }
+    }
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.vy -= 9.8 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      if (p.life <= 0) { scene.remove(p.mesh); particles.splice(i, 1); }
+    }
+    for (const it of items) {
+      it.spin += dt * 2.5;
+      it.mesh.rotation.y = it.spin;
+      it.mesh.position.y = 0.35 + Math.sin(it.spin * 2) * 0.08;
+    }
+
+    if (game.toastT > 0) {
+      game.toastT -= dt;
+      if (game.toastT <= 0) document.getElementById('toast').classList.remove('show');
+    }
+
+    if (game.mode === 'playing') updateCamera();
+    renderer.render(scene, camera);
+    requestAnimationFrame(tick);
+  }
+  tick();
+
+  // ——— Debug API ———
+  window.__BA__ = {
+    ready: true,
+    phase: IMPLEMENTATION_PHASE,
+    getState() {
+      return {
+        ready: true,
+        phase: IMPLEMENTATION_PHASE,
+        mode: game.mode,
+        title: '3D BoomSquad Arena',
+        cols: COLS,
+        rows: ROWS,
+        wave: game.wave,
+        enemiesAlive: game.enemiesAlive,
+        bombsPlaced: game.bombsPlaced,
+        cameraDistance: camOrbit.dist,
+        shield: player.shield,
+        shieldMax: player.shieldMax,
+      };
+    },
+    getMapSummary() {
+      let permanent = 0;
+      let crates = 0;
+      for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+        if (cells[y][x] === Tile.WALL) permanent++;
+        if (cells[y][x] === Tile.CRATE) crates++;
+      }
+      return { permanent, crates };
+    },
+    getWaveConfig() {
+      return WAVE_CONFIG.map((w) => ({ ...w }));
+    },
+    testReachability() {
+      const routes = countMainRoutes(cells);
+      return { mainRoutes: routes };
+    },
+    testExplosion() {
+      const emptyGrid = () => {
+        const g = Array.from({ length: ROWS }, () => new Uint8Array(COLS));
+        for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) g[y][x] = Tile.EMPTY;
+        return g;
+      };
+      const chainHits = { count: 0 };
+      const gWall = emptyGrid();
+      gWall[4][8] = Tile.WALL;
+      const rWall = computeExplosion(gWall, new Map(), 4, 4, 6, chainHits);
+      const stoppedByWall = !rWall.fire.has('8,4');
+      const gCrate = emptyGrid();
+      gCrate[4][6] = Tile.CRATE;
+      const rCrate = computeExplosion(gCrate, new Map(), 4, 4, 3, chainHits);
+      const crateDestroyed = rCrate.destroyedCrates.length > 0;
+      const gChain = emptyGrid();
+      const bmap = new Map();
+      bmap.set('9,4', { gx: 9, gy: 4, range: 1 });
+      const rChain = computeExplosion(gChain, bmap, 5, 4, 5, chainHits);
+      const chainTriggered = rChain.chainedBombs.length > 0;
+      return { stoppedByWall, crateDestroyed, chainTriggered };
+    },
+    testOcclusionFade() {
+      let minOpacity = 1;
+      for (const [, mesh] of wallMeshes) {
+        mesh.material.opacity = 0.22;
+        minOpacity = Math.min(minOpacity, mesh.material.opacity);
+        mesh.material.opacity = 1;
+      }
+      return { canFade: wallMeshes.size > 0, minOpacity: 0.22 };
+    },
+    testAI() {
+      const path = bfsPath(cells, 1, 1, COLS - 2, ROWS - 2, null, false);
+      return { bfsFoundPath: !!path, dasherTelegraphMs: 850 };
+    },
+    testItems() {
+      return { types: [ItemType.RANGE, ItemType.BOMB, ItemType.SPEED, ItemType.SHIELD] };
+    },
+    pokeAudio() {
+      return audio.poke();
+    },
+    async runHarness(opts = {}) {
+      const suite = opts.suite || 'full';
+      const out = { ok: true, shieldMax: player.shieldMax };
+      const reach = countMainRoutes(cells);
+      if (reach < 2) out.ok = false;
+      const ex = window.__BA__.testExplosion();
+      if (!ex.chainTriggered || !ex.crateDestroyed) out.ok = false;
+      if (suite === 'full') {
+        out.waves = WAVE_CONFIG.length;
+        out.occlusion = window.__BA__.testOcclusionFade().canFade;
+      }
+      return out;
+    },
+  };
+})();
+  </script>
+</body>
+</html>

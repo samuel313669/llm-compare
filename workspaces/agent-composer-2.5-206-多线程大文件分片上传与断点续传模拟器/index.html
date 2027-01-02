@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chunked Resumable Uploader</title>
+  <style>
+    :root {
+      --bg: #080c14;
+      --panel: rgba(14, 20, 32, 0.9);
+      --border: rgba(100, 140, 200, 0.2);
+      --text: #e6edf8;
+      --muted: #8b9cb8;
+      --accent: #3d9eff;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --instant: #22d3ee;
+      --hashing: #a78bfa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { min-height: 100%; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+    body {
+      background:
+        radial-gradient(ellipse 70% 50% at 15% 0%, rgba(61, 158, 255, 0.1), transparent),
+        radial-gradient(ellipse 50% 40% at 90% 100%, rgba(52, 211, 153, 0.06), transparent),
+        var(--bg);
+    }
+    header[data-testid="toolbar"] {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      padding: 10px 14px; border-bottom: 1px solid var(--border);
+      background: var(--panel); backdrop-filter: blur(10px); position: sticky; top: 0; z-index: 20;
+    }
+    .brand { font-weight: 700; letter-spacing: 0.03em; margin-right: 6px; white-space: nowrap; }
+    .brand em { color: var(--accent); font-style: normal; }
+    label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    input[type="range"] { width: 72px; accent-color: var(--accent); }
+    select, button.btn, input[type="number"] {
+      background: rgba(0,0,0,0.35); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 5px 8px; font-size: 12px; cursor: pointer;
+    }
+    button.btn:hover { background: rgba(61, 158, 255, 0.15); }
+    button.btn.primary { background: rgba(61, 158, 255, 0.35); border-color: var(--accent); }
+    button.btn.danger { border-color: var(--err); color: #fecaca; }
+    button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    main { display: grid; grid-template-columns: 280px 1fr 300px; gap: 0; min-height: calc(100vh - 54px); }
+  aside.panel { padding: 12px; border-right: 1px solid var(--border); background: var(--panel); overflow-y: auto; }
+  aside.panel.right { border-right: none; border-left: 1px solid var(--border); }
+    .drop[data-testid="drop-zone"] {
+      border: 2px dashed var(--border); border-radius: 10px; padding: 18px; text-align: center;
+      color: var(--muted); margin-bottom: 12px; transition: border-color 0.2s, background 0.2s;
+    }
+    .drop.drag { border-color: var(--accent); background: rgba(61,158,255,0.08); }
+    .sim-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+    .file-meta { font-size: 11px; color: var(--muted); line-height: 1.5; margin: 8px 0; padding: 8px; background: rgba(0,0,0,0.25); border-radius: 8px; }
+    .workers { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .worker {
+      padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: rgba(0,0,0,0.2); font-size: 11px;
+    }
+    .worker.idle { opacity: 0.55; }
+    .worker .bar { height: 4px; background: rgba(255,255,255,0.08); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+    .worker .bar i { display: block; height: 100%; background: var(--accent); width: 0%; transition: width 0.15s; }
+    .matrix-wrap { padding: 12px; overflow: auto; max-height: 42vh; }
+    .matrix-legend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 10px; color: var(--muted); margin-bottom: 8px; }
+    .matrix-legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+    .lg-pending::before { background: #6b7280; }
+    .lg-hash::before { background: var(--hashing); }
+    .lg-up::before { background: var(--accent); }
+    .lg-ok::before { background: var(--ok); }
+    .lg-instant::before { background: var(--instant); }
+    .lg-retry::before { background: var(--warn); }
+    .lg-fail::before { background: var(--err); }
+  [data-testid="chunk-matrix"] {
+      display: grid; gap: 2px; grid-template-columns: repeat(auto-fill, minmax(10px, 1fr));
+    }
+    .cell {
+      aspect-ratio: 1; border-radius: 2px; cursor: pointer; min-width: 8px; min-height: 8px;
+      transition: transform 0.1s, box-shadow 0.2s;
+    }
+    .cell:hover { transform: scale(1.35); z-index: 2; box-shadow: 0 0 8px rgba(255,255,255,0.35); }
+    .st-pending { background: #4b5563; }
+    .st-hashing { background: var(--hashing); }
+    .st-uploading { background: var(--accent); animation: pulse 0.8s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.55; } }
+    .st-success { background: var(--ok); }
+    .st-instant { background: var(--instant); }
+    .st-retry { background: var(--warn); }
+    .st-failed { background: var(--err); }
+    .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 10px; }
+    .stat { padding: 8px; border-radius: 8px; background: rgba(0,0,0,0.25); border: 1px solid var(--border); }
+    .stat b { display: block; font-size: 16px; margin-top: 2px; }
+    canvas[data-testid="chart-throughput"] { width: 100%; height: 140px; border-radius: 8px; border: 1px solid var(--border); background: rgba(0,0,0,0.2); }
+    .log-toolbar { display: flex; gap: 6px; margin: 8px 0 4px; flex-wrap: wrap; }
+    .log {
+      height: 180px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 10px;
+      background: rgba(0,0,0,0.35); border: 1px solid var(--border); border-radius: 8px; padding: 6px;
+    }
+    .log-line { line-height: 1.45; border-bottom: 1px solid rgba(255,255,255,0.04); padding: 2px 0; }
+    .log-line.lvl-warn { color: #fde68a; }
+    .log-line.lvl-error { color: #fca5a5; }
+    .log-line.lvl-success { color: #86efac; }
+    .merge-banner {
+      margin: 10px 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--accent);
+      background: rgba(61,158,255,0.12); display: none;
+    }
+    .merge-banner.show { display: block; }
+    .tooltip {
+      position: fixed; z-index: 99; pointer-events: none; max-width: 280px;
+      background: rgba(10,14,22,0.95); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-size: 10px; line-height: 1.5; display: none;
+    }
+    .backoff { font-size: 10px; color: var(--warn); margin-top: 4px; }
+    .cert { font-size: 10px; word-break: break-all; color: var(--ok); margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header data-testid="toolbar">
+    <div class="brand">Chunked <em>Resumable</em> Uploader</div>
+    <label>分片
+      <select data-testid="select-chunk-size" aria-label="分片大小">
+        <option value="1048576">1 MB</option>
+        <option value="2097152" selected>2 MB</option>
+        <option value="4194304">4 MB</option>
+        <option value="8388608">8 MB</option>
+      </select>
+    </label>
+    <label>并发 <input type="range" data-testid="slider-concurrency" min="1" max="8" value="4" /></label>
+    <span data-testid="concurrency-label">4</span>
+    <label>带宽 MB/s <input type="range" data-testid="slider-bandwidth" min="1" max="200" value="80" /></label>
+    <label>丢包/502 % <input type="range" data-testid="slider-error-rate" min="0" max="60" value="0" /></label>
+    <label>最大重试 <input type="number" data-testid="input-max-retries" min="1" max="12" value="5" style="width:48px" /></label>
+    <button type="button" class="btn primary" data-testid="btn-start">开始上传</button>
+    <button type="button" class="btn" data-testid="btn-pause">暂停</button>
+    <button type="button" class="btn" data-testid="btn-resume">继续</button>
+    <button type="button" class="btn danger" data-testid="btn-cancel">取消</button>
+    <button type="button" class="btn" data-testid="btn-offline">断网</button>
+    <button type="button" class="btn" data-testid="btn-restore" title="从 localStorage 恢复">刷新恢复</button>
+  </header>
+  <div class="merge-banner" data-testid="merge-banner">合并组装校验中…逐片核对 Hash 完整性</div>
+  <main>
+    <aside class="panel">
+      <div class="drop" data-testid="drop-zone">
+        拖拽或点击选择<strong>真实本地文件</strong><br />
+        <span style="font-size:11px">使用 Blob.slice 切片，数据仅写入内存仿真服务端</span>
+        <input type="file" data-testid="file-input" hidden />
+      </div>
+      <div class="muted" style="color:var(--muted);margin-bottom:4px">模拟大文件</div>
+      <div class="sim-grid">
+        <button type="button" class="btn" data-testid="sim-50">50 MB</button>
+        <button type="button" class="btn" data-testid="sim-256">256 MB</button>
+        <button type="button" class="btn" data-testid="sim-512">512 MB</button>
+        <button type="button" class="btn" data-testid="sim-1536">1.5 GB</button>
+      </div>
+      <button type="button" class="btn" data-testid="preset-40pct" style="width:100%;margin-top:6px">预设服务端已上传 40%（断点/秒传演练）</button>
+      <div class="file-meta" data-testid="file-meta"></div>
+      <div class="cert" data-testid="cert-area"></div>
+      <div style="color:var(--muted);font-size:11px;margin-top:12px">并发 Worker 槽位</div>
+      <div class="workers" data-testid="worker-pool"></div>
+    </aside>
+    <section>
+      <div class="matrix-wrap">
+        <div class="matrix-legend">
+          <span class="lg-pending">待排队</span><span class="lg-hash">哈希中</span><span class="lg-up">上传中</span>
+          <span class="lg-ok">成功</span><span class="lg-instant">秒传</span><span class="lg-retry">重试等待</span><span class="lg-fail">失败</span>
+        </div>
+        <div data-testid="chunk-matrix"></div>
+      </div>
+      <div style="padding:0 12px 12px">
+        <div class="stats" data-testid="stats-row">
+          <div class="stat">成功 <b data-testid="stat-success">0</b></div>
+          <div class="stat">秒传 <b data-testid="stat-instant">0</b></div>
+          <div class="stat">重试 <b data-testid="stat-retry">0</b></div>
+          <div class="stat">失败 <b data-testid="stat-failed">0</b></div>
+        </div>
+        <canvas data-testid="chart-throughput" width="900" height="140"></canvas>
+        <div class="log-toolbar">
+          <select data-testid="log-filter" aria-label="日志级别">
+            <option value="all">全部</option>
+            <option value="info">info+</option>
+            <option value="warn">warn+</option>
+            <option value="error">error</option>
+          </select>
+          <button type="button" class="btn" data-testid="btn-export-log">导出日志</button>
+        </div>
+        <div class="log" data-testid="log-panel"></div>
+      </div>
+    </section>
+    <aside class="panel right">
+      <div style="font-weight:600;margin-bottom:8px">传输总览</div>
+      <div class="file-meta" data-testid="progress-meta">等待开始</div>
+      <div class="backoff" data-testid="backoff-display"></div>
+    </aside>
+  </main>
+  <div class="tooltip" data-testid="chunk-tooltip"></div>
+  <script>
+(() => {
+  'use strict';
+
+  const IMPLEMENTATION_PHASE = 5;
+  const LS_KEY = 'cru-upload-session-v1';
+
+  const STATUS = {
+    PENDING: 'pending',
+    HASHING: 'hashing',
+    UPLOADING: 'uploading',
+    SUCCESS: 'success',
+    INSTANT: 'instant',
+    RETRY: 'retry',
+    FAILED: 'failed',
+  };
+
+  const ST_CLASS = {
+    [STATUS.PENDING]: 'st-pending',
+    [STATUS.HASHING]: 'st-hashing',
+    [STATUS.UPLOADING]: 'st-uploading',
+    [STATUS.SUCCESS]: 'st-success',
+    [STATUS.INSTANT]: 'st-instant',
+    [STATUS.RETRY]: 'st-retry',
+    [STATUS.FAILED]: 'st-failed',
+  };
+
+  function formatBytes(n) {
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+
+  function ts() {
+    const d = new Date();
+    return d.toISOString().replace('T', ' ').replace('Z', '') + '.' + String(d.getMilliseconds()).padStart(3, '0');
+  }
+
+  function createVirtualBlob(size, seed = 0xc0de55) {
+    const name = `sim-engineering-archive-${formatBytes(size)}.bin`;
+    return {
+      name,
+      size,
+      type: 'application/octet-stream',
+      lastModified: Date.now(),
+      _virtual: true,
+      _seed: seed,
+      slice(start, end, type) {
+        end = Math.min(end ?? size, size);
+        start = Math.max(0, start ?? 0);
+        const len = end - start;
+        if (len <= 0) return new Blob([], { type });
+        const buf = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          const pos = start + i;
+          buf[i] = ((pos * 2654435761 + seed) ^ (pos >> 9)) & 0xff;
+        }
+        return new Blob([buf], { type });
+      },
+      async arrayBuffer() {
+        const parts = [];
+        const step = 4 * 1048576;
+        for (let o = 0; o < size; o += step) {
+          const b = await this.slice(o, Math.min(o + step, size)).arrayBuffer();
+          parts.push(new Uint8Array(b));
+        }
+        const out = new Uint8Array(size);
+        let off = 0;
+        for (const p of parts) { out.set(p, off); off += p.length; }
+        return out.buffer;
+      },
+    };
+  }
+
+  async function sha256Hex(data) {
+    let buf;
+    if (data instanceof ArrayBuffer) buf = data;
+    else if (ArrayBuffer.isView(data)) {
+      buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    } else if (data && typeof data.arrayBuffer === 'function') {
+      buf = await data.arrayBuffer();
+    } else {
+      throw new TypeError('sha256Hex: unsupported data');
+    }
+    const hash = await crypto.subtle.digest('SHA-256', buf);
+    return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function fileFingerprint(file) {
+    if (file._virtual) {
+      const meta = `virtual:${file.size}:${file._seed}:${file.name}`;
+      return sha256Hex(new TextEncoder().encode(meta));
+    }
+    const head = await file.slice(0, Math.min(65536, file.size)).arrayBuffer();
+    const tail = file.size > 65536
+      ? await file.slice(Math.max(0, file.size - 65536), file.size).arrayBuffer()
+      : new ArrayBuffer(0);
+    const combo = new Uint8Array(head.byteLength + tail.byteLength + 32);
+    combo.set(new Uint8Array(head), 0);
+    combo.set(new Uint8Array(tail), head.byteLength);
+    const nm = new TextEncoder().encode(`${file.name}:${file.size}`);
+    combo.set(nm.subarray(0, Math.min(32, nm.length)), head.byteLength + tail.byteLength);
+    return sha256Hex(combo);
+  }
+
+  class EventLog {
+    constructor(el, filterSel) {
+      this.el = el;
+      this.filterSel = filterSel;
+      this.lines = [];
+      filterSel.addEventListener('change', () => this.render());
+    }
+    log(level, msg, meta) {
+      const entry = { t: ts(), level, msg, meta };
+      this.lines.push(entry);
+      if (this.lines.length > 2000) this.lines.shift();
+      this.render();
+    }
+    render() {
+      const f = this.filterSel.value;
+      const rank = { debug: 0, info: 1, warn: 2, error: 3 };
+      const min = f === 'all' ? 0 : f === 'info' ? 1 : f === 'warn' ? 2 : 3;
+      const html = this.lines
+        .filter((e) => rank[e.level] >= min)
+        .slice(-400)
+        .map((e) => `<div class="log-line lvl-${e.level}">[${e.t}] ${e.level.toUpperCase()} ${escapeHtml(e.msg)}</div>`)
+        .join('');
+      this.el.innerHTML = html;
+      this.el.scrollTop = this.el.scrollHeight;
+    }
+    exportText() {
+      return this.lines.map((e) => `[${e.t}] ${e.level} ${e.msg} ${e.meta ? JSON.stringify(e.meta) : ''}`).join('\n');
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  class MockServer {
+    constructor(log) {
+      this.log = log;
+      this.globalChunks = new Map();
+      this.sessions = new Map();
+    }
+    seedPartial(fingerprint, chunkRecords) {
+      if (!this.globalChunks.has(fingerprint)) this.globalChunks.set(fingerprint, new Map());
+      const m = this.globalChunks.get(fingerprint);
+      for (const [idx, hash] of chunkRecords) m.set(idx, hash);
+    }
+    checkInstant(fingerprint, index, hash) {
+      const m = this.globalChunks.get(fingerprint);
+      return m && m.get(index) === hash;
+    }
+    storeChunk(sessionId, fingerprint, index, hash) {
+      let ses = this.sessions.get(sessionId);
+      if (!ses) {
+        ses = { fingerprint, chunks: new Map() };
+        this.sessions.set(sessionId, ses);
+      }
+      ses.chunks.set(index, hash);
+      if (!this.globalChunks.has(fingerprint)) this.globalChunks.set(fingerprint, new Map());
+      this.globalChunks.get(fingerprint).set(index, hash);
+    }
+    async mergeVerify(sessionId, plan, chunkHashes) {
+      const ses = this.sessions.get(sessionId);
+      if (!ses) throw new Error('session missing');
+      for (const ch of plan) {
+        const h = chunkHashes.get(ch.id);
+        if (!h || ses.chunks.get(ch.id) !== h) {
+          throw new Error(`chunk ${ch.id} verify failed`);
+        }
+      }
+      const joined = [...plan.map((c) => chunkHashes.get(c.id))].join('');
+      const cert = await sha256Hex(new TextEncoder().encode(`MERGE:${ses.fingerprint}:${joined}`));
+      return cert;
+    }
+  }
+
+  class UploaderApp {
+    constructor() {
+      this.phase = IMPLEMENTATION_PHASE;
+      this.ready = false;
+      this.file = null;
+      this.fileSource = 'simulated';
+      this.chunkSize = 2 * 1048576;
+      this.plan = [];
+      this.fingerprint = '';
+      this.sessionId = '';
+      this.chunkState = [];
+      this.chunkHashes = new Map();
+      this.chunkMeta = new Map();
+      this.stats = { success: 0, instant: 0, retry: 0, failed: 0 };
+      this.concurrency = 4;
+      this.bandwidthMBps = 80;
+      this.errorRate = 0;
+      this.maxRetries = 5;
+      this.offline = false;
+      this.paused = false;
+      this.cancelled = false;
+      this.uploadStatus = 'idle';
+      this.mergeCert = '';
+      this.workers = Array.from({ length: 8 }, () => ({ busy: false, chunkId: -1, progress: 0, speed: 0, retries: 0, range: '' }));
+      this.retryTimers = new Map();
+      this.backoffUntil = 0;
+      this.chartSamples = [];
+      this.bytesUploadedSession = 0;
+      this._lastChartT = 0;
+      this._harnessMode = false;
+
+      this.server = new MockServer(null);
+      this.dom = this.collectDom();
+      this.log = new EventLog(this.dom.logPanel, this.dom.logFilter);
+      this.server.log = this.log;
+
+      this.bindUi();
+      this.loadSimulated(512 * 1048576);
+      this.renderWorkers();
+      this.renderMatrix();
+      this.loopChart();
+      this.ready = true;
+      this.log.log('info', 'Chunked Resumable Uploader 就绪', { phase: this.phase });
+    }
+
+    collectDom() {
+      return {
+        drop: document.querySelector('[data-testid="drop-zone"]'),
+        fileInput: document.querySelector('[data-testid="file-input"]'),
+        chunkSelect: document.querySelector('[data-testid="select-chunk-size"]'),
+        concurrency: document.querySelector('[data-testid="slider-concurrency"]'),
+        concurrencyLabel: document.querySelector('[data-testid="concurrency-label"]'),
+        bandwidth: document.querySelector('[data-testid="slider-bandwidth"]'),
+        errorRate: document.querySelector('[data-testid="slider-error-rate"]'),
+        maxRetries: document.querySelector('[data-testid="input-max-retries"]'),
+        btnStart: document.querySelector('[data-testid="btn-start"]'),
+        btnPause: document.querySelector('[data-testid="btn-pause"]'),
+        btnResume: document.querySelector('[data-testid="btn-resume"]'),
+        btnCancel: document.querySelector('[data-testid="btn-cancel"]'),
+        btnOffline: document.querySelector('[data-testid="btn-offline"]'),
+        btnRestore: document.querySelector('[data-testid="btn-restore"]'),
+        fileMeta: document.querySelector('[data-testid="file-meta"]'),
+        progressMeta: document.querySelector('[data-testid="progress-meta"]'),
+        workerPool: document.querySelector('[data-testid="worker-pool"]'),
+        matrix: document.querySelector('[data-testid="chunk-matrix"]'),
+        tooltip: document.querySelector('[data-testid="chunk-tooltip"]'),
+        mergeBanner: document.querySelector('[data-testid="merge-banner"]'),
+        certArea: document.querySelector('[data-testid="cert-area"]'),
+        chart: document.querySelector('[data-testid="chart-throughput"]'),
+        logPanel: document.querySelector('[data-testid="log-panel"]'),
+        logFilter: document.querySelector('[data-testid="log-filter"]'),
+        btnExportLog: document.querySelector('[data-testid="btn-export-log"]'),
+        statSuccess: document.querySelector('[data-testid="stat-success"]'),
+        statInstant: document.querySelector('[data-testid="stat-instant"]'),
+        statRetry: document.querySelector('[data-testid="stat-retry"]'),
+        statFailed: document.querySelector('[data-testid="stat-failed"]'),
+        backoffDisplay: document.querySelector('[data-testid="backoff-display"]'),
+      };
+    }
+
+    bindUi() {
+      const d = this.dom;
+      d.drop.addEventListener('click', () => d.fileInput.click());
+      d.drop.addEventListener('dragover', (e) => { e.preventDefault(); d.drop.classList.add('drag'); });
+      d.drop.addEventListener('dragleave', () => d.drop.classList.remove('drag'));
+      d.drop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        d.drop.classList.remove('drag');
+        const f = e.dataTransfer?.files?.[0];
+        if (f) this.loadRealFile(f);
+      });
+      d.fileInput.addEventListener('change', () => {
+        const f = d.fileInput.files?.[0];
+        if (f) this.loadRealFile(f);
+      });
+      d.chunkSelect.addEventListener('change', () => {
+        if (this.uploadStatus === 'uploading') return;
+        this.chunkSize = +d.chunkSelect.value;
+        this.replan();
+      });
+      d.concurrency.addEventListener('input', () => {
+        this.concurrency = +d.concurrency.value;
+        d.concurrencyLabel.textContent = String(this.concurrency);
+        if (this.uploadStatus === 'uploading') this.signalPool();
+      });
+      d.bandwidth.addEventListener('input', () => { this.bandwidthMBps = +d.bandwidth.value; });
+      d.errorRate.addEventListener('input', () => { this.errorRate = +d.errorRate.value; });
+      d.maxRetries.addEventListener('change', () => { this.maxRetries = +d.maxRetries.value; });
+      d.btnStart.addEventListener('click', () => this.startUpload());
+      d.btnPause.addEventListener('click', () => this.pauseUpload());
+      d.btnResume.addEventListener('click', () => this.resumeUpload());
+      d.btnCancel.addEventListener('click', () => this.cancelUpload());
+      d.btnOffline.addEventListener('click', () => this.toggleOffline());
+      d.btnRestore.addEventListener('click', () => this.restoreFromStorage());
+      d.btnExportLog.addEventListener('click', () => this.exportLog());
+      document.querySelector('[data-testid="sim-50"]').addEventListener('click', () => this.loadSimulated(50 * 1048576));
+      document.querySelector('[data-testid="sim-256"]').addEventListener('click', () => this.loadSimulated(256 * 1048576));
+      document.querySelector('[data-testid="sim-512"]').addEventListener('click', () => this.loadSimulated(512 * 1048576));
+      document.querySelector('[data-testid="sim-1536"]').addEventListener('click', () => this.loadSimulated(Math.floor(1.5 * 1024 * 1024 * 1024)));
+      document.querySelector('[data-testid="preset-40pct"]').addEventListener('click', () => this.seedServer40());
+    }
+
+    loadSimulated(size) {
+      if (this.uploadStatus === 'uploading') return;
+      this.file = createVirtualBlob(size);
+      this.fileSource = 'simulated';
+      this.uploadStatus = 'idle';
+      this.mergeCert = '';
+      this.replan();
+      this.log.log('info', `已加载模拟大文件 ${formatBytes(size)}`);
+    }
+
+    loadRealFile(file) {
+      if (this.uploadStatus === 'uploading') return;
+      this.file = file;
+      this.fileSource = 'local';
+      this.uploadStatus = 'idle';
+      this.mergeCert = '';
+      this.replan();
+      this.log.log('info', `已选择本地文件：${file.name}`);
+    }
+
+    replan() {
+      if (!this.file) return;
+      this.plan = [];
+      const n = Math.ceil(this.file.size / this.chunkSize);
+      for (let i = 0; i < n; i++) {
+        const start = i * this.chunkSize;
+        const end = Math.min(this.file.size, start + this.chunkSize);
+        this.plan.push({ id: i, start, end });
+      }
+      this.chunkState = this.plan.map(() => STATUS.PENDING);
+      this.chunkHashes.clear();
+      this.chunkMeta.clear();
+      this.stats = { success: 0, instant: 0, retry: 0, failed: 0 };
+      this.updateFileMeta();
+      this.renderMatrix();
+      this.updateStats();
+      this.dom.certArea.textContent = '';
+    }
+
+    updateFileMeta() {
+      if (!this.file) return;
+      const fp = this.fingerprint ? this.fingerprint.slice(0, 16) + '…' : '（上传时计算）';
+      this.dom.fileMeta.innerHTML = `
+        <div><strong>${escapeHtml(this.file.name)}</strong></div>
+        <div>来源：${this.fileSource === 'simulated' ? '模拟发生器' : '真实本地 File API'}</div>
+        <div>大小：${formatBytes(this.file.size)} · 分片 ${this.plan.length} × ${formatBytes(this.chunkSize)}</div>
+        <div>指纹预览：${fp}</div>`;
+    }
+
+    async ensureFingerprint() {
+      if (!this.fingerprint) {
+        this.fingerprint = await fileFingerprint(this.file);
+        this.updateFileMeta();
+      }
+    }
+
+    async seedServer40() {
+      await this.ensureFingerprint();
+      const count = Math.floor(this.plan.length * 0.4);
+      const records = [];
+      for (let i = 0; i < count; i++) {
+        const ch = this.plan[i];
+        const blob = this.file.slice(ch.start, ch.end);
+        const hash = await sha256Hex(blob);
+        records.push([i, hash]);
+        this.chunkState[i] = STATUS.PENDING;
+      }
+      this.server.seedPartial(this.fingerprint, records);
+      this.log.log('success', `服务端已预置 ${count} 个分片（约 40%）供秒传/断点演练`);
+    }
+
+    renderWorkers() {
+      const pool = this.dom.workerPool;
+      pool.innerHTML = '';
+      for (let i = 0; i < 8; i++) {
+        const div = document.createElement('div');
+        div.className = 'worker idle';
+        div.dataset.testid = `worker-slot-${i}`;
+        div.innerHTML = `W${i + 1} · 空闲<div class="bar"><i></i></div><div class="wk-detail" style="color:var(--muted);margin-top:4px">—</div>`;
+        pool.appendChild(div);
+      }
+    }
+
+    updateWorkerUi() {
+      const nodes = this.dom.workerPool.querySelectorAll('.worker');
+      nodes.forEach((node, i) => {
+        const w = this.workers[i];
+        const active = i < this.concurrency;
+        node.style.display = active ? '' : 'none';
+        node.classList.toggle('idle', !w.busy);
+        const bar = node.querySelector('.bar i');
+        const detail = node.querySelector('.wk-detail');
+        if (w.busy) {
+          detail.textContent = `#${w.chunkId} ${w.range} · ${w.speed.toFixed(1)} MB/s · 重试 ${w.retries}`;
+          bar.style.width = `${Math.round(w.progress * 100)}%`;
+        } else {
+          detail.textContent = '—';
+          bar.style.width = '0%';
+        }
+      });
+    }
+
+    renderMatrix() {
+      const m = this.dom.matrix;
+      m.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      for (const ch of this.plan) {
+        const cell = document.createElement('div');
+        cell.className = `cell ${ST_CLASS[this.chunkState[ch.id] || STATUS.PENDING]}`;
+        cell.dataset.chunkId = String(ch.id);
+        cell.title = '';
+        cell.addEventListener('mouseenter', (e) => this.showTooltip(e, ch.id));
+        cell.addEventListener('mousemove', (e) => this.moveTooltip(e));
+        cell.addEventListener('mouseleave', () => this.hideTooltip());
+        cell.addEventListener('click', () => this.manualRetry(ch.id));
+        frag.appendChild(cell);
+      }
+      m.appendChild(frag);
+    }
+
+    patchMatrixCell(id) {
+      const cell = this.dom.matrix.querySelector(`[data-chunk-id="${id}"]`);
+      if (cell) cell.className = `cell ${ST_CLASS[this.chunkState[id]]}`;
+    }
+
+    showTooltip(e, id) {
+      const ch = this.plan[id];
+      const meta = this.chunkMeta.get(id) || {};
+      const h = this.chunkHashes.get(id);
+      this.dom.tooltip.style.display = 'block';
+      this.dom.tooltip.innerHTML = `
+        <strong>分片 #${id}</strong><br/>
+        字节 ${ch.start} – ${ch.end} (${formatBytes(ch.end - ch.start)})<br/>
+        状态：${this.chunkState[id]}<br/>
+        Hash：${h ? h.slice(0, 20) + '…' : '—'}<br/>
+        耗时：${meta.ms != null ? meta.ms + ' ms' : '—'}<br/>
+        重试：${meta.retries ?? 0}`;
+      this.moveTooltip(e);
+    }
+
+    moveTooltip(e) {
+      this.dom.tooltip.style.left = (e.clientX + 12) + 'px';
+      this.dom.tooltip.style.top = (e.clientY + 12) + 'px';
+    }
+
+    hideTooltip() {
+      this.dom.tooltip.style.display = 'none';
+    }
+
+    updateStats() {
+      let success = 0; let instant = 0; let retry = 0; let failed = 0;
+      for (const s of this.chunkState) {
+        if (s === STATUS.SUCCESS) success++;
+        else if (s === STATUS.INSTANT) instant++;
+        else if (s === STATUS.RETRY) retry++;
+        else if (s === STATUS.FAILED) failed++;
+      }
+      this.stats = { success, instant, retry, failed };
+      this.dom.statSuccess.textContent = String(success);
+      this.dom.statInstant.textContent = String(instant);
+      this.dom.statRetry.textContent = String(retry);
+      this.dom.statFailed.textContent = String(failed);
+    }
+
+    progressRatio() {
+      let done = 0;
+      for (const s of this.chunkState) {
+        if (s === STATUS.SUCCESS || s === STATUS.INSTANT) done++;
+      }
+      return this.plan.length ? done / this.plan.length : 0;
+    }
+
+    updateProgressMeta() {
+      const p = (this.progressRatio() * 100).toFixed(1);
+      this.dom.progressMeta.textContent = `状态：${this.uploadStatus} · 总进度 ${p}% · 会话 ${this.sessionId.slice(0, 8) || '—'}`;
+    }
+
+    persist() {
+      if (!this.fingerprint || !this.sessionId) return;
+      const done = [];
+      for (let i = 0; i < this.chunkState.length; i++) {
+        if (this.chunkState[i] === STATUS.SUCCESS || this.chunkState[i] === STATUS.INSTANT) done.push(i);
+      }
+      const payload = {
+        fingerprint: this.fingerprint,
+        fileName: this.file.name,
+        fileSize: this.file.size,
+        fileSource: this.fileSource,
+        virtualSeed: this.file._seed,
+        chunkSize: this.chunkSize,
+        sessionId: this.sessionId,
+        completed: done,
+        concurrency: this.concurrency,
+        uploadStatus: this.uploadStatus,
+      };
+      try { localStorage.setItem(LS_KEY, JSON.stringify(payload)); } catch (_) { /* ignore */ }
+    }
+
+    async restoreFromStorage() {
+      const raw = localStorage.getItem(LS_KEY);
+      if (!raw) {
+        this.log.log('warn', '无已保存的断点会话');
+        return;
+      }
+      let data;
+      try { data = JSON.parse(raw); } catch {
+        this.log.log('error', 'localStorage 会话损坏');
+        return;
+      }
+      if (data.fileSource === 'simulated') {
+        this.file = createVirtualBlob(data.fileSize, data.virtualSeed ?? 0xc0de55);
+        this.fileSource = 'simulated';
+      } else {
+        this.log.log('warn', '本地真实文件需重新选择；已恢复分片位图元数据');
+      }
+      this.chunkSize = data.chunkSize;
+      this.dom.chunkSelect.value = String(this.chunkSize);
+      this.fingerprint = data.fingerprint;
+      this.sessionId = data.sessionId;
+      this.replan();
+      for (const idx of data.completed || []) {
+        if (idx < this.chunkState.length) this.chunkState[idx] = STATUS.SUCCESS;
+      }
+      this.renderMatrix();
+      this.updateStats();
+      this.updateFileMeta();
+      this.log.log('success', `已从 localStorage 恢复 ${(data.completed || []).length} 个已完成分片`);
+    }
+
+    exportLog() {
+      const text = this.log.exportText();
+      const blob = new Blob([text], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `cru-log-${Date.now()}.txt`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      this.log.log('info', '日志已导出');
+    }
+
+    pauseUpload() {
+      if (this.uploadStatus !== 'uploading') return;
+      this.paused = true;
+      this.uploadStatus = 'paused';
+      this.persist();
+      this.log.log('warn', '上传已暂停');
+      this.updateProgressMeta();
+    }
+
+    resumeUpload() {
+      if (this.uploadStatus !== 'paused') return;
+      this.paused = false;
+      this.uploadStatus = 'uploading';
+      this.signalPool();
+      this.log.log('info', '上传继续');
+      this.updateProgressMeta();
+    }
+
+    cancelUpload() {
+      this.cancelled = true;
+      this.uploadStatus = 'cancelled';
+      this.log.log('warn', '上传已取消');
+      this.updateProgressMeta();
+    }
+
+    toggleOffline() {
+      this.offline = !this.offline;
+      this.dom.btnOffline.textContent = this.offline ? '恢复网络' : '断网';
+      this.dom.btnOffline.classList.toggle('danger', this.offline);
+      this.log.log(this.offline ? 'error' : 'success', this.offline ? '网络已断开（故障注入）' : '网络已恢复');
+    }
+
+    async startUpload() {
+      if (!this.file || this.uploadStatus === 'uploading') return;
+      if (this.uploadStatus === 'done' && this.allDone()) {
+        this.log.log('info', '已全部完成，忽略重复开始');
+        return;
+      }
+      await this.ensureFingerprint();
+      this.sessionId = crypto.randomUUID();
+      this.cancelled = false;
+      this.paused = false;
+      this.uploadStatus = 'uploading';
+      this.mergeCert = '';
+      this.dom.mergeBanner.classList.remove('show');
+      this.dom.certArea.textContent = '';
+      this.bytesUploadedSession = 0;
+      this.chartSamples = [];
+      this.log.log('info', '开始分片上传', { chunks: this.plan.length, concurrency: this.concurrency });
+      this.persist();
+      this.poolGen = 0;
+      this.signalPool();
+    }
+
+    signalPool() {
+      this.poolGen++;
+      const gen = this.poolGen;
+      for (let w = 0; w < this.concurrency; w++) {
+        this.runWorker(w, gen);
+      }
+    }
+
+    async runWorker(slot, gen) {
+      while (gen === this.poolGen && !this.cancelled && this.uploadStatus === 'uploading') {
+        if (this.paused || this.offline) {
+          await sleep(120);
+          continue;
+        }
+        const id = this.pickNextChunk();
+        if (id === -1) {
+          if (this.allDone()) {
+            await this.finishMerge();
+            return;
+          }
+          await sleep(80);
+          continue;
+        }
+        await this.processChunk(slot, id);
+      }
+      this.workers[slot].busy = false;
+      this.updateWorkerUi();
+    }
+
+    pickNextChunk() {
+      const now = Date.now();
+      for (let i = 0; i < this.chunkState.length; i++) {
+        const s = this.chunkState[i];
+        if (s === STATUS.PENDING) return i;
+        if (s === STATUS.RETRY) {
+          const until = this.retryTimers.get(i) || 0;
+          if (until <= now) return i;
+        }
+      }
+      return -1;
+    }
+
+    allDone() {
+      return this.chunkState.every((s) => s === STATUS.SUCCESS || s === STATUS.INSTANT);
+    }
+
+    async processChunk(slot, id) {
+      const ch = this.plan[id];
+      const worker = this.workers[slot];
+      worker.busy = true;
+      worker.chunkId = id;
+      worker.range = `${ch.start}-${ch.end}`;
+      worker.progress = 0;
+      worker.speed = 0;
+      const meta = this.chunkMeta.get(id) || { retries: 0 };
+      worker.retries = meta.retries;
+      this.updateWorkerUi();
+
+      const t0 = performance.now();
+      this.chunkState[id] = STATUS.HASHING;
+      this.patchMatrixCell(id);
+
+      const blob = this.file.slice(ch.start, ch.end);
+      const hash = await sha256Hex(blob);
+      this.chunkHashes.set(id, hash);
+
+      if (this.server.checkInstant(this.fingerprint, id, hash)) {
+        this.chunkState[id] = STATUS.INSTANT;
+        this.server.storeChunk(this.sessionId, this.fingerprint, id, hash);
+        meta.ms = Math.round(performance.now() - t0);
+        this.chunkMeta.set(id, meta);
+        this.patchMatrixCell(id);
+        this.updateStats();
+        this.updateProgressMeta();
+        this.persist();
+        this.log.log('info', `分片 #${id} 秒传命中`);
+        worker.busy = false;
+        this.updateWorkerUi();
+        return;
+      }
+
+      this.chunkState[id] = STATUS.UPLOADING;
+      this.patchMatrixCell(id);
+
+      try {
+        await this.simulateTransfer(blob, (p, speed) => {
+          worker.progress = p;
+          worker.speed = speed;
+          this.updateWorkerUi();
+        });
+        if (this.cancelled) return;
+        this.server.storeChunk(this.sessionId, this.fingerprint, id, hash);
+        this.chunkState[id] = STATUS.SUCCESS;
+        meta.ms = Math.round(performance.now() - t0);
+        this.chunkMeta.set(id, meta);
+        this.recordThroughput(blob.size);
+        this.patchMatrixCell(id);
+        this.updateStats();
+        this.updateProgressMeta();
+        this.persist();
+        this.log.log('info', `分片 #${id} 上传成功`);
+      } catch (err) {
+        meta.retries = (meta.retries || 0) + 1;
+        this.chunkMeta.set(id, meta);
+        worker.retries = meta.retries;
+        if (meta.retries > this.maxRetries) {
+          this.chunkState[id] = STATUS.FAILED;
+          this.log.log('error', `分片 #${id} 彻底失败`, { err: String(err) });
+        } else {
+          this.chunkState[id] = STATUS.RETRY;
+          this.stats.retry++;
+          const delay = 1000 * Math.pow(2, meta.retries - 1);
+          this.retryTimers.set(id, Date.now() + delay);
+          this.backoffUntil = Date.now() + delay;
+          this.dom.backoffDisplay.textContent = `指数退避：分片 #${id} ${delay / 1000}s 后重试 (${meta.retries}/${this.maxRetries})`;
+          this.log.log('warn', `分片 #${id} 失败，${delay}ms 后退避重试`, { attempt: meta.retries });
+        }
+        this.patchMatrixCell(id);
+        this.updateStats();
+      }
+      worker.busy = false;
+      this.updateWorkerUi();
+    }
+
+    async simulateTransfer(blob, onProgress) {
+      if (this.offline) throw new Error('network offline');
+      const size = blob.size;
+      const bytesPerSec = this.bandwidthMBps * 1048576;
+      let sent = 0;
+      const chunk = Math.max(32768, Math.floor(bytesPerSec / 30));
+      while (sent < size) {
+        if (this.cancelled) throw new Error('cancelled');
+        if (this.paused) { await sleep(80); continue; }
+        if (this.offline) throw new Error('network offline');
+        if (this.errorRate > 0 && Math.random() * 100 < this.errorRate) {
+          throw new Error('502 simulated');
+        }
+        const step = Math.min(chunk, size - sent);
+        sent += step;
+        const speed = bytesPerSec / 1048576;
+        onProgress(sent / size, speed);
+        await sleep((step / bytesPerSec) * 1000);
+      }
+    }
+
+    recordThroughput(bytes) {
+      this.bytesUploadedSession += bytes;
+      const now = performance.now();
+      if (!this._lastChartT) this._lastChartT = now;
+      const dt = (now - this._lastChartT) / 1000;
+      if (dt >= 0.25) {
+        const mbps = (bytes / 1048576) / dt;
+        this.chartSamples.push({ t: now, mbps, progress: this.progressRatio() });
+        if (this.chartSamples.length > 240) this.chartSamples.shift();
+        this._lastChartT = now;
+      }
+    }
+
+    async finishMerge() {
+      if (this.uploadStatus === 'merging' || this.uploadStatus === 'done') return;
+      if (!this.allDone()) return;
+      this.uploadStatus = 'merging';
+      this.dom.mergeBanner.classList.add('show');
+      this.log.log('info', '进入 Merge & Verify 阶段');
+      await sleep(this._harnessMode ? 30 : 400);
+      try {
+        const cert = await this.server.mergeVerify(this.sessionId, this.plan, this.chunkHashes);
+        this.mergeCert = cert;
+        this.uploadStatus = 'done';
+        this.dom.certArea.textContent = `落盘凭证 SHA-256: ${cert}`;
+        this.log.log('success', '合并校验完成', { cert: cert.slice(0, 24) });
+      } catch (e) {
+        this.uploadStatus = 'error';
+        this.log.log('error', '合并校验失败', { e: String(e) });
+      }
+      this.dom.mergeBanner.classList.remove('show');
+      this.updateProgressMeta();
+      this.persist();
+    }
+
+    manualRetry(id) {
+      if (this.chunkState[id] !== STATUS.FAILED && this.chunkState[id] !== STATUS.RETRY) return;
+      this.chunkState[id] = STATUS.PENDING;
+      this.retryTimers.delete(id);
+      const meta = this.chunkMeta.get(id) || { retries: 0 };
+      meta.retries = 0;
+      this.chunkMeta.set(id, meta);
+      this.patchMatrixCell(id);
+      this.log.log('info', `手动重传分片 #${id}`);
+      if (this.uploadStatus === 'uploading' || this.uploadStatus === 'paused') {
+        this.signalPool();
+      }
+    }
+
+    loopChart() {
+      const ctx = this.dom.chart.getContext('2d');
+      const draw = () => {
+        const w = this.dom.chart.width;
+        const h = this.dom.chart.height;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(255,255,255,0.04)';
+        ctx.fillRect(0, 0, w, h);
+        if (this.chartSamples.length < 2) {
+          ctx.fillStyle = '#8b9cb8';
+          ctx.font = '11px sans-serif';
+          ctx.fillText('吞吐 MB/s（蓝）与总进度（绿）', 10, 20);
+        } else {
+          const maxMb = Math.max(1, ...this.chartSamples.map((s) => s.mbps));
+          ctx.strokeStyle = 'rgba(61,158,255,0.9)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          this.chartSamples.forEach((s, i) => {
+            const x = (i / (this.chartSamples.length - 1)) * (w - 20) + 10;
+            const y = h - 10 - (s.mbps / maxMb) * (h - 24);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(52,211,153,0.25)';
+          ctx.beginPath();
+          this.chartSamples.forEach((s, i) => {
+            const x = (i / (this.chartSamples.length - 1)) * (w - 20) + 10;
+            const y = h - 10 - s.progress * (h - 24);
+            if (i === 0) ctx.moveTo(x, h - 10);
+            ctx.lineTo(x, y);
+          });
+          const lastX = (this.chartSamples.length - 1) / (this.chartSamples.length - 1) * (w - 20) + 10;
+          ctx.lineTo(lastX, h - 10);
+          ctx.closePath();
+          ctx.fill();
+        }
+        requestAnimationFrame(draw);
+      };
+      requestAnimationFrame(draw);
+    }
+
+    getState() {
+      return {
+        phase: this.phase,
+        ready: this.ready,
+        file: {
+          name: this.file?.name,
+          size: this.file?.size ?? 0,
+          source: this.fileSource,
+        },
+        chunkSize: this.chunkSize,
+        plannedChunks: this.plan.length,
+        uploadStatus: this.uploadStatus,
+        progress: this.progressRatio(),
+        stats: { ...this.stats },
+        concurrency: this.concurrency,
+        offline: this.offline,
+        mergeCert: this.mergeCert,
+        fingerprint: this.fingerprint,
+      };
+    }
+
+    async runHarness(opts = {}) {
+      this._harnessMode = true;
+      const size = opts.size ?? 4 * 1048576;
+      const chunkSize = opts.chunkSize ?? 1048576;
+      this.loadSimulated(size);
+      this.chunkSize = chunkSize;
+      this.dom.chunkSelect.value = String(chunkSize);
+      this.replan();
+      if (opts.seed40Percent) await this.seedServer40();
+      this.concurrency = opts.concurrency ?? 2;
+      this.dom.concurrency.value = String(this.concurrency);
+      this.dom.concurrencyLabel.textContent = String(this.concurrency);
+      this.bandwidthMBps = opts.bandwidthMBps ?? 200;
+      this.dom.bandwidth.value = String(this.bandwidthMBps);
+      this.errorRate = opts.errorRate ?? 0;
+      this.dom.errorRate.value = String(this.errorRate);
+      this.maxRetries = opts.maxRetries ?? 5;
+      await this.startUpload();
+      const deadline = Date.now() + (opts.timeoutMs ?? 90000);
+      while (Date.now() < deadline) {
+        const st = this.getState();
+        if (st.uploadStatus === 'done' || st.uploadStatus === 'error' || st.uploadStatus === 'cancelled') break;
+        await sleep(50);
+      }
+      this._harnessMode = false;
+      return this.getState();
+    }
+  }
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  const app = new UploaderApp();
+  window.__CRU__ = {
+    ready: true,
+    get phase() { return app.phase; },
+    getState: () => app.getState(),
+    runHarness: (o) => app.runHarness(o),
+    retryChunk: (id) => app.manualRetry(id),
+    _app: app,
+  };
+})();
+  </script>
+</body>
+</html>

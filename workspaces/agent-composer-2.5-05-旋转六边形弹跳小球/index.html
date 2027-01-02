@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>旋转正七边形弹跳小球</title>
+  <style>
+    :root {
+      --bg: #050810;
+      --panel: rgba(10, 18, 36, 0.82);
+      --border: rgba(80, 140, 255, 0.22);
+      --text: #e8f0ff;
+      --muted: #8ba3c7;
+      --accent: #3b9eff;
+      --glow: #22d3ee;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: radial-gradient(ellipse at 50% 40%, #0c1630 0%, var(--bg) 55%, #02040a 100%);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    #app { position: relative; width: 100%; height: 100%; }
+    #canvas { display: block; width: 100%; height: 100%; }
+    #controls {
+      position: absolute; top: 12px; left: 12px; right: 12px;
+      display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+      padding: 12px 16px; border-radius: 12px;
+      background: var(--panel); border: 1px solid var(--border);
+      backdrop-filter: blur(8px); z-index: 10;
+      font-size: 13px;
+    }
+    #controls label { display: flex; align-items: center; gap: 8px; color: var(--muted); white-space: nowrap; }
+    #controls input[type="range"] { width: 110px; accent-color: var(--accent); }
+    button {
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: rgba(30, 50, 90, 0.6); color: var(--text); cursor: pointer;
+    }
+    button:hover { border-color: var(--glow); }
+    button.primary { background: rgba(34, 150, 255, 0.25); }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="canvas"></canvas>
+      <div id="controls">
+        <label>旋转 ω <input type="range" id="omega-slider" min="-8" max="8" step="0.05" value="1.2" /></label>
+        <button type="button" id="pause-btn">暂停</button>
+        <label>重力 <input type="range" id="gravity-slider" min="0" max="2000" step="10" value="900" /></label>
+        <label>弹性 <input type="range" id="restitution-slider" min="0.2" max="1" step="0.02" value="0.92" /></label>
+        <label>球数 <input type="range" id="count-slider" min="1" max="20" step="1" value="10" /></label>
+        <button type="button" id="reset-btn" class="primary">重置</button>
+      </div>
+  </div>
+  <script>
+(() => {
+  'use strict';
+
+  const Physics = {
+    SIDES: 7,
+    SUBSTEPS: 8,
+
+    getHeptagonVertices(cx, cy, radius, angle) {
+      const verts = [];
+      for (let i = 0; i < this.SIDES; i++) {
+        const a = angle + (i * 2 * Math.PI) / this.SIDES - Math.PI / 2;
+        verts.push({ x: cx + radius * Math.cos(a), y: cy + radius * Math.sin(a) });
+      }
+      return verts;
+    },
+
+    closestPointOnSegment(px, py, ax, ay, bx, by) {
+      const abx = bx - ax;
+      const aby = by - ay;
+      const lenSq = abx * abx + aby * aby + 1e-12;
+      let t = ((px - ax) * abx + (py - ay) * aby) / lenSq;
+      t = Math.max(0, Math.min(1, t));
+      return { x: ax + t * abx, y: ay + t * aby, t };
+    },
+
+    inwardNormal(ax, ay, bx, by, cx, cy) {
+      const edx = bx - ax;
+      const edy = by - ay;
+      let nx = -edy;
+      let ny = edx;
+      const len = Math.hypot(nx, ny) || 1;
+      nx /= len;
+      ny /= len;
+      const mx = (ax + bx) * 0.5;
+      const my = (ay + by) * 0.5;
+      const toCenterX = cx - mx;
+      const toCenterY = cy - my;
+      if (nx * toCenterX + ny * toCenterY < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      return { x: nx, y: ny };
+    },
+
+    wallVelocityAt(cx, cy, omega, px, py) {
+      const rx = px - cx;
+      const ry = py - cy;
+      return { x: -omega * ry, y: omega * rx };
+    },
+
+    pointInPolygon(px, py, verts) {
+      let inside = false;
+      for (let i = 0, j = verts.length - 1; i < verts.length; j = i++) {
+        const xi = verts[i].x, yi = verts[i].y;
+        const xj = verts[j].x, yj = verts[j].y;
+        const intersect = (yi > py) !== (yj > py)
+          && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    },
+
+    resolveWallCollisions(ball, verts, cx, cy, omega, restitution, friction) {
+      const r = ball.radius;
+      let hit = false;
+      for (let i = 0; i < verts.length; i++) {
+        const a = verts[i];
+        const b = verts[(i + 1) % verts.length];
+        const cp = this.closestPointOnSegment(ball.x, ball.y, a.x, a.y, b.x, b.y);
+        let nx = ball.x - cp.x;
+        let ny = ball.y - cp.y;
+        let dist = Math.hypot(nx, ny);
+        if (dist < 1e-8) {
+          const n = this.inwardNormal(a.x, a.y, b.x, b.y, cx, cy);
+          nx = n.x;
+          ny = n.y;
+          dist = 0;
+        } else {
+          nx /= dist;
+          ny /= dist;
+        }
+        const pen = r - dist;
+        if (pen > 0) {
+          ball.x += nx * pen;
+          ball.y += ny * pen;
+          const vw = this.wallVelocityAt(cx, cy, omega, cp.x, cp.y);
+          const rvx = ball.vx - vw.x;
+          const rvy = ball.vy - vw.y;
+          const vn = rvx * nx + rvy * ny;
+          if (vn < 0) {
+            const bounce = -(1 + restitution) * vn;
+            ball.vx += bounce * nx;
+            ball.vy += bounce * ny;
+            const tx = -ny;
+            const ty = nx;
+            const vt = (ball.vx - vw.x) * tx + (ball.vy - vw.y) * ty;
+            const frictionImpulse = -vt * Math.min(1, friction);
+            ball.vx += frictionImpulse * tx;
+            ball.vy += frictionImpulse * ty;
+            const dv = frictionImpulse / ball.radius;
+            ball.omega += dv * 0.35;
+            hit = true;
+          }
+        }
+      }
+      return hit;
+    },
+
+    resolveBallPair(b1, b2, restitution) {
+      const dx = b2.x - b1.x;
+      const dy = b2.y - b1.y;
+      const dist = Math.hypot(dx, dy);
+      const minDist = b1.radius + b2.radius;
+      if (dist >= minDist || dist < 1e-8) return false;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const pen = minDist - dist;
+      const totalMass = b1.mass + b2.mass;
+      b1.x -= nx * pen * (b2.mass / totalMass);
+      b1.y -= ny * pen * (b2.mass / totalMass);
+      b2.x += nx * pen * (b1.mass / totalMass);
+      b2.y += ny * pen * (b1.mass / totalMass);
+      const rvx = b2.vx - b1.vx;
+      const rvy = b2.vy - b1.vy;
+      const vn = rvx * nx + rvy * ny;
+      if (vn >= 0) return true;
+      const e = restitution;
+      const j = (-(1 + e) * vn) / (1 / b1.mass + 1 / b2.mass);
+      const ix = j * nx;
+      const iy = j * ny;
+      b1.vx -= ix / b1.mass;
+      b1.vy -= iy / b1.mass;
+      b2.vx += ix / b2.mass;
+      b2.vy += iy / b2.mass;
+      const tx = -ny;
+      const ty = nx;
+      const vt = rvx * tx + rvy * ty;
+      const friction = -vt * 0.15;
+      b1.vx -= friction * tx / b1.mass;
+      b1.vy -= friction * ty / b1.mass;
+      b2.vx += friction * tx / b2.mass;
+      b2.vy += friction * ty / b2.mass;
+      b1.omega += friction / b1.radius * 0.2;
+      b2.omega -= friction / b2.radius * 0.2;
+      return true;
+    },
+
+    stepSimulation(state, params, dt) {
+      const subDt = dt / this.SUBSTEPS;
+      const { cx, cy, radius } = state.container;
+      for (let s = 0; s < this.SUBSTEPS; s++) {
+        for (const ball of state.balls) {
+          ball.vy += params.gravity * subDt;
+          ball.x += ball.vx * subDt;
+          ball.y += ball.vy * subDt;
+        }
+        const verts = this.getHeptagonVertices(cx, cy, radius, state.container.angle);
+        for (const ball of state.balls) {
+          if (this.resolveWallCollisions(ball, verts, cx, cy, state.container.omega, params.restitution, params.friction)) {
+            state.wallFlash = Math.max(state.wallFlash, 0.35);
+          }
+        }
+        for (let i = 0; i < state.balls.length; i++) {
+          for (let j = i + 1; j < state.balls.length; j++) {
+            this.resolveBallPair(state.balls[i], state.balls[j], params.restitution);
+          }
+        }
+        state.container.angle += state.container.omega * subDt;
+      }
+      if (state.wallFlash > 0) state.wallFlash = Math.max(0, state.wallFlash - dt);
+    },
+  };
+
+  const BALL_COLORS = [
+    '#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#38d9a9',
+    '#4dabf7', '#748ffc', '#da77f2', '#f783ac', '#e599f7',
+  ];
+
+  function makeBall(id, x, y, radius) {
+    return {
+      id,
+      x, y,
+      vx: (Math.random() - 0.5) * 120,
+      vy: (Math.random() - 0.5) * 80,
+      radius,
+      mass: radius * radius,
+      omega: 0,
+      color: BALL_COLORS[(id - 1) % BALL_COLORS.length],
+      trail: [],
+    };
+  }
+
+  function spawnBalls(count, cx, cy, hexR, ballR) {
+    const balls = [];
+    const maxAttempts = count * 80;
+    let attempts = 0;
+    while (balls.length < count && attempts < maxAttempts) {
+      attempts++;
+      const ang = Math.random() * Math.PI * 2;
+      const dist = Math.random() * (hexR - ballR - 18);
+      const x = cx + Math.cos(ang) * dist;
+      const y = cy + Math.sin(ang) * dist;
+      const verts = Physics.getHeptagonVertices(cx, cy, hexR, 0);
+      let ok = Physics.pointInPolygon(x, y, verts);
+      if (!ok) continue;
+      for (const b of balls) {
+        if (Math.hypot(b.x - x, b.y - y) < b.radius + ballR + 4) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) balls.push(makeBall(balls.length + 1, x, y, ballR));
+    }
+    return balls;
+  }
+
+  class HexBounceSim {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.params = { gravity: 900, restitution: 0.92, friction: 0.4, ballCount: 10 };
+      this.state = {
+        container: { cx: 0, cy: 0, radius: 220, angle: 0, omega: 1.2 },
+        balls: [],
+        wallFlash: 0,
+      };
+      this.paused = false;
+      this.lastTs = 0;
+      this.resize();
+      this.resetBalls();
+    }
+
+    resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = this.canvas.clientWidth;
+      const h = this.canvas.clientHeight;
+      this.canvas.width = Math.floor(w * dpr);
+      this.canvas.height = Math.floor(h * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.state.container.cx = w * 0.5;
+      this.state.container.cy = h * 0.52;
+      this.state.container.radius = Math.min(w, h) * 0.36;
+    }
+
+    integrateContainer(dt) {
+      this.state.container.angle += this.state.container.omega * dt;
+    }
+
+    resetBalls() {
+      const { cx, cy, radius } = this.state.container;
+      const ballR = Math.max(10, radius * 0.055);
+      this.state.balls = spawnBalls(this.params.ballCount, cx, cy, radius, ballR);
+      for (let i = 0; i < this.state.balls.length; i++) {
+        this.state.balls[i].id = i + 1;
+        this.state.balls[i].color = BALL_COLORS[i % BALL_COLORS.length];
+      }
+    }
+
+    addBallAt(x, y) {
+      const { cx, cy, radius } = this.state.container;
+      const ballR = Math.max(10, radius * 0.055);
+      const verts = Physics.getHeptagonVertices(cx, cy, radius, this.state.container.angle);
+      if (!Physics.pointInPolygon(x, y, verts)) return;
+      for (const b of this.state.balls) {
+        if (Math.hypot(b.x - x, b.y - y) < b.radius + ballR + 2) return;
+      }
+      const ball = makeBall(this.state.balls.length + 1, x, y, ballR);
+      this.state.balls.push(ball);
+    }
+
+    tick(dt) {
+      if (!this.paused) {
+        Physics.stepSimulation(this.state, this.params, dt);
+      }
+      for (const ball of this.state.balls) {
+        ball.trail.push({ x: ball.x, y: ball.y });
+        if (ball.trail.length > 18) ball.trail.shift();
+        ball.labelAngle = (ball.labelAngle || 0) + ball.omega * dt;
+      }
+    }
+
+    draw() {
+      const ctx = this.ctx;
+      const w = this.canvas.clientWidth;
+      const h = this.canvas.clientHeight;
+      ctx.clearRect(0, 0, w, h);
+
+      const gridGrad = ctx.createRadialGradient(w * 0.5, h * 0.45, 0, w * 0.5, h * 0.5, Math.max(w, h));
+      gridGrad.addColorStop(0, 'rgba(20, 40, 80, 0.35)');
+      gridGrad.addColorStop(1, 'rgba(2, 4, 10, 0)');
+      ctx.fillStyle = gridGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      const { cx, cy, radius, angle } = this.state.container;
+      const verts = Physics.getHeptagonVertices(cx, cy, radius, angle);
+      const flash = this.state.wallFlash;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(verts[0].x, verts[0].y);
+      for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
+      ctx.closePath();
+      ctx.strokeStyle = `rgba(60, 180, 255, ${0.55 + flash * 0.45})`;
+      ctx.lineWidth = 3 + flash * 2;
+      ctx.shadowColor = `rgba(34, 211, 238, ${0.3 + flash})`;
+      ctx.shadowBlur = 12 + flash * 20;
+      ctx.stroke();
+      ctx.restore();
+
+      for (const ball of this.state.balls) {
+        if (ball.trail.length > 1) {
+          ctx.beginPath();
+          ctx.moveTo(ball.trail[0].x, ball.trail[0].y);
+          for (let i = 1; i < ball.trail.length; i++) ctx.lineTo(ball.trail[i].x, ball.trail[i].y);
+          ctx.strokeStyle = ball.color + '55';
+          ctx.lineWidth = ball.radius * 0.9;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+        ctx.fillStyle = ball.color;
+        ctx.shadowColor = ball.color;
+        ctx.shadowBlur = 14;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.save();
+        ctx.translate(ball.x, ball.y);
+        ctx.rotate(ball.labelAngle || 0);
+        ctx.fillStyle = '#0a1020';
+        ctx.font = `bold ${Math.round(ball.radius * 0.95)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(ball.id), 0, 1);
+        ctx.restore();
+      }
+    }
+
+    loop(ts) {
+      if (!this.lastTs) this.lastTs = ts;
+      let dt = Math.min(0.033, (ts - this.lastTs) / 1000);
+      this.lastTs = ts;
+      this.tick(dt);
+      this.draw();
+      requestAnimationFrame((t) => this.loop(t));
+    }
+
+    start() {
+      requestAnimationFrame((t) => this.loop(t));
+    }
+  }
+
+  const canvas = document.getElementById('canvas');
+  const sim = new HexBounceSim(canvas);
+  sim.start();
+
+  const omegaSlider = document.getElementById('omega-slider');
+  const gravitySlider = document.getElementById('gravity-slider');
+  const restSlider = document.getElementById('restitution-slider');
+  const countSlider = document.getElementById('count-slider');
+  const pauseBtn = document.getElementById('pause-btn');
+  const resetBtn = document.getElementById('reset-btn');
+
+  omegaSlider.addEventListener('input', () => {
+    sim.state.container.omega = parseFloat(omegaSlider.value);
+  });
+  gravitySlider.addEventListener('input', () => {
+    sim.params.gravity = parseFloat(gravitySlider.value);
+  });
+  restSlider.addEventListener('input', () => {
+    sim.params.restitution = parseFloat(restSlider.value);
+  });
+  countSlider.addEventListener('input', () => {
+    sim.params.ballCount = parseInt(countSlider.value, 10);
+    sim.resetBalls();
+  });
+  pauseBtn.addEventListener('click', () => {
+    sim.paused = !sim.paused;
+    pauseBtn.textContent = sim.paused ? '继续' : '暂停';
+  });
+  resetBtn.addEventListener('click', () => {
+    sim.state.container.angle = 0;
+    sim.resetBalls();
+  });
+  canvas.addEventListener('click', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    sim.addBallAt(e.clientX - rect.left, e.clientY - rect.top);
+  });
+  window.addEventListener('resize', () => sim.resize());
+
+  window.Physics = Physics;
+  window.HexBounceSim = HexBounceSim;
+  window.sim = sim;
+})();
+  </script>
+</body>
+</html>

@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NodeFlow Studio — 节点连线式图像滤镜画布</title>
+  <style>
+    :root {
+      --bg: #0d0f14;
+      --panel: #151820;
+      --panel2: #1c212c;
+      --border: #2a3142;
+      --text: #e8ecf4;
+      --muted: #8b95a8;
+      --accent: #4cc9f0;
+      --port-float: #4dabf7;
+      --port-image: #22d3ee;
+      --port-color: #facc15;
+      --wire-glow: rgba(76, 201, 240, 0.55);
+      --node-w: 240px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
+    #app { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: 1fr; height: 100%; }
+    aside#sidebar {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 20;
+    }
+    aside h1 { font-size: 14px; font-weight: 600; letter-spacing: 0.04em; color: var(--accent); }
+    aside .hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--panel2);
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      text-align: left;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .section-title { font-size: 11px; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
+    #canvas-wrap {
+      position: relative;
+      overflow: hidden;
+      cursor: grab;
+      background: #0a0c10;
+    }
+    #canvas-wrap.panning { cursor: grabbing; }
+    #canvas-wrap.space-pan { cursor: grab; }
+    #grid-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    #edges-svg {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      overflow: visible; pointer-events: none;
+    }
+    #edges-svg path.wire { pointer-events: stroke; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <h1>NodeFlow Studio</h1>
+      <p class="hint">滚轮缩放 · 中键/空格+拖动画布 · 拖标题移动节点 · 从输出拖线到输入</p>
+      <div class="section-title">节点库</div>
+      <div id="node-palette"></div>
+      <div class="section-title">管线</div>
+      <div class="btn-row" id="preset-btns"></div>
+      <div class="btn-row">
+        <button type="button" class="btn" id="btn-auto-layout">自动整理布局</button>
+        <button type="button" class="btn" id="btn-clear">清空画布</button>
+      </div>
+    </aside>
+    <main id="canvas-wrap" tabindex="0">
+      <canvas id="grid-canvas"></canvas>
+      <svg id="edges-svg"><defs id="edge-defs"></defs><g id="edges-g"></g></svg>
+      <div id="nodes-layer"></div>
+    </main>
+  </div>
+  <div id="context-menu" hidden></div>
+  <script>
+  (function () {
+    'use strict';
+
+    const W = 512, H = 512;
+    const PORT = { FLOAT: 'float', IMAGE: 'image', COLOR: 'color' };
+    const portColor = { float: 'var(--port-float)', image: 'var(--port-image)', color: 'var(--port-color)' };
+
+    const state = {
+      nodes: new Map(),
+      edges: [],
+      nextId: 1,
+      selectedNodeId: null,
+      viewport: { x: 0, y: 0, scale: 1 },
+      panning: false,
+      panStart: null,
+      spaceDown: false,
+      wireDrag: null,
+      outputs: new Map(),
+    };
+
+    const canvasWrap = document.getElementById('canvas-wrap');
+    const gridCanvas = document.getElementById('grid-canvas');
+    const gctx = gridCanvas.getContext('2d');
+    const nodesLayer = document.getElementById('nodes-layer');
+    const edgesG = document.getElementById('edges-g');
+    const edgeDefs = document.getElementById('edge-defs');
+    const nodePalette = document.getElementById('node-palette');
+    const presetBtns = document.getElementById('preset-btns');
+    const contextMenu = document.getElementById('context-menu');
+
+    function uid() { return 'n' + state.nextId++; }
+
+    function worldToScreen(x, y) {
+      const v = state.viewport;
+      return { x: x * v.scale + v.x, y: y * v.scale + v.y };
+    }
+    function screenToWorld(x, y) {
+      const v = state.viewport;
+      return { x: (x - v.x) / v.scale, y: (y - v.y) / v.scale };
+    }
+
+    function drawGrid() {
+      const rect = canvasWrap.getBoundingClientRect();
+      const dpr = devicePixelRatio || 1;
+      gridCanvas.width = rect.width * dpr;
+      gridCanvas.height = rect.height * dpr;
+      gridCanvas.style.width = rect.width + 'px';
+      gridCanvas.style.height = rect.height + 'px';
+      gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      gctx.fillStyle = '#0a0c10';
+      gctx.fillRect(0, 0, rect.width, rect.height);
+      const v = state.viewport;
+      const minor = 20 * v.scale;
+      const major = 100 * v.scale;
+      const ox = ((v.x % major) + major) % major;
+      const oy = ((v.y % major) + major) % major;
+      gctx.strokeStyle = 'rgba(42, 49, 66, 0.6)';
+      gctx.lineWidth = 1;
+      for (let x = ox; x < rect.width; x += minor) {
+        gctx.beginPath();
+        gctx.moveTo(x, 0);
+        gctx.lineTo(x, rect.height);
+        gctx.stroke();
+      }
+      for (let y = oy; y < rect.height; y += minor) {
+        gctx.beginPath();
+        gctx.moveTo(0, y);
+        gctx.lineTo(rect.width, y);
+        gctx.stroke();
+      }
+      gctx.strokeStyle = 'rgba(76, 201, 240, 0.12)';
+      for (let x = ox; x < rect.width; x += major) {
+        gctx.beginPath();
+        gctx.moveTo(x, 0);
+        gctx.lineTo(x, rect.height);
+        gctx.stroke();
+      }
+      for (let y = oy; y < rect.height; y += major) {
+        gctx.beginPath();
+        gctx.moveTo(0, y);
+        gctx.lineTo(rect.width, y);
+        gctx.stroke();
+      }
+    }
+
+    /* ---------- Node registry (filled in later phases) ---------- */
+    const nodeTypes = {};
+
+    function registerNode(type, def) {
+      nodeTypes[type] = def;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn';
+      b.textContent = def.title;
+      b.addEventListener('click', () => addNode(type, screenToWorld(canvasWrap.clientWidth / 2, canvasWrap.clientHeight / 2)));
+      nodePalette.appendChild(b);
+    }
+
+    function addNode(type, pos, params) {
+      const def = nodeTypes[type];
+      if (!def) return null;
+      const id = uid();
+      const node = {
+        id, type, title: def.title,
+        x: pos.x - 120, y: pos.y - 40,
+        params: { ...def.defaultParams, ...params },
+        inputs: def.inputs.map((p) => ({ ...p, id: p.key })),
+        outputs: def.outputs.map((p) => ({ ...p, id: p.key })),
+      };
+      state.nodes.set(id, node);
+      mountNodeEl(node);
+      scheduleEval();
+      return id;
+    }
+
+    const nodeStyles = document.createElement('style');
+    nodeStyles.textContent = `
+      #nodes-layer { position: absolute; inset: 0; pointer-events: none; }
+      .nf-node {
+        position: absolute;
+        width: var(--node-w);
+        background: linear-gradient(145deg, #1a1f2a, #12151c);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+        pointer-events: auto;
+        user-select: none;
+      }
+      .nf-node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(0,0,0,0.45); }
+      .nf-head {
+        padding: 8px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: move;
+        border-bottom: 1px solid var(--border);
+        background: rgba(76,201,240,0.06);
+        border-radius: 10px 10px 0 0;
+      }
+      .nf-body { padding: 8px 10px 10px; font-size: 11px; }
+      .nf-ports { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+      .nf-port-col { display: flex; flex-direction: column; gap: 6px; }
+      .nf-port {
+        display: flex; align-items: center; gap: 6px;
+        font-size: 10px; color: var(--muted);
+      }
+      .nf-port.out { flex-direction: row-reverse; }
+      .nf-port-dot {
+        width: 12px; height: 12px; border-radius: 50%;
+        border: 2px solid rgba(255,255,255,0.25);
+        cursor: crosshair;
+        flex-shrink: 0;
+      }
+      .nf-port-dot:hover { filter: brightness(1.3); box-shadow: 0 0 8px currentColor; }
+      .nf-field { margin-top: 6px; }
+      .nf-field label { display: block; color: var(--muted); margin-bottom: 2px; }
+      .nf-field input[type=range] { width: 100%; }
+      .nf-field select, .nf-field input[type=color] { width: 100%; }
+      .nf-thumb {
+        width: 100%; height: 72px; margin-top: 8px;
+        background: #000; border-radius: 6px; border: 1px solid var(--border);
+        image-rendering: pixelated;
+      }
+      #crystal-preview {
+        position: fixed; top: 12px; right: 12px; width: 280px;
+        background: rgba(12, 16, 24, 0.92);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px;
+        z-index: 30;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+        pointer-events: auto;
+      }
+      #crystal-preview h2 { font-size: 12px; color: var(--accent); margin-bottom: 8px; }
+      #crystal-canvas {
+        width: 100%; border-radius: 8px; border: 1px solid var(--border);
+        display: block; background: #000;
+      }
+      #crystal-preview .btn { width: 100%; margin-top: 8px; text-align: center; }
+      #context-menu {
+        position: fixed; z-index: 50;
+        background: var(--panel2);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 4px;
+        min-width: 160px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+      }
+      #context-menu button {
+        display: block; width: 100%;
+        background: none; border: none; color: var(--text);
+        padding: 8px 10px; text-align: left; cursor: pointer;
+        font-size: 12px; border-radius: 4px;
+      }
+      #context-menu button:hover { background: rgba(76,201,240,0.12); color: var(--accent); }
+      .wire-temp { stroke: var(--accent); stroke-width: 2.5; fill: none; filter: drop-shadow(0 0 6px var(--wire-glow)); }
+      .wire { stroke: url(#wireGrad); stroke-width: 2.5; fill: none; filter: drop-shadow(0 0 4px var(--wire-glow)); opacity: 0.9; }
+    `;
+    document.head.appendChild(nodeStyles);
+
+    const crystal = document.createElement('div');
+    crystal.id = 'crystal-preview';
+    crystal.innerHTML = '<h2>水晶预览</h2><canvas id="crystal-canvas" width="512" height="512"></canvas><button type="button" class="btn" id="btn-export-png">导出 PNG</button>';
+    canvasWrap.appendChild(crystal);
+    const crystalCanvas = document.getElementById('crystal-canvas');
+    const crystalCtx = crystalCanvas.getContext('2d');
+
+    function mountNodeEl(node) {
+      const el = document.createElement('div');
+      el.className = 'nf-node';
+      el.dataset.id = node.id;
+      const def = nodeTypes[node.type];
+      const head = document.createElement('div');
+      head.className = 'nf-head';
+      head.textContent = node.title;
+      el.appendChild(head);
+      const body = document.createElement('div');
+      body.className = 'nf-body';
+      const ports = document.createElement('div');
+      ports.className = 'nf-ports';
+      const inCol = document.createElement('div');
+      inCol.className = 'nf-port-col';
+      node.inputs.forEach((p) => {
+        const row = document.createElement('div');
+        row.className = 'nf-port in';
+        const dot = document.createElement('span');
+        dot.className = 'nf-port-dot';
+        dot.style.color = dot.style.background = portColor[p.type];
+        dot.dataset.nodeId = node.id;
+        dot.dataset.portKey = p.key;
+        dot.dataset.dir = 'in';
+        dot.dataset.type = p.type;
+        row.appendChild(dot);
+        row.appendChild(document.createTextNode(p.label));
+        inCol.appendChild(row);
+      });
+      const outCol = document.createElement('div');
+      outCol.className = 'nf-port-col';
+      node.outputs.forEach((p) => {
+        const row = document.createElement('div');
+        row.className = 'nf-port out';
+        const dot = document.createElement('span');
+        dot.className = 'nf-port-dot';
+        dot.style.color = dot.style.background = portColor[p.type];
+        dot.dataset.nodeId = node.id;
+        dot.dataset.portKey = p.key;
+        dot.dataset.dir = 'out';
+        dot.dataset.type = p.type;
+        row.appendChild(dot);
+        row.appendChild(document.createTextNode(p.label));
+        outCol.appendChild(row);
+      });
+      ports.appendChild(inCol);
+      ports.appendChild(outCol);
+      body.appendChild(ports);
+      if (def.renderUI) def.renderUI(body, node, onParamChange);
+      if (def.showThumb) {
+        const img = document.createElement('canvas');
+        img.className = 'nf-thumb';
+        img.width = 128;
+        img.height = 72;
+        img.dataset.thumb = node.id;
+        body.appendChild(img);
+      }
+      el.appendChild(body);
+      nodesLayer.appendChild(el);
+      layoutNodeEl(node);
+      bindNodeDrag(head, node);
+      bindPortEvents(el);
+    }
+
+    function onParamChange(nodeId) {
+      scheduleEval();
+    }
+
+    function layoutNodeEl(node) {
+      const el = nodesLayer.querySelector(`.nf-node[data-id="${node.id}"]`);
+      if (!el) return;
+      const s = worldToScreen(node.x, node.y);
+      el.style.transform = `translate(${s.x}px, ${s.y}px) scale(${state.viewport.scale})`;
+      el.style.transformOrigin = '0 0';
+    }
+
+    function layoutAllNodes() {
+      state.nodes.forEach((n) => layoutNodeEl(n));
+      drawEdges();
+    }
+
+    function bindNodeDrag(head, node) {
+      let dragging = false;
+      let sx, sy, ox, oy;
+      head.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        state.selectedNodeId = node.id;
+        updateSelection();
+        dragging = true;
+        sx = e.clientX; sy = e.clientY;
+        ox = node.x; oy = node.y;
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        const dx = (e.clientX - sx) / state.viewport.scale;
+        const dy = (e.clientY - sy) / state.viewport.scale;
+        node.x = ox + dx;
+        node.y = oy + dy;
+        layoutNodeEl(node);
+        drawEdges();
+      });
+      window.addEventListener('mouseup', () => { dragging = false; });
+    }
+
+    function portCenter(nodeId, portKey, dir) {
+      const node = state.nodes.get(nodeId);
+      const el = nodesLayer.querySelector(`.nf-node[data-id="${nodeId}"]`);
+      if (!node || !el) return { x: 0, y: 0 };
+      const dot = el.querySelector(`.nf-port-dot[data-port-key="${portKey}"][data-dir="${dir}"]`);
+      const r = dot.getBoundingClientRect();
+      const wr = canvasWrap.getBoundingClientRect();
+      return { x: r.left + r.width / 2 - wr.left, y: r.top + r.height / 2 - wr.top };
+    }
+
+    function bezierPath(x1, y1, x2, y2) {
+      const dx = Math.abs(x2 - x1) * 0.5 + 40;
+      return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    }
+
+    let tempWire = null;
+    function drawEdges() {
+      edgesG.innerHTML = '';
+      state.edges.forEach((e) => {
+        const a = portCenter(e.fromNode, e.fromPort, 'out');
+        const b = portCenter(e.toNode, e.toPort, 'in');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', bezierPath(a.x, a.y, b.x, b.y));
+        path.setAttribute('class', 'wire');
+        path.dataset.edgeId = e.id;
+        edgesG.appendChild(path);
+      });
+      if (tempWire) {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', bezierPath(tempWire.x1, tempWire.y1, tempWire.x2, tempWire.y2));
+        path.setAttribute('class', 'wire-temp');
+        edgesG.appendChild(path);
+      }
+    }
+
+    function bindPortEvents(root) {
+      root.querySelectorAll('.nf-port-dot').forEach((dot) => {
+        dot.addEventListener('mousedown', (e) => {
+          if (dot.dataset.dir !== 'out') return;
+          e.stopPropagation();
+          const c = portCenter(dot.dataset.nodeId, dot.dataset.portKey, 'out');
+          state.wireDrag = {
+            fromNode: dot.dataset.nodeId,
+            fromPort: dot.dataset.portKey,
+            type: dot.dataset.type,
+            x1: c.x, y1: c.y,
+          };
+        });
+      });
+      root.querySelectorAll('.nf-port-dot[data-dir="in"]').forEach((dot) => {
+        dot.addEventListener('mouseup', (e) => {
+          if (!state.wireDrag) return;
+          e.stopPropagation();
+          tryConnect(state.wireDrag.fromNode, state.wireDrag.fromPort, dot.dataset.nodeId, dot.dataset.portKey, dot.dataset.type);
+          state.wireDrag = null;
+          tempWire = null;
+          drawEdges();
+        });
+      });
+    }
+
+    window.addEventListener('mousemove', (e) => {
+      if (!state.wireDrag) return;
+      const wr = canvasWrap.getBoundingClientRect();
+      tempWire = { ...state.wireDrag, x2: e.clientX - wr.left, y2: e.clientY - wr.top };
+      drawEdges();
+    });
+    window.addEventListener('mouseup', () => {
+      if (state.wireDrag) {
+        state.wireDrag = null;
+        tempWire = null;
+        drawEdges();
+      }
+    });
+
+    function typesMatch(outT, inT) {
+      if (outT === inT) return true;
+      if (outT === PORT.IMAGE && inT === PORT.IMAGE) return true;
+      return false;
+    }
+
+    function wouldCreateCycle(fromNode, toNode) {
+      if (fromNode === toNode) return true;
+      const adj = new Map();
+      state.edges.forEach((e) => {
+        if (!adj.has(e.fromNode)) adj.set(e.fromNode, []);
+        adj.get(e.fromNode).push(e.toNode);
+      });
+      const stack = [toNode];
+      const seen = new Set();
+      while (stack.length) {
+        const cur = stack.pop();
+        if (cur === fromNode) return true;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        (adj.get(cur) || []).forEach((n) => stack.push(n));
+      }
+      return false;
+    }
+
+    function tryConnect(fromNode, fromPort, toNode, toPort, inType) {
+      if (fromNode === toNode) return;
+      const outType = state.wireDrag.type;
+      if (!typesMatch(outType, inType)) return;
+      if (wouldCreateCycle(fromNode, toNode)) return;
+      state.edges = state.edges.filter((e) => !(e.toNode === toNode && e.toPort === toPort));
+      state.edges.push({
+        id: 'e' + state.nextId++,
+        fromNode, fromPort, toNode, toPort,
+      });
+      scheduleEval();
+    }
+
+    function removeEdgeAt(target) {
+      const id = target.dataset?.edgeId;
+      if (!id) return;
+      state.edges = state.edges.filter((e) => e.id !== id);
+      scheduleEval();
+      drawEdges();
+    }
+
+    edgesG.addEventListener('click', (e) => {
+      if (e.target.tagName === 'path') removeEdgeAt(e.target);
+    });
+
+    function updateSelection() {
+      nodesLayer.querySelectorAll('.nf-node').forEach((el) => {
+        el.classList.toggle('selected', el.dataset.id === state.selectedNodeId);
+      });
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') { state.spaceDown = true; canvasWrap.classList.add('space-pan'); e.preventDefault(); }
+      if (e.key === 'Delete' && state.selectedNodeId) {
+        deleteNode(state.selectedNodeId);
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') { state.spaceDown = false; canvasWrap.classList.remove('space-pan'); }
+    });
+
+    function deleteNode(id) {
+      state.edges = state.edges.filter((e) => e.fromNode !== id && e.toNode !== id);
+      const el = nodesLayer.querySelector(`.nf-node[data-id="${id}"]`);
+      if (el) el.remove();
+      state.nodes.delete(id);
+      state.outputs.delete(id);
+      state.selectedNodeId = null;
+      scheduleEval();
+      drawEdges();
+    }
+
+    canvasWrap.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = canvasWrap.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const before = screenToWorld(mx, my);
+      const factor = e.deltaY > 0 ? 0.92 : 1.08;
+      state.viewport.scale = Math.min(3, Math.max(0.2, state.viewport.scale * factor));
+      const after = worldToScreen(before.x, before.y);
+      state.viewport.x += mx - after.x;
+      state.viewport.y += my - after.y;
+      drawGrid();
+      layoutAllNodes();
+    }, { passive: false });
+
+    canvasWrap.addEventListener('mousedown', (e) => {
+      if (e.button === 1 || (e.button === 0 && state.spaceDown)) {
+        state.panning = true;
+        canvasWrap.classList.add('panning');
+        state.panStart = { x: e.clientX, y: e.clientY, vx: state.viewport.x, vy: state.viewport.y };
+        e.preventDefault();
+      } else if (e.button === 2) {
+        showContextMenu(e);
+      }
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!state.panning || !state.panStart) return;
+      state.viewport.x = state.panStart.vx + (e.clientX - state.panStart.x);
+      state.viewport.y = state.panStart.vy + (e.clientY - state.panStart.y);
+      drawGrid();
+      layoutAllNodes();
+    });
+    window.addEventListener('mouseup', () => {
+      state.panning = false;
+      canvasWrap.classList.remove('panning');
+      state.panStart = null;
+    });
+    canvasWrap.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    function showContextMenu(e) {
+      const w = screenToWorld(e.clientX - canvasWrap.getBoundingClientRect().left, e.clientY - canvasWrap.getBoundingClientRect().top);
+      contextMenu.innerHTML = '';
+      Object.keys(nodeTypes).forEach((type) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '添加 ' + nodeTypes[type].title;
+        btn.addEventListener('click', () => {
+          addNode(type, w);
+          contextMenu.hidden = true;
+        });
+        contextMenu.appendChild(btn);
+      });
+      contextMenu.style.left = e.clientX + 'px';
+      contextMenu.style.top = e.clientY + 'px';
+      contextMenu.hidden = false;
+    }
+    document.addEventListener('click', () => { contextMenu.hidden = true; });
+
+    edgeDefs.innerHTML = `
+      <linearGradient id="wireGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#4cc9f0"/>
+        <stop offset="100%" stop-color="#a78bfa"/>
+      </linearGradient>`;
+
+    /* DAG eval */
+    let evalScheduled = false;
+    function scheduleEval() {
+      if (evalScheduled) return;
+      evalScheduled = true;
+      requestAnimationFrame(() => {
+        evalScheduled = false;
+        evaluateGraph();
+      });
+    }
+
+    function topoSort() {
+      const ids = [...state.nodes.keys()];
+      const indeg = new Map(ids.map((id) => [id, 0]));
+      state.edges.forEach((e) => {
+        if (indeg.has(e.toNode)) indeg.set(e.toNode, indeg.get(e.toNode) + 1);
+      });
+      const q = ids.filter((id) => indeg.get(id) === 0);
+      const order = [];
+      while (q.length) {
+        const n = q.shift();
+        order.push(n);
+        state.edges.filter((e) => e.fromNode === n).forEach((e) => {
+          indeg.set(e.toNode, indeg.get(e.toNode) - 1);
+          if (indeg.get(e.toNode) === 0) q.push(e.toNode);
+        });
+      }
+      if (order.length !== ids.length) return ids;
+      return order;
+    }
+
+    function getInputImage(nodeId, portKey) {
+      const edge = state.edges.find((e) => e.toNode === nodeId && e.toPort === portKey);
+      if (!edge) return null;
+      return state.outputs.get(edge.fromNode)?.image || null;
+    }
+
+    function getInputImage2(nodeId, keys) {
+      const imgs = keys.map((k) => getInputImage(nodeId, k));
+      return imgs.every(Boolean) ? imgs : null;
+    }
+
+    function evaluateGraph() {
+      state.outputs.clear();
+      const order = topoSort();
+      order.forEach((id) => {
+        const node = state.nodes.get(id);
+        const def = nodeTypes[node.type];
+        if (!def?.evaluate) return;
+        const ctx = {
+          getImage: (k) => getInputImage(id, k),
+          getImages: (ks) => getInputImage2(id, ks),
+          node,
+          W, H,
+        };
+        const out = def.evaluate(ctx);
+        if (out) state.outputs.set(id, out);
+        if (def.showThumb) {
+          const thumb = nodesLayer.querySelector(`canvas[data-thumb="${id}"]`);
+          if (thumb && out?.canvas) {
+            const tctx = thumb.getContext('2d');
+            tctx.drawImage(out.canvas, 0, 0, thumb.width, thumb.height);
+          }
+        }
+        if (node.type === 'finalOutput' && out?.canvas) {
+          crystalCtx.drawImage(out.canvas, 0, 0, crystalCanvas.width, crystalCanvas.height);
+        }
+      });
+    }
+
+    function createImageCanvas() {
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      return c;
+    }
+
+    function cloneImageData(img) {
+      const c = createImageCanvas();
+      c.getContext('2d').putImageData(img, 0, 0);
+      return { canvas: c, image: img };
+    }
+
+    /* ---------- Perlin noise ---------- */
+    const PERM = new Uint8Array(512);
+    (function initPerm() {
+      const p = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) p[i] = i;
+      for (let i = 255; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [p[i], p[j]] = [p[j], p[i]];
+      }
+      for (let i = 0; i < 512; i++) PERM[i] = p[i & 255];
+    })();
+    function fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+    function lerp(a, b, t) { return a + t * (b - a); }
+    function grad(hash, x, y) {
+      const h = hash & 3;
+      const u = h < 2 ? x : y;
+      const v = h < 2 ? y : x;
+      return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+    }
+    function perlin2(x, y) {
+      const xi = Math.floor(x) & 255;
+      const yi = Math.floor(y) & 255;
+      const xf = x - Math.floor(x);
+      const yf = y - Math.floor(y);
+      const u = fade(xf);
+      const v = fade(yf);
+      const aa = PERM[PERM[xi] + yi];
+      const ab = PERM[PERM[xi] + yi + 1];
+      const ba = PERM[PERM[xi + 1] + yi];
+      const bb = PERM[PERM[xi + 1] + yi + 1];
+      return lerp(
+        lerp(grad(aa, xf, yf), grad(ba, xf - 1, yf), u),
+        lerp(grad(ab, xf, yf - 1), grad(bb, xf - 1, yf - 1), u),
+        v
+      );
+    }
+    function fbm(x, y, octaves) {
+      let v = 0, amp = 0.5, freq = 1;
+      for (let i = 0; i < octaves; i++) {
+        v += amp * perlin2(x * freq, y * freq);
+        amp *= 0.5;
+        freq *= 2;
+      }
+      return v;
+    }
+
+    function fieldRange(label, key, min, max, step, value, nodeId, parent) {
+      const wrap = document.createElement('div');
+      wrap.className = 'nf-field';
+      const lab = document.createElement('label');
+      lab.textContent = label + ': ' + value;
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = min; input.max = max; input.step = step; input.value = value;
+      input.addEventListener('input', () => {
+        const n = state.nodes.get(nodeId);
+        n.params[key] = parseFloat(input.value);
+        lab.textContent = label + ': ' + n.params[key];
+        onParamChange(nodeId);
+      });
+      wrap.appendChild(lab);
+      wrap.appendChild(input);
+      parent.appendChild(wrap);
+    }
+
+    function drawProcedural(ctx, mode, uploadImg) {
+      if (uploadImg) {
+        ctx.drawImage(uploadImg, 0, 0, W, H);
+        return;
+      }
+      if (mode === 'sunset') {
+        const g = ctx.createLinearGradient(0, 0, 0, H);
+        g.addColorStop(0, '#1a0533');
+        g.addColorStop(0.35, '#ff6b35');
+        g.addColorStop(0.55, '#ffd166');
+        g.addColorStop(1, '#073b4c');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = '#0b2838';
+        for (let i = 0; i < 8; i++) {
+          const bw = 80 + i * 30;
+          const bh = 40 + i * 12;
+          ctx.beginPath();
+          ctx.ellipse(W * 0.35 - i * 25, H * 0.62 + i * 8, bw, bh, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ff4d6d';
+        ctx.beginPath();
+        ctx.arc(W * 0.72, H * 0.38, 48, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (mode === 'cyber') {
+        ctx.fillStyle = '#050510';
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = 'rgba(0, 255, 200, 0.35)';
+        const step = 32;
+        for (let x = 0; x <= W; x += step) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, H);
+          ctx.stroke();
+        }
+        for (let y = H * 0.55; y <= H; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(W, y);
+          ctx.stroke();
+        }
+        const pg = ctx.createLinearGradient(0, H * 0.5, 0, H);
+        pg.addColorStop(0, 'transparent');
+        pg.addColorStop(1, 'rgba(255, 0, 128, 0.35)');
+        ctx.fillStyle = pg;
+        ctx.fillRect(0, H * 0.5, W, H * 0.5);
+      } else {
+        const colors = ['#f00', '#ff0', '#0f0', '#0ff', '#00f', '#f0f'];
+        const bh = H / colors.length;
+        colors.forEach((c, i) => {
+          ctx.fillStyle = c;
+          ctx.fillRect(0, i * bh, W, bh);
+        });
+      }
+    }
+
+    registerNode('proceduralSource', {
+      title: '程序化 / 图片源',
+      inputs: [],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '图像' }],
+      defaultParams: { mode: 'sunset', upload: null },
+      showThumb: true,
+      renderUI(body, node) {
+        const sel = document.createElement('select');
+        ['sunset', 'cyber', 'bars'].forEach((m) => {
+          const o = document.createElement('option');
+          o.value = m;
+          o.textContent = m === 'sunset' ? '日落山景' : m === 'cyber' ? '赛博网格' : '经典彩条';
+          if (m === node.params.mode) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener('change', () => {
+          node.params.mode = sel.value;
+          node.params.upload = null;
+          scheduleEval();
+        });
+        const f = document.createElement('div');
+        f.className = 'nf-field';
+        f.appendChild(sel);
+        body.appendChild(f);
+        const file = document.createElement('input');
+        file.type = 'file';
+        file.accept = 'image/*';
+        file.addEventListener('change', () => {
+          const fr = new FileReader();
+          fr.onload = () => {
+            const img = new Image();
+            img.onload = () => { node.params.upload = img; scheduleEval(); };
+            img.src = fr.result;
+          };
+          fr.readAsDataURL(file.files[0]);
+        });
+        const ff = document.createElement('div');
+        ff.className = 'nf-field';
+        ff.appendChild(file);
+        body.appendChild(ff);
+        canvasWrap.addEventListener('dragover', (e) => e.preventDefault());
+        canvasWrap.addEventListener('drop', (e) => {
+          e.preventDefault();
+          const f0 = e.dataTransfer.files?.[0];
+          if (!f0 || !f0.type.startsWith('image/')) return;
+          const fr = new FileReader();
+          fr.onload = () => {
+            const img = new Image();
+            img.onload = () => { node.params.upload = img; scheduleEval(); };
+            img.src = fr.result;
+          };
+          fr.readAsDataURL(f0);
+        });
+      },
+      evaluate(ctx) {
+        const c = createImageCanvas();
+        const g = c.getContext('2d');
+        drawProcedural(g, ctx.node.params.mode, ctx.node.params.upload);
+        return { canvas: c, image: g.getImageData(0, 0, W, H) };
+      },
+    });
+
+    registerNode('noiseGen', {
+      title: '分形噪声',
+      inputs: [],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '噪声' }],
+      defaultParams: { freq: 3.5, octaves: 5, c1: '#1a0a2e', c2: '#4cc9f0' },
+      showThumb: true,
+      renderUI(body, node) {
+        fieldRange('频率', 'freq', 0.5, 12, 0.1, node.params.freq, node.id, body);
+        fieldRange('八度', 'octaves', 1, 8, 1, node.params.octaves, node.id, body);
+        ['c1', 'c2'].forEach((k, i) => {
+          const wrap = document.createElement('div');
+          wrap.className = 'nf-field';
+          const lab = document.createElement('label');
+          lab.textContent = i ? '配色 B' : '配色 A';
+          const inp = document.createElement('input');
+          inp.type = 'color';
+          inp.value = node.params[k];
+          inp.addEventListener('input', () => { node.params[k] = inp.value; scheduleEval(); });
+          wrap.appendChild(lab);
+          wrap.appendChild(inp);
+          body.appendChild(wrap);
+        });
+      },
+      evaluate(ctx) {
+        const { freq, octaves, c1, c2 } = ctx.node.params;
+        const parse = (hex) => {
+          const n = parseInt(hex.slice(1), 16);
+          return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+        };
+        const a = parse(c1), b = parse(c2);
+        const c = createImageCanvas();
+        const g = c.getContext('2d');
+        const id = g.createImageData(W, H);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            let n = fbm(x / W * freq * 4, y / H * freq * 4, octaves);
+            n = (n + 1) * 0.5;
+            const i = (y * W + x) * 4;
+            id.data[i] = a[0] + (b[0] - a[0]) * n;
+            id.data[i + 1] = a[1] + (b[1] - a[1]) * n;
+            id.data[i + 2] = a[2] + (b[2] - a[2]) * n;
+            id.data[i + 3] = 255;
+          }
+        }
+        g.putImageData(id, 0, 0);
+        return { canvas: c, image: id };
+      },
+    });
+
+    registerNode('patternGen', {
+      title: '图案生成',
+      inputs: [],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '图案' }],
+      defaultParams: { mode: 'checker', size: 32, rings: 12 },
+      showThumb: true,
+      renderUI(body, node) {
+        const sel = document.createElement('select');
+        [['checker', '棋盘格'], ['rings', '同心圆']].forEach(([v, t]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = t;
+          if (v === node.params.mode) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener('change', () => { node.params.mode = sel.value; scheduleEval(); });
+        const f = document.createElement('div');
+        f.className = 'nf-field';
+        f.appendChild(sel);
+        body.appendChild(f);
+        fieldRange('尺度', 'size', 8, 80, 1, node.params.size, node.id, body);
+        fieldRange('环数', 'rings', 4, 24, 1, node.params.rings, node.id, body);
+      },
+      evaluate(ctx) {
+        const c = createImageCanvas();
+        const g = c.getContext('2d');
+        const { mode, size, rings } = ctx.node.params;
+        if (mode === 'checker') {
+          for (let y = 0; y < H; y += size) {
+            for (let x = 0; x < W; x += size) {
+              g.fillStyle = ((x / size + y / size) % 2) ? '#e2e8f0' : '#1e293b';
+              g.fillRect(x, y, size, size);
+            }
+          }
+        } else {
+          const cx = W / 2, cy = H / 2;
+          const maxR = Math.min(W, H) / 2;
+          for (let i = rings; i >= 0; i--) {
+            g.fillStyle = i % 2 ? '#f472b6' : '#312e81';
+            g.beginPath();
+            g.arc(cx, cy, (maxR * i) / rings, 0, Math.PI * 2);
+            g.fill();
+          }
+        }
+        return { canvas: c, image: g.getImageData(0, 0, W, H) };
+      },
+    });
+
+    registerNode('brightnessContrast', {
+      title: '亮度 / 对比度',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '输出' }],
+      defaultParams: { brightness: 0, contrast: 1 },
+      showThumb: true,
+      renderUI(body, node) {
+        fieldRange('亮度', 'brightness', -1, 1, 0.02, node.params.brightness, node.id, body);
+        fieldRange('对比度', 'contrast', 0.2, 3, 0.05, node.params.contrast, node.id, body);
+      },
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        const { brightness, contrast } = ctx.node.params;
+        const out = new ImageData(W, H);
+        for (let i = 0; i < src.data.length; i += 4) {
+          for (let c = 0; c < 3; c++) {
+            let v = src.data[i + c] / 255;
+            v = (v - 0.5) * contrast + 0.5 + brightness;
+            out.data[i + c] = Math.max(0, Math.min(255, v * 255));
+          }
+          out.data[i + 3] = src.data[i + 3];
+        }
+        return cloneImageData(out);
+      },
+    });
+
+    registerNode('hueSaturation', {
+      title: '色相 / 饱和度',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '输出' }],
+      defaultParams: { hue: 0, sat: 1 },
+      showThumb: true,
+      renderUI(body, node) {
+        fieldRange('色相', 'hue', -180, 180, 1, node.params.hue, node.id, body);
+        fieldRange('饱和度', 'sat', 0, 3, 0.05, node.params.sat, node.id, body);
+      },
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        const hueShift = ctx.node.params.hue * Math.PI / 180;
+        const satMul = ctx.node.params.sat;
+        const out = new ImageData(W, H);
+        for (let i = 0; i < src.data.length; i += 4) {
+          let r = src.data[i] / 255, g = src.data[i + 1] / 255, b = src.data[i + 2] / 255;
+          const max = Math.max(r, g, b), min = Math.min(r, g, b);
+          let h, s, l = (max + min) / 2;
+          if (max === min) h = s = 0;
+          else {
+            const d = max - min;
+            s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+            if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+            else if (max === g) h = ((b - r) / d + 2) / 6;
+            else h = ((r - g) / d + 4) / 6;
+          }
+          h = (h + hueShift / (2 * Math.PI) + 1) % 1;
+          s = Math.min(1, s * satMul);
+          const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+          const p = 2 * l - q;
+          const tc = (t) => {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1 / 6) return p + (q - p) * 6 * t;
+            if (t < 1 / 2) return q;
+            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+            return p;
+          };
+          out.data[i] = tc(h + 1 / 3) * 255;
+          out.data[i + 1] = tc(h) * 255;
+          out.data[i + 2] = tc(h - 1 / 3) * 255;
+          out.data[i + 3] = src.data[i + 3];
+        }
+        return cloneImageData(out);
+      },
+    });
+
+    function gaussianKernel(radius) {
+      const size = radius * 2 + 1;
+      const k = new Float32Array(size);
+      let sum = 0;
+      const sigma = radius / 2;
+      for (let i = 0; i < size; i++) {
+        const x = i - radius;
+        k[i] = Math.exp(-(x * x) / (2 * sigma * sigma));
+        sum += k[i];
+      }
+      for (let i = 0; i < size; i++) k[i] /= sum;
+      return k;
+    }
+    function convolve1d(src, dir, kernel) {
+      const out = new Uint8ClampedArray(src.data.length);
+      const rad = (kernel.length - 1) / 2;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const idx = (y * W + x) * 4;
+          for (let c = 0; c < 3; c++) {
+            let v = 0;
+            for (let ki = 0; ki < kernel.length; ki++) {
+              const ox = dir === 'x' ? Math.min(W - 1, Math.max(0, x + ki - rad)) : x;
+              const oy = dir === 'y' ? Math.min(H - 1, Math.max(0, y + ki - rad)) : y;
+              const sidx = (oy * W + ox) * 4 + c;
+              v += src.data[sidx] * kernel[ki];
+            }
+            out[idx + c] = v;
+          }
+          out[idx + 3] = src.data[idx + 3];
+        }
+      }
+      return new ImageData(out, W, H);
+    }
+    function blurImage(src, radius) {
+      const r = Math.max(1, Math.round(radius));
+      const k = gaussianKernel(r);
+      const tmp = convolve1d(src, 'x', k);
+      return convolve1d(tmp, 'y', k);
+    }
+
+    registerNode('blurSharpen', {
+      title: '模糊 / 锐化',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '输出' }],
+      defaultParams: { mode: 'blur', amount: 3 },
+      showThumb: true,
+      renderUI(body, node) {
+        const sel = document.createElement('select');
+        [['blur', '高斯模糊'], ['sharpen', '锐化']].forEach(([v, t]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = t;
+          if (v === node.params.mode) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener('change', () => { node.params.mode = sel.value; scheduleEval(); });
+        const f = document.createElement('div');
+        f.className = 'nf-field';
+        f.appendChild(sel);
+        body.appendChild(f);
+        fieldRange('强度', 'amount', 0.5, 8, 0.25, node.params.amount, node.id, body);
+      },
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        const { mode, amount } = ctx.node.params;
+        if (mode === 'blur') return cloneImageData(blurImage(src, amount));
+        const blurred = blurImage(src, 1);
+        const out = new ImageData(W, H);
+        const strength = amount * 0.35;
+        for (let i = 0; i < src.data.length; i += 4) {
+          for (let c = 0; c < 3; c++) {
+            const sharp = src.data[i + c] + strength * (src.data[i + c] - blurred.data[i + c]);
+            out.data[i + c] = Math.max(0, Math.min(255, sharp));
+          }
+          out.data[i + 3] = src.data[i + 3];
+        }
+        return cloneImageData(out);
+      },
+    });
+
+    registerNode('pixelate', {
+      title: '像素马赛克',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '输出' }],
+      defaultParams: { block: 16 },
+      showThumb: true,
+      renderUI(body, node) {
+        fieldRange('块大小', 'block', 4, 64, 1, node.params.block, node.id, body);
+      },
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        const b = Math.max(2, Math.round(ctx.node.params.block));
+        const c = createImageCanvas();
+        const g = c.getContext('2d');
+        const full = createImageCanvas();
+        full.getContext('2d').putImageData(src, 0, 0);
+        const small = document.createElement('canvas');
+        small.width = Math.max(1, Math.floor(W / b));
+        small.height = Math.max(1, Math.floor(H / b));
+        const sg = small.getContext('2d');
+        sg.drawImage(full, 0, 0, small.width, small.height);
+        g.imageSmoothingEnabled = false;
+        g.drawImage(small, 0, 0, small.width, small.height, 0, 0, W, H);
+        return { canvas: c, image: g.getImageData(0, 0, W, H) };
+      },
+    });
+
+    registerNode('invertEdge', {
+      title: '反色 / Sobel 边缘',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '输出' }],
+      defaultParams: { mode: 'edge' },
+      showThumb: true,
+      renderUI(body, node) {
+        const sel = document.createElement('select');
+        [['invert', '反色'], ['edge', 'Sobel 边缘']].forEach(([v, t]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = t;
+          if (v === node.params.mode) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener('change', () => { node.params.mode = sel.value; scheduleEval(); });
+        const f = document.createElement('div');
+        f.className = 'nf-field';
+        f.appendChild(sel);
+        body.appendChild(f);
+      },
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        const out = new ImageData(W, H);
+        if (ctx.node.params.mode === 'invert') {
+          for (let i = 0; i < src.data.length; i += 4) {
+            out.data[i] = 255 - src.data[i];
+            out.data[i + 1] = 255 - src.data[i + 1];
+            out.data[i + 2] = 255 - src.data[i + 2];
+            out.data[i + 3] = src.data[i + 3];
+          }
+        } else {
+          const gray = new Float32Array(W * H);
+          for (let i = 0, p = 0; i < src.data.length; i += 4, p++) {
+            gray[p] = 0.299 * src.data[i] + 0.587 * src.data[i + 1] + 0.114 * src.data[i + 2];
+          }
+          const gxK = [-1, 0, 1, -2, 0, 2, -1, 0, 1];
+          const gyK = [-1, -2, -1, 0, 0, 0, 1, 2, 1];
+          for (let y = 1; y < H - 1; y++) {
+            for (let x = 1; x < W - 1; x++) {
+              let gx = 0, gy = 0, ki = 0;
+              for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                  const v = gray[(y + dy) * W + (x + dx)];
+                  gx += v * gxK[ki];
+                  gy += v * gyK[ki];
+                  ki++;
+                }
+              }
+              const mag = Math.min(255, Math.hypot(gx, gy));
+              const idx = (y * W + x) * 4;
+              out.data[idx] = out.data[idx + 1] = out.data[idx + 2] = mag;
+              out.data[idx + 3] = 255;
+            }
+          }
+        }
+        return cloneImageData(out);
+      },
+    });
+
+    function blendPx(a, b, mode) {
+      const af = a / 255, bf = b / 255;
+      let r = af * bf;
+      if (mode === 'screen') r = 1 - (1 - af) * (1 - bf);
+      else if (mode === 'overlay') r = af < 0.5 ? 2 * af * bf : 1 - 2 * (1 - af) * (1 - bf);
+      else if (mode === 'difference') r = Math.abs(af - bf);
+      return r * 255;
+    }
+
+    registerNode('blend', {
+      title: '双图混合',
+      inputs: [
+        { key: 'a', type: PORT.IMAGE, label: 'A' },
+        { key: 'b', type: PORT.IMAGE, label: 'B' },
+      ],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '混合' }],
+      defaultParams: { mode: 'overlay', mix: 0.5 },
+      showThumb: true,
+      renderUI(body, node) {
+        const sel = document.createElement('select');
+        [['multiply', '正片叠底'], ['screen', '滤色'], ['overlay', '叠加'], ['difference', '差值']].forEach(([v, t]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = t;
+          if (v === node.params.mode) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener('change', () => { node.params.mode = sel.value; scheduleEval(); });
+        const f = document.createElement('div');
+        f.className = 'nf-field';
+        f.appendChild(sel);
+        body.appendChild(f);
+        fieldRange('权重 B', 'mix', 0, 1, 0.02, node.params.mix, node.id, body);
+      },
+      evaluate(ctx) {
+        const imgs = ctx.getImages(['a', 'b']);
+        if (!imgs) return null;
+        const [ia, ib] = imgs;
+        const { mode, mix } = ctx.node.params;
+        const out = new ImageData(W, H);
+        for (let i = 0; i < ia.data.length; i += 4) {
+          for (let c = 0; c < 3; c++) {
+            const blended = blendPx(ia.data[i + c], ib.data[i + c], mode);
+            out.data[i + c] = ia.data[i + c] * (1 - mix) + blended * mix;
+          }
+          out.data[i + 3] = 255;
+        }
+        return cloneImageData(out);
+      },
+    });
+
+    registerNode('waveSwirl', {
+      title: '波浪 / 旋涡扭曲',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [{ key: 'out', type: PORT.IMAGE, label: '输出' }],
+      defaultParams: { mode: 'wave', amp: 12, freq: 3 },
+      showThumb: true,
+      renderUI(body, node) {
+        const sel = document.createElement('select');
+        [['wave', '波浪'], ['swirl', '旋涡']].forEach(([v, t]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = t;
+          if (v === node.params.mode) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener('change', () => { node.params.mode = sel.value; scheduleEval(); });
+        const f = document.createElement('div');
+        f.className = 'nf-field';
+        f.appendChild(sel);
+        body.appendChild(f);
+        fieldRange('幅度', 'amp', 1, 40, 1, node.params.amp, node.id, body);
+        fieldRange('频率', 'freq', 1, 10, 0.25, node.params.freq, node.id, body);
+      },
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        const { mode, amp, freq } = ctx.node.params;
+        const out = new ImageData(W, H);
+        const cx = W / 2, cy = H / 2;
+        const sample = (sx, sy) => {
+          const x = Math.min(W - 1, Math.max(0, Math.round(sx)));
+          const y = Math.min(H - 1, Math.max(0, Math.round(sy)));
+          const idx = (y * W + x) * 4;
+          return [src.data[idx], src.data[idx + 1], src.data[idx + 2], src.data[idx + 3]];
+        };
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            let sx = x, sy = y;
+            if (mode === 'wave') {
+              sx = x + Math.sin(y / H * Math.PI * 2 * freq) * amp;
+              sy = y + Math.cos(x / W * Math.PI * 2 * freq) * amp * 0.5;
+            } else {
+              const dx = x - cx, dy = y - cy;
+              const r = Math.hypot(dx, dy);
+              const ang = Math.atan2(dy, dx) + (1 - r / (Math.min(W, H) / 2)) * amp * 0.08 * freq;
+              sx = cx + Math.cos(ang) * r;
+              sy = cy + Math.sin(ang) * r;
+            }
+            const [r, g, b, a] = sample(sx, sy);
+            const i = (y * W + x) * 4;
+            out.data[i] = r; out.data[i + 1] = g; out.data[i + 2] = b; out.data[i + 3] = a;
+          }
+        }
+        return cloneImageData(out);
+      },
+    });
+
+    registerNode('finalOutput', {
+      title: '最终输出',
+      inputs: [{ key: 'in', type: PORT.IMAGE, label: '图像' }],
+      outputs: [],
+      defaultParams: {},
+      showThumb: true,
+      renderUI() {},
+      evaluate(ctx) {
+        const src = ctx.getImage('in');
+        if (!src) return null;
+        return cloneImageData(src);
+      },
+    });
+
+    document.getElementById('btn-export-png').addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.download = 'nodeflow-export.png';
+      a.href = crystalCanvas.toDataURL('image/png');
+      a.click();
+    });
+
+    function clearGraph() {
+      state.nodes.clear();
+      state.edges = [];
+      state.outputs.clear();
+      nodesLayer.innerHTML = '';
+      crystalCtx.fillStyle = '#000';
+      crystalCtx.fillRect(0, 0, crystalCanvas.width, crystalCanvas.height);
+      drawEdges();
+    }
+
+    function connect(fromNode, fromPort, toNode, toPort) {
+      state.edges.push({ id: 'e' + state.nextId++, fromNode, fromPort, toNode, toPort });
+    }
+
+    function loadGraph(spec) {
+      clearGraph();
+      const idMap = {};
+      spec.nodes.forEach((n) => {
+        const pos = { x: n.x, y: n.y };
+        const id = addNode(n.type, { x: n.x + 120, y: n.y + 40 }, n.params);
+        idMap[n.key] = id;
+        const node = state.nodes.get(id);
+        node.x = n.x;
+        node.y = n.y;
+        layoutNodeEl(node);
+      });
+      spec.edges.forEach((e) => connect(idMap[e.from], e.fromPort, idMap[e.to], e.toPort));
+      scheduleEval();
+      drawEdges();
+    }
+
+    const DEFAULT_GRAPH = {
+      nodes: [
+        { key: 'sun', type: 'proceduralSource', x: 80, y: 120, params: { mode: 'sunset' } },
+        { key: 'noise', type: 'noiseGen', x: 80, y: 320, params: {} },
+        { key: 'blend', type: 'blend', x: 380, y: 200, params: { mode: 'overlay', mix: 0.45 } },
+        { key: 'wave', type: 'waveSwirl', x: 680, y: 160, params: { mode: 'wave', amp: 10 } },
+        { key: 'hue', type: 'hueSaturation', x: 680, y: 360, params: { hue: 25, sat: 1.2 } },
+        { key: 'out', type: 'finalOutput', x: 980, y: 240, params: {} },
+      ],
+      edges: [
+        { from: 'sun', fromPort: 'out', to: 'blend', toPort: 'a' },
+        { from: 'noise', fromPort: 'out', to: 'blend', toPort: 'b' },
+        { from: 'blend', fromPort: 'out', to: 'wave', toPort: 'in' },
+        { from: 'wave', fromPort: 'out', to: 'hue', toPort: 'in' },
+        { from: 'hue', fromPort: 'out', to: 'out', toPort: 'in' },
+      ],
+    };
+
+    const PRESETS = {
+      cyber: {
+        label: '赛博故障边缘风',
+        nodes: [
+          { key: 'src', type: 'proceduralSource', x: 60, y: 140, params: { mode: 'cyber' } },
+          { key: 'edge', type: 'invertEdge', x: 360, y: 140, params: { mode: 'edge' } },
+          { key: 'hue', type: 'hueSaturation', x: 640, y: 140, params: { hue: 140, sat: 1.8 } },
+          { key: 'blend', type: 'blend', x: 360, y: 340, params: { mode: 'difference', mix: 0.6 } },
+          { key: 'out', type: 'finalOutput', x: 920, y: 200, params: {} },
+        ],
+        edges: [
+          { from: 'src', fromPort: 'out', to: 'edge', toPort: 'in' },
+          { from: 'src', fromPort: 'out', to: 'blend', toPort: 'a' },
+          { from: 'edge', fromPort: 'out', to: 'blend', toPort: 'b' },
+          { from: 'blend', fromPort: 'out', to: 'hue', toPort: 'in' },
+          { from: 'hue', fromPort: 'out', to: 'out', toPort: 'in' },
+        ],
+      },
+      pixel: {
+        label: '复古像素波普风',
+        nodes: [
+          { key: 'pat', type: 'patternGen', x: 80, y: 160, params: { mode: 'checker', size: 24 } },
+          { key: 'bars', type: 'proceduralSource', x: 80, y: 360, params: { mode: 'bars' } },
+          { key: 'mix', type: 'blend', x: 400, y: 240, params: { mode: 'multiply', mix: 0.65 } },
+          { key: 'px', type: 'pixelate', x: 680, y: 240, params: { block: 20 } },
+          { key: 'sat', type: 'hueSaturation', x: 680, y: 400, params: { hue: -30, sat: 2.2 } },
+          { key: 'out', type: 'finalOutput', x: 960, y: 280, params: {} },
+        ],
+        edges: [
+          { from: 'pat', fromPort: 'out', to: 'mix', toPort: 'a' },
+          { from: 'bars', fromPort: 'out', to: 'mix', toPort: 'b' },
+          { from: 'mix', fromPort: 'out', to: 'px', toPort: 'in' },
+          { from: 'px', fromPort: 'out', to: 'sat', toPort: 'in' },
+          { from: 'sat', fromPort: 'out', to: 'out', toPort: 'in' },
+        ],
+      },
+      oil: {
+        label: '油画迷幻流体风',
+        nodes: [
+          { key: 'n', type: 'noiseGen', x: 100, y: 180, params: { freq: 5, c1: '#2d1b69', c2: '#ff6bcb' } },
+          { key: 'sun', type: 'proceduralSource', x: 100, y: 380, params: { mode: 'sunset' } },
+          { key: 'mix', type: 'blend', x: 380, y: 280, params: { mode: 'screen', mix: 0.55 } },
+          { key: 'sw', type: 'waveSwirl', x: 620, y: 260, params: { mode: 'swirl', amp: 28, freq: 4 } },
+          { key: 'blur', type: 'blurSharpen', x: 860, y: 260, params: { mode: 'blur', amount: 2.5 } },
+          { key: 'out', type: 'finalOutput', x: 1100, y: 300, params: {} },
+        ],
+        edges: [
+          { from: 'n', fromPort: 'out', to: 'mix', toPort: 'a' },
+          { from: 'sun', fromPort: 'out', to: 'mix', toPort: 'b' },
+          { from: 'mix', fromPort: 'out', to: 'sw', toPort: 'in' },
+          { from: 'sw', fromPort: 'out', to: 'blur', toPort: 'in' },
+          { from: 'blur', fromPort: 'out', to: 'out', toPort: 'in' },
+        ],
+      },
+    };
+
+    Object.keys(PRESETS).forEach((key) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.textContent = PRESETS[key].label;
+      btn.addEventListener('click', () => loadGraph(PRESETS[key]));
+      presetBtns.appendChild(btn);
+    });
+
+    document.getElementById('btn-clear').addEventListener('click', clearGraph);
+    document.getElementById('btn-auto-layout').addEventListener('click', () => {
+      const order = topoSort();
+      order.forEach((id, i) => {
+        const n = state.nodes.get(id);
+        n.x = 80 + (i % 4) * 300;
+        n.y = 100 + Math.floor(i / 4) * 200;
+        layoutNodeEl(n);
+      });
+      drawEdges();
+    });
+
+    loadGraph(DEFAULT_GRAPH);
+
+    window.__NF_TEST__ = {
+      getViewport: () => ({ ...state.viewport }),
+      setViewportScale(scale) {
+        state.viewport.scale = scale;
+        drawGrid();
+        layoutAllNodes();
+      },
+      getNodeCount: () => state.nodes.size,
+      getEdgeCount: () => state.edges.length,
+      getNodeTypes: () => Object.keys(nodeTypes),
+      addNode, screenToWorld,
+      evaluateGraph,
+      loadGraph,
+      clearGraph,
+      wouldCreateCycle,
+      tryConnect,
+      getCrystalStats() {
+        const d = crystalCtx.getImageData(0, 0, crystalCanvas.width, crystalCanvas.height).data;
+        let sum = 0, nonZero = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const v = d[i] + d[i + 1] + d[i + 2];
+          sum += v;
+          if (v > 0) nonZero++;
+        }
+        return { sum, nonZero };
+      },
+      evalNodeIsolated(type, params) {
+        const def = nodeTypes[type];
+        const node = { id: 'iso', type, params: { ...def.defaultParams, ...params } };
+        return def.evaluate({
+          getImage: () => null,
+          getImages: () => null,
+          node,
+          W, H,
+        });
+      },
+      nodeTypes,
+      state,
+      W, H,
+    };
+
+    window.addEventListener('resize', () => { drawGrid(); layoutAllNodes(); });
+    drawGrid();
+  })();
+  </script>
+</body>
+</html>

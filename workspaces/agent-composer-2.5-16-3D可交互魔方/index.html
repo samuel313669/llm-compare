@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>3×3×3 可交互魔方</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, "Segoe UI", sans-serif; }
+    #app { position: relative; width: 100%; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #hud {
+      position: absolute; inset: 0; pointer-events: none;
+    }
+    #panel {
+      position: absolute; top: 16px; right: 16px; width: min(320px, calc(100vw - 32px));
+      padding: 14px 16px; border-radius: 12px;
+      background: rgba(12, 14, 22, 0.72); backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #e8ecf4; font-size: 13px; line-height: 1.45;
+      pointer-events: auto; max-height: calc(100vh - 32px); overflow-y: auto;
+      display: none;
+    }
+    #stats-bar {
+      position: absolute; left: 16px; top: 16px; display: none;
+      gap: 12px; padding: 10px 14px; border-radius: 10px;
+      background: rgba(12, 14, 22, 0.65); color: #c8d0e0; font-size: 13px;
+      border: 1px solid rgba(255,255,255,0.06);
+    }
+    #celebration {
+      position: absolute; inset: 0; display: none; place-items: center;
+      background: rgba(0,0,0,0.45); pointer-events: auto;
+    }
+    #celebration .card {
+      padding: 28px 36px; border-radius: 16px; text-align: center;
+      background: linear-gradient(145deg, #1a2035, #0d1020);
+      border: 1px solid rgba(255,215,120,0.35);
+      box-shadow: 0 24px 80px rgba(0,0,0,0.5);
+    }
+    #celebration h2 { margin: 0 0 8px; color: #ffe9a8; font-size: 1.5rem; }
+    .move-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 10px; }
+    .move-grid button {
+      padding: 8px 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(255,255,255,0.06); color: #e0e6f0; cursor: pointer; font-size: 12px;
+    }
+    .move-grid button:hover { background: rgba(255,255,255,0.12); }
+    .move-grid button.active-step {
+      outline: 2px solid #6ec8ff; background: rgba(110,200,255,0.2);
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .actions button {
+      flex: 1 1 auto; min-width: 88px; padding: 9px 12px; border-radius: 8px;
+      border: none; cursor: pointer; font-weight: 600; font-size: 12px;
+    }
+    .btn-primary { background: linear-gradient(135deg, #3d7cff, #2a5fd4); color: #fff; }
+    .btn-secondary { background: rgba(255,255,255,0.1); color: #e8ecf4; }
+    .hint { opacity: 0.75; font-size: 11px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="hud">
+      <div id="stats-bar">
+        <span id="move-count">步数: 0</span>
+        <span id="timer">时间: 0.00s</span>
+      </div>
+      <h1 style="position:absolute;left:16px;bottom:16px;margin:0;font-size:14px;font-weight:500;color:rgba(200,210,230,0.5);pointer-events:none;">拖拽空白旋转视角 · 贴面拖动拧层</h1>
+      <aside id="panel">
+        <strong>标准转动</strong>
+        <div class="move-grid" id="move-buttons"></div>
+        <div class="actions">
+          <button type="button" class="btn-secondary" id="btn-scramble">随机打乱 (20步)</button>
+          <button type="button" class="btn-primary" id="btn-solve">自动还原</button>
+          <button type="button" class="btn-secondary" id="btn-reset">重置</button>
+        </div>
+        <p class="hint">快捷键: U/I, D/K, L/J, R/L, F/T, B/B — 大写=顺时针，带 ' 为逆时针</p>
+      </aside>
+      <div id="celebration">
+        <div class="card">
+          <h2>🎉 还原成功！</h2>
+          <p id="celebration-stats" style="margin:0;color:#b8c4dc;"></p>
+          <button type="button" class="btn-primary" id="btn-celebration-close" style="margin-top:16px;">继续玩</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module">
+  import * as THREE from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+  const THREE_VERSION = '0.160.0';
+  const GRID = [-1, 0, 1];
+  const SPACING = 1;
+  const CUBELET_SIZE = 0.94;
+  const BEVEL = 0.07;
+  const EPS_LAYER = 0.45;
+
+  const FACE = {
+    U: { axis: 'y', layer: 1, color: 0xf4f4f4 },
+    D: { axis: 'y', layer: -1, color: 0xffd500 },
+    F: { axis: 'z', layer: 1, color: 0x00b84a },
+    B: { axis: 'z', layer: -1, color: 0x0046ad },
+    R: { axis: 'x', layer: 1, color: 0xb71234 },
+    L: { axis: 'x', layer: -1, color: 0xff5800 },
+  };
+
+  const BODY_COLOR = 0x141418;
+  const STICKER_INSET = 0.02;
+
+  const MOVE_DEFS = [
+    ['U', "U"], ["U'", 'Ui'], ['D', 'D'], ["D'", 'Di'],
+    ['L', 'L'], ["L'", 'Li'], ['R', 'R'], ["R'", 'Ri'],
+    ['F', 'F'], ["F'", 'Fi'], ['B', 'B'], ["B'", 'Bi'],
+  ];
+
+  const app = document.getElementById('app');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  app.insertBefore(renderer.domElement, app.firstChild);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x080a12, 0.035);
+
+  const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(4.2, 3.6, 5.4);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.minDistance = 3.5;
+  controls.maxDistance = 14;
+  controls.target.set(0, 0, 0);
+
+  const hemi = new THREE.HemisphereLight(0xdde8ff, 0x1a1218, 0.55);
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xffffff, 1.15);
+  key.position.set(5, 8, 6);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0x8899cc, 0.35);
+  fill.position.set(-4, 2, -3);
+  scene.add(fill);
+  const rim = new THREE.DirectionalLight(0xffeedd, 0.25);
+  rim.position.set(0, -3, -5);
+  scene.add(rim);
+
+  const pivot = new THREE.Object3D();
+  scene.add(pivot);
+
+  const cubeRoot = new THREE.Group();
+  scene.add(cubeRoot);
+
+  const plasticParams = {
+    color: BODY_COLOR,
+    metalness: 0.05,
+    roughness: 0.42,
+  };
+
+  function stickerMaterial(color) {
+    return new THREE.MeshStandardMaterial({
+      color,
+      metalness: 0.08,
+      roughness: 0.28,
+      emissive: new THREE.Color(color).multiplyScalar(0.04),
+    });
+  }
+
+  function bodyMaterial() {
+    return new THREE.MeshStandardMaterial({ ...plasticParams });
+  }
+
+  function addSticker(parent, face, color) {
+    const s = CUBELET_SIZE * 0.82;
+    const plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(s, s),
+      stickerMaterial(color)
+    );
+    const half = CUBELET_SIZE / 2 - STICKER_INSET;
+    const offset = half + 0.001;
+    if (face === 'px') { plane.position.set(offset, 0, 0); plane.rotation.y = Math.PI / 2; }
+    if (face === 'nx') { plane.position.set(-offset, 0, 0); plane.rotation.y = -Math.PI / 2; }
+    if (face === 'py') { plane.position.set(0, offset, 0); plane.rotation.x = -Math.PI / 2; }
+    if (face === 'ny') { plane.position.set(0, -offset, 0); plane.rotation.x = Math.PI / 2; }
+    if (face === 'pz') { plane.position.set(0, 0, offset); }
+    if (face === 'nz') { plane.position.set(0, 0, -offset); plane.rotation.y = Math.PI; }
+    parent.add(plane);
+  }
+
+  const cubelets = [];
+
+  function createCubelet(ix, iy, iz) {
+    const group = new THREE.Group();
+    group.userData.logical = { x: ix, y: iy, z: iz };
+    const geom = new RoundedBoxGeometry(CUBELET_SIZE, CUBELET_SIZE, CUBELET_SIZE, 5, BEVEL);
+    const mesh = new THREE.Mesh(geom, bodyMaterial());
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    if (ix === 1) addSticker(group, 'px', FACE.R.color);
+    if (ix === -1) addSticker(group, 'nx', FACE.L.color);
+    if (iy === 1) addSticker(group, 'py', FACE.U.color);
+    if (iy === -1) addSticker(group, 'ny', FACE.D.color);
+    if (iz === 1) addSticker(group, 'pz', FACE.F.color);
+    if (iz === -1) addSticker(group, 'nz', FACE.B.color);
+
+    group.position.set(ix * SPACING, iy * SPACING, iz * SPACING);
+    cubeRoot.add(group);
+    cubelets.push(group);
+    return group;
+  }
+
+  for (const x of GRID) for (const y of GRID) for (const z of GRID) {
+    createCubelet(x, y, z);
+  }
+
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = 2;
+  bgCanvas.height = 512;
+  const ctx = bgCanvas.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, '#12182a');
+  grad.addColorStop(0.55, '#0a0c14');
+  grad.addColorStop(1, '#050608');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 2, 512);
+  scene.background = new THREE.CanvasTexture(bgCanvas);
+
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(8, 64),
+    new THREE.MeshStandardMaterial({ color: 0x0a0c10, roughness: 0.9, metalness: 0 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -2.2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  const SNAP_Q = new THREE.Quaternion();
+  const WORLD_POS = new THREE.Vector3();
+  const WORLD_Q = new THREE.Quaternion();
+  const WORLD_SCALE = new THREE.Vector3();
+  const AXIS_VEC = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+
+  function snapScalar(v) {
+    const r = Math.round(v);
+    if (Math.abs(v - r) < 0.35) return r;
+    return Math.max(-1, Math.min(1, r));
+  }
+
+  function snapAngle(angle) {
+    const step = Math.PI / 2;
+    return Math.round(angle / step) * step;
+  }
+
+  function snapEulerRotation(obj) {
+    const e = obj.rotation;
+    e.x = snapAngle(e.x);
+    e.y = snapAngle(e.y);
+    e.z = snapAngle(e.z);
+    obj.rotation.set(e.x, e.y, e.z);
+  }
+
+  function normalizeCubelet(c) {
+    c.updateMatrixWorld(true);
+    c.getWorldPosition(WORLD_POS);
+    c.getWorldQuaternion(WORLD_Q);
+    scene.attach(c);
+    c.position.set(snapScalar(WORLD_POS.x), snapScalar(WORLD_POS.y), snapScalar(WORLD_POS.z));
+    const euler = new THREE.Euler().setFromQuaternion(WORLD_Q, 'XYZ');
+    c.rotation.set(snapAngle(euler.x), snapAngle(euler.y), snapAngle(euler.z));
+    c.updateMatrix();
+  }
+
+  function normalizeAllCubelets() {
+    const list = [...cubelets];
+    for (const c of list) normalizeCubelet(c);
+  }
+
+  function easeInOutCubic(t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  let animating = false;
+  const moveQueue = [];
+  const sessionMoves = [];
+  let moveCount = 0;
+  let timerStart = null;
+  let timerRaf = null;
+
+  function parseMove(notation) {
+    const base = notation.replace("'", '');
+    const face = FACE[base];
+    if (!face) return null;
+    const ccw = notation.includes("'");
+    const axis = face.axis;
+    const layer = face.layer;
+    const angle = (ccw ? 1 : -1) * (Math.PI / 2);
+    return { notation, axis, layer, angle, faceKey: base };
+  }
+
+  function invertMove(notation) {
+    return notation.includes("'") ? notation.replace("'", '') : `${notation}'`;
+  }
+
+  function getLayerCubelets(axis, layer) {
+    return cubelets.filter((c) => {
+      c.updateMatrixWorld(true);
+      c.getWorldPosition(WORLD_POS);
+      const coord = axis === 'x' ? WORLD_POS.x : axis === 'y' ? WORLD_POS.y : WORLD_POS.z;
+      return Math.round(coord) === layer;
+    });
+  }
+
+  function applyMoveQueued(notation, opts = {}) {
+    const record = opts.record !== false;
+    return new Promise((resolve) => {
+      moveQueue.push({ notation, record, resolve });
+      drainQueue();
+    });
+  }
+
+  function drainQueue() {
+    if (animating || moveQueue.length === 0) return;
+    const job = moveQueue.shift();
+    runMoveAnimation(job.notation, job.record).then(() => {
+      job.resolve();
+      drainQueue();
+    });
+  }
+
+  function runMoveAnimation(notation, record) {
+    const spec = parseMove(notation);
+    if (!spec) return Promise.resolve();
+    const layerPieces = getLayerCubelets(spec.axis, spec.layer);
+    if (layerPieces.length !== 9) {
+      console.warn('Layer piece count', layerPieces.length, spec);
+    }
+    pivot.rotation.set(0, 0, 0);
+    pivot.position.set(0, 0, 0);
+    pivot.updateMatrixWorld(true);
+    for (const p of layerPieces) pivot.attach(p);
+
+    const axisVec = AXIS_VEC[spec.axis];
+    const duration = 280;
+    const start = performance.now();
+    animating = true;
+
+    return new Promise((resolve) => {
+      function tick(now) {
+        const t = Math.min(1, (now - start) / duration);
+        const e = easeInOutCubic(t);
+        pivot.setRotationFromAxisAngle(axisVec, spec.angle * e);
+        if (t < 1) {
+          requestAnimationFrame(tick);
+        } else {
+          pivot.setRotationFromAxisAngle(axisVec, spec.angle);
+          for (const p of [...layerPieces]) scene.attach(p);
+          normalizeAllCubelets();
+          pivot.rotation.set(0, 0, 0);
+          animating = false;
+          if (record) {
+            sessionMoves.push(notation);
+            moveCount += 1;
+            updateMoveCount();
+          }
+          resolve();
+        }
+      }
+      requestAnimationFrame(tick);
+    });
+  }
+
+  function updateMoveCount() {
+    const el = document.getElementById('move-count');
+    if (el) el.textContent = `步数: ${moveCount}`;
+  }
+
+  function formatTime(ms) {
+    return `${(ms / 1000).toFixed(2)}s`;
+  }
+
+  function startTimer() {
+    timerStart = performance.now();
+    const el = document.getElementById('timer');
+    function loop() {
+      if (timerStart && el) el.textContent = `时间: ${formatTime(performance.now() - timerStart)}`;
+      timerRaf = requestAnimationFrame(loop);
+    }
+    cancelAnimationFrame(timerRaf);
+    loop();
+  }
+
+  function stopTimer() {
+    timerStart = null;
+    cancelAnimationFrame(timerRaf);
+  }
+
+  function isSolved() {
+    normalizeAllCubelets();
+    const slots = new Set();
+    const home = (ix, iy, iz) => `${ix},${iy},${iz}`;
+    for (const c of cubelets) {
+      c.updateMatrixWorld(true);
+      c.getWorldPosition(WORLD_POS);
+      const px = Math.round(WORLD_POS.x);
+      const py = Math.round(WORLD_POS.y);
+      const pz = Math.round(WORLD_POS.z);
+      const { x: ox, y: oy, z: oz } = c.userData.logical;
+      if (px !== ox || py !== oy || pz !== oz) return false;
+      const key = home(px, py, pz);
+      if (slots.has(key)) return false;
+      slots.add(key);
+      if (Math.abs(c.rotation.x) > 0.02 || Math.abs(c.rotation.y) > 0.02 || Math.abs(c.rotation.z) > 0.02) return false;
+    }
+    return slots.size === 27;
+  }
+
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  let dragState = null;
+  let inputLocked = false;
+
+  function pickCubeletsMeshes() {
+    const meshes = [];
+    for (const g of cubelets) {
+      g.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    }
+    return meshes;
+  }
+
+  function screenToMove(faceNormal, deltaX, deltaY) {
+    const camRight = new THREE.Vector3();
+    const camUp = new THREE.Vector3();
+    camera.matrixWorld.extractBasis(camRight, camUp, new THREE.Vector3());
+    const drag = camRight.multiplyScalar(deltaX).add(camUp.multiplyScalar(-deltaY));
+    const cross = new THREE.Vector3().crossVectors(faceNormal, drag);
+    let axis = 'x';
+    let absMax = Math.abs(cross.x);
+    if (Math.abs(cross.y) > absMax) { absMax = Math.abs(cross.y); axis = 'y'; }
+    if (Math.abs(cross.z) > absMax) axis = 'z';
+    const sign = cross[axis] >= 0 ? 1 : -1;
+    return { axis, sign };
+  }
+
+  function dragToNotation(hit, faceNormal, deltaX, deltaY) {
+    const { axis, sign } = screenToMove(faceNormal.clone().transformDirection(hit.object.matrixWorld), deltaX, deltaY);
+    hit.object.getWorldPosition(WORLD_POS);
+    const px = Math.round(WORLD_POS.x);
+    const py = Math.round(WORLD_POS.y);
+    const pz = Math.round(WORLD_POS.z);
+    const candidates = [];
+    for (const [key, def] of Object.entries(FACE)) {
+      if (def.axis !== axis) continue;
+      const layer = def.layer;
+      const onLayer =
+        (axis === 'x' && px === layer) ||
+        (axis === 'y' && py === layer) ||
+        (axis === 'z' && pz === layer);
+      if (!onLayer) continue;
+      const angle = sign > 0 ? -Math.PI / 2 : Math.PI / 2;
+      candidates.push({ notation: sign > 0 ? key : `${key}'`, def, angle });
+    }
+    return candidates[0]?.notation ?? null;
+  }
+
+  const canvas = renderer.domElement;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (inputLocked || animating) return;
+    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+    pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObjects(pickCubeletsMeshes(), false);
+    if (!hits.length) return;
+    controls.enabled = false;
+    const hit = hits[0];
+    const faceNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+    dragState = { hit, faceNormal, x: e.clientX, y: e.clientY, moved: false };
+    canvas.setPointerCapture(e.pointerId);
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragState) return;
+    const dx = e.clientX - dragState.x;
+    const dy = e.clientY - dragState.y;
+    if (!dragState.moved && Math.hypot(dx, dy) < 12) return;
+    dragState.moved = true;
+    const notation = dragToNotation(dragState.hit, dragState.faceNormal, dx, dy);
+    dragState = null;
+    controls.enabled = true;
+    if (notation) {
+      if (!timerStart) startTimer();
+      applyMoveQueued(notation);
+    }
+  });
+
+  function endDrag(e) {
+    if (dragState) {
+      dragState = null;
+      controls.enabled = true;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  const moveButtons = document.getElementById('move-buttons');
+  for (const [label, notation] of MOVE_DEFS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.dataset.notation = notation === 'Ui' ? "U'" : notation === 'Di' ? "D'" : notation === 'Li' ? "L'" : notation === 'Ri' ? "R'" : notation === 'Fi' ? "F'" : notation === 'Bi' ? "B'" : notation;
+    const n = btn.dataset.notation;
+    btn.addEventListener('click', () => {
+      if (inputLocked) return;
+      if (!timerStart) startTimer();
+      applyMoveQueued(n);
+    });
+    moveButtons.appendChild(btn);
+  }
+
+  const KEY_MAP = {
+    u: 'U', i: "U'",
+    d: 'D', k: "D'",
+    l: 'L', j: "L'",
+    r: 'R', KeyL: "R'",
+    f: 'F', t: "F'",
+    b: 'B', KeyB: "B'",
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (inputLocked) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.code;
+    const notation = KEY_MAP[k];
+    if (!notation) return;
+    e.preventDefault();
+    if (!timerStart) startTimer();
+    applyMoveQueued(notation);
+  });
+
+  async function scramble(steps = 20) {
+    inputLocked = true;
+    sessionMoves.length = 0;
+    const faces = ['U', 'D', 'L', 'R', 'F', 'B'];
+    let last = '';
+    for (let i = 0; i < steps; i++) {
+      let f = faces[Math.floor(Math.random() * faces.length)];
+      while (f === last) f = faces[Math.floor(Math.random() * faces.length)];
+      last = f;
+      const notation = Math.random() < 0.5 ? f : `${f}'`;
+      await applyMoveQueued(notation);
+    }
+    moveCount = 0;
+    updateMoveCount();
+    inputLocked = false;
+    startTimer();
+  }
+
+  async function autoSolve() {
+    if (!sessionMoves.length) return;
+    inputLocked = true;
+    const steps = [...sessionMoves].reverse().map(invertMove);
+    sessionMoves.length = 0;
+    const buttons = [...moveButtons.querySelectorAll('button')];
+    for (const notation of steps) {
+      buttons.forEach((b) => b.classList.toggle('active-step', b.dataset.notation === notation));
+      await applyMoveQueued(notation, { record: false });
+    }
+    buttons.forEach((b) => b.classList.remove('active-step'));
+    inputLocked = false;
+    if (isSolved()) showCelebration();
+  }
+
+  function showCelebration() {
+    stopTimer();
+    const elapsed = document.getElementById('timer')?.textContent ?? '';
+    document.getElementById('celebration-stats').textContent = `${elapsed} · ${moveCount} 步`;
+    document.getElementById('celebration').style.display = 'grid';
+  }
+
+  function resetCube() {
+    inputLocked = true;
+    moveQueue.length = 0;
+    while (cubeRoot.children.length) cubeRoot.remove(cubeRoot.children[0]);
+    cubelets.length = 0;
+    for (const x of GRID) for (const y of GRID) for (const z of GRID) createCubelet(x, y, z);
+    sessionMoves.length = 0;
+    moveCount = 0;
+    updateMoveCount();
+    stopTimer();
+    const tel = document.getElementById('timer');
+    if (tel) tel.textContent = '时间: 0.00s';
+    inputLocked = false;
+    document.getElementById('celebration').style.display = 'none';
+  }
+
+  document.getElementById('btn-scramble')?.addEventListener('click', () => scramble(20));
+  document.getElementById('btn-solve')?.addEventListener('click', () => autoSolve());
+  document.getElementById('btn-reset')?.addEventListener('click', () => resetCube());
+  document.getElementById('btn-celebration-close')?.addEventListener('click', () => {
+    document.getElementById('celebration').style.display = 'none';
+  });
+
+  document.getElementById('panel').style.display = 'block';
+  document.getElementById('stats-bar').style.display = 'flex';
+
+  function resize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+  window.addEventListener('resize', resize);
+
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+
+  function waitAnimation() {
+    return new Promise((resolve) => {
+      function check() {
+        if (!animating && moveQueue.length === 0) resolve();
+        else requestAnimationFrame(check);
+      }
+      check();
+    });
+  }
+
+  window.__RUBIK_TEST__ = {
+    phase: 4,
+    threeVersion: THREE_VERSION,
+    cubeletCount: () => cubelets.length,
+    cubelets,
+    applyMove: (n, o) => applyMoveQueued(n, o),
+    waitIdle: waitAnimation,
+    normalizeAll: normalizeAllCubelets,
+    isSolved,
+    getLayerCount: (axis, layer) => getLayerCubelets(axis, layer).length,
+    runSequence: async (moves) => {
+      for (const m of moves) await applyMoveQueued(m, { record: false });
+      await waitAnimation();
+    },
+    scramble: () => scramble(20),
+    reset: resetCube,
+    sessionMoves: () => [...sessionMoves],
+    parseMove,
+  };
+  </script>
+</body>
+</html>

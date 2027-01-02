@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D 落日游乐园过山车第一人称模拟器</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0a12; font-family: "Segoe UI", system-ui, sans-serif; }
+    #c { display: block; width: 100%; height: 100%; }
+    #hud {
+      position: fixed; inset: 0; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between; padding: 16px 20px;
+    }
+    .hud-panel {
+      pointer-events: auto;
+      align-self: flex-end;
+      min-width: 220px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 210, 170, 0.28);
+      background: linear-gradient(135deg, rgba(20, 12, 35, 0.55), rgba(60, 28, 52, 0.35));
+      backdrop-filter: blur(10px);
+      color: #ffe9d6;
+      font-size: 13px;
+      line-height: 1.65;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+    .hud-panel h1 { font-size: 14px; font-weight: 600; letter-spacing: 0.04em; margin-bottom: 8px; color: #ffd5b2; }
+    .hud-val { font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 700; color: #fff5ec; }
+    .hud-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; }
+    .hud-actions {
+      pointer-events: auto;
+      align-self: flex-start;
+      display: flex; flex-wrap: wrap; gap: 8px;
+    }
+    .hud-actions button {
+      border: 1px solid rgba(255, 200, 150, 0.35);
+      background: rgba(12, 10, 22, 0.45);
+      color: #ffe6cc;
+      border-radius: 999px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .hud-actions button.active { background: rgba(255, 140, 90, 0.35); border-color: rgba(255, 170, 120, 0.85); }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud">
+    <div class="hud-actions">
+      <button type="button" data-view="first" class="active">第一人称</button>
+      <button type="button" data-view="chase">追车俯瞰</button>
+      <button type="button" data-view="orbit">自由漫游</button>
+      <button type="button" id="btn-mute">声音：开</button>
+    </div>
+    <div class="hud-panel">
+      <h1>落日飞驰 · 实时 telemetry</h1>
+      <div class="hud-row"><span>时速</span><span class="hud-val" id="hud-speed">0</span><span>km/h</span></div>
+      <div class="hud-row"><span>海拔</span><span class="hud-val" id="hud-alt">0</span><span>m</span></div>
+      <div class="hud-row"><span>G 力</span><span class="hud-val" id="hud-g">1.0</span><span>G</span></div>
+      <div style="margin-top:8px;opacity:0.92" id="hud-seg">链条爬升</div>
+    </div>
+  </div>
+  <script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const DEG = Math.PI / 180;
+const GRAVITY = 9.81;
+const TRACK_SAMPLES = 2400;
+const RAIL_GAP = 1.15;
+const RAIL_RADIUS = 0.11;
+const TIE_SPACING = 2.4;
+const PILLAR_SPACING = 7.5;
+
+// —— 闭环控制点：链条爬升 → 悬停 → 俯冲 → 侧倾弯 → 垂直回环 → 驼峰 ——
+function buildTrackControlPoints() {
+  const pts = [];
+  const push = (x, y, z) => pts.push(new THREE.Vector3(x, y, z));
+
+  push(0, 7, 0);
+  push(0, 7, -12);
+  push(0, 14, -28);
+  push(0, 28, -48);
+  push(0, 42, -68);
+  push(0, 52, -82);
+  push(0, 55, -92);
+  push(0, 55, -98);
+  push(0, 54, -104);
+  push(0, 38, -118);
+  push(0, 18, -128);
+  push(0, 10, -138);
+  push(8, 11, -148);
+  push(24, 14, -152);
+  push(38, 22, -150);
+  push(48, 34, -142);
+  push(54, 48, -128);
+  push(56, 58, -110);
+  push(54, 52, -88);
+  push(50, 38, -72);
+  push(44, 28, -58);
+  push(38, 24, -50);
+  push(32, 28, -48);
+  push(26, 38, -52);
+  push(22, 52, -58);
+  push(20, 58, -66);
+  push(22, 52, -74);
+  push(28, 38, -82);
+  push(36, 26, -90);
+  push(44, 20, -98);
+  push(42, 28, -108);
+  push(36, 38, -118);
+  push(26, 44, -128);
+  push(14, 40, -136);
+  push(4, 32, -140);
+  push(-4, 22, -136);
+  push(-8, 14, -128);
+  push(-6, 10, -118);
+  push(0, 9, -108);
+  push(0, 8, -88);
+  push(0, 8, -58);
+  push(0, 7, -28);
+  return pts;
+}
+
+function arcLengthTable(curve, segments) {
+  const us = new Float32Array(segments + 1);
+  const lengths = new Float32Array(segments + 1);
+  let total = 0;
+  const prev = curve.getPointAt(0, new THREE.Vector3());
+  us[0] = 0;
+  lengths[0] = 0;
+  for (let i = 1; i <= segments; i++) {
+    const u = i / segments;
+    const p = curve.getPointAt(u, new THREE.Vector3());
+    total += p.distanceTo(prev);
+    us[i] = u;
+    lengths[i] = total;
+    prev.copy(p);
+  }
+  return { us, lengths, total };
+}
+
+function uAtDistance(table, dist) {
+  const { lengths, us, total } = table;
+  const d = ((dist % total) + total) % total;
+  let lo = 0;
+  let hi = lengths.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (lengths[mid] < d) lo = mid + 1;
+    else hi = mid;
+  }
+  const i = Math.max(1, lo);
+  const t = (d - lengths[i - 1]) / Math.max(1e-6, lengths[i] - lengths[i - 1]);
+  return THREE.MathUtils.lerp(us[i - 1], us[i], t);
+}
+
+/** 平行运输标架 + 区段侧倾角（弧度） */
+function computeTransportFrames(curve, segments, closed, rollAtU) {
+  const tangents = new Array(segments + 1);
+  for (let i = 0; i <= segments; i++) {
+    tangents[i] = curve.getTangentAt(i / segments, new THREE.Vector3()).normalize();
+  }
+  for (let i = 1; i <= segments; i++) {
+    if (tangents[i].dot(tangents[i - 1]) < 0) tangents[i].multiplyScalar(-1);
+  }
+
+  const normals = new Array(segments + 1);
+  const binormals = new Array(segments + 1);
+  const up = new THREE.Vector3(0, 1, 0);
+  let normal = new THREE.Vector3();
+  const t0 = tangents[0];
+  normal.copy(up).sub(t0.clone().multiplyScalar(up.dot(t0)));
+  if (normal.lengthSq() < 1e-8) {
+    normal.set(1, 0, 0).sub(t0.clone().multiplyScalar(t0.x)).normalize();
+  } else normal.normalize();
+
+  normals[0] = normal.clone();
+  binormals[0] = new THREE.Vector3().crossVectors(t0, normal).normalize();
+
+  const axis = new THREE.Vector3();
+  let prevRoll = rollAtU(0);
+  for (let i = 1; i <= segments; i++) {
+    const ta = tangents[i - 1];
+    const tb = tangents[i];
+    axis.crossVectors(ta, tb);
+    const axLen = axis.length();
+    if (axLen > 1e-8) {
+      axis.divideScalar(axLen);
+      const ang = Math.acos(THREE.MathUtils.clamp(ta.dot(tb), -1, 1));
+      normal.applyAxisAngle(axis, ang);
+    }
+    normal.sub(tb.clone().multiplyScalar(normal.dot(tb)));
+    if (normal.lengthSq() < 1e-10) normal.copy(normals[i - 1]);
+    else normal.normalize();
+
+    let bin = new THREE.Vector3().crossVectors(tb, normal).normalize();
+    let roll = rollAtU(i / segments);
+    let delta = roll - prevRoll;
+    if (delta > Math.PI) delta -= Math.PI * 2;
+    if (delta < -Math.PI) delta += Math.PI * 2;
+    prevRoll += delta;
+    if (Math.abs(delta) > 1e-8) {
+      const nr = normal.clone().multiplyScalar(Math.cos(delta))
+        .add(bin.clone().multiplyScalar(Math.sin(delta)));
+      normal.copy(nr.normalize());
+      bin.crossVectors(tb, normal).normalize();
+    }
+    normals[i] = normal.clone();
+    binormals[i] = bin;
+  }
+
+  if (closed) {
+    spreadClosedFrameTwist(framesFromArrays(tangents, normals, binormals), segments);
+  }
+  return { tangents, normals, binormals };
+}
+
+function framesFromArrays(tangents, normals, binormals) {
+  return { tangents, normals, binormals };
+}
+
+function rotateFrameAroundTangent(frames, index, angle) {
+  const tb = frames.tangents[index];
+  const n = frames.normals[index];
+  const b = frames.binormals[index];
+  const nr = n.clone().multiplyScalar(Math.cos(angle)).add(b.clone().multiplyScalar(Math.sin(angle)));
+  n.copy(nr.normalize());
+  b.crossVectors(tb, n).normalize();
+}
+
+/** 将首尾姿态差均摊为沿切线的滚转，避免闭环接缝 180° 跳变 */
+function spreadClosedFrameTwist(frames, segments) {
+  const qStart = new THREE.Quaternion();
+  const qEnd = new THREE.Quaternion();
+  frameOrientationAt(frames, 0, qStart);
+  frameOrientationAt(frames, 1 - 1 / segments, qEnd);
+  let full = qEnd.angleTo(qStart);
+  if (full < 1e-4) return;
+
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    rotateFrameAroundTangent(frames, i, -full * u);
+  }
+}
+
+function smooth01(t) {
+  const x = THREE.MathUtils.clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+function bankRollAtU(u) {
+  const liftEnd = 0.12;
+  const dropEnd = 0.22;
+  const turnEnd = 0.32;
+  const loopStart = 0.34;
+  const loopEnd = 0.48;
+  const hillsEnd = 0.78;
+
+  let roll = 0;
+  if (u >= dropEnd && u < turnEnd) {
+    const t = smooth01((u - dropEnd) / (turnEnd - dropEnd));
+    roll = 38 * DEG * Math.sin(t * Math.PI);
+  } else if (u >= loopStart && u < loopEnd) {
+    const t = smooth01((u - loopStart) / (loopEnd - loopStart));
+    roll = 2 * Math.PI * t;
+  } else if (u >= loopEnd && u < hillsEnd) {
+    const t = (u - loopEnd) / (hillsEnd - loopEnd);
+    roll = 2 * Math.PI + 8 * DEG * Math.sin(t * Math.PI * 4);
+  } else if (u >= hillsEnd) {
+    const t = smooth01((u - hillsEnd) / (1 - hillsEnd));
+    roll = (2 * Math.PI) * (1 - t);
+  }
+  return roll;
+}
+
+function segmentNameAtU(u) {
+  if (u < 0.12) return '链条爬升';
+  if (u < 0.14) return '高空悬停';
+  if (u < 0.22) return '70°大俯冲';
+  if (u < 0.32) return '侧倾高速弯';
+  if (u < 0.48) return '垂直大回环';
+  if (u < 0.78) return '驼峰失重区';
+  return '回到站台';
+}
+
+function buildTrackMeshes(curve, frames, arcTable) {
+  const group = new THREE.Group();
+  const metal = new THREE.MeshStandardMaterial({
+    color: 0xb8c4d8,
+    metalness: 0.92,
+    roughness: 0.32,
+  });
+  const spineMat = new THREE.MeshStandardMaterial({
+    color: 0x6b7280,
+    metalness: 0.7,
+    roughness: 0.45,
+  });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 });
+
+  const sampleU = (idx) => idx / TRACK_SAMPLES;
+  const posAt = (u, lateral, out) => {
+    const i = Math.min(TRACK_SAMPLES, Math.max(0, Math.round(u * TRACK_SAMPLES)));
+    const p = curve.getPointAt(u, new THREE.Vector3());
+    const bin = frames.binormals[i];
+    out.copy(p).addScaledVector(bin, lateral);
+    return out;
+  };
+
+  const railGeo = new THREE.CylinderGeometry(RAIL_RADIUS, RAIL_RADIUS, 1, 10, 1, false);
+  railGeo.rotateX(Math.PI / 2);
+  const railL = new THREE.InstancedMesh(railGeo, metal, TRACK_SAMPLES + 1);
+  const railR = new THREE.InstancedMesh(railGeo, metal, TRACK_SAMPLES + 1);
+  const dummy = new THREE.Object3D();
+  const pL = new THREE.Vector3();
+  const pR = new THREE.Vector3();
+
+  for (let i = 0; i <= TRACK_SAMPLES; i++) {
+    const u = sampleU(i);
+    const fwd = frames.tangents[i].clone().multiplyScalar(-1);
+    const normal = frames.normals[i];
+    const bin = frames.binormals[i];
+    posAt(u, -RAIL_GAP * 0.5, pL);
+    posAt(u, RAIL_GAP * 0.5, pR);
+    const m = new THREE.Matrix4().makeBasis(bin, normal, fwd);
+    dummy.matrix.copy(m).setPosition(pL);
+    railL.setMatrixAt(i, dummy.matrix);
+    dummy.matrix.setPosition(pR);
+    railR.setMatrixAt(i, dummy.matrix);
+  }
+  railL.instanceMatrix.needsUpdate = true;
+  railR.instanceMatrix.needsUpdate = true;
+  group.add(railL, railR);
+
+  const tieCount = Math.floor(arcTable.total / TIE_SPACING);
+  const tieGeo = new THREE.BoxGeometry(RAIL_GAP + 0.35, 0.12, 0.35);
+  const ties = new THREE.InstancedMesh(tieGeo, woodMat, tieCount);
+  let tieIdx = 0;
+  for (let d = 0; d < arcTable.total && tieIdx < tieCount; d += TIE_SPACING) {
+    const u = uAtDistance(arcTable, d);
+    const i = Math.round(u * TRACK_SAMPLES);
+    const p = curve.getPointAt(u, new THREE.Vector3());
+    const tangent = frames.tangents[i].clone().negate();
+    const normal = frames.normals[i];
+    const bin = frames.binormals[i];
+    dummy.matrix.makeBasis(bin, normal, tangent).setPosition(p);
+    ties.setMatrixAt(tieIdx++, dummy.matrix);
+  }
+  ties.count = tieIdx;
+  ties.instanceMatrix.needsUpdate = true;
+  group.add(ties);
+
+  const spineGeo = new THREE.BoxGeometry(0.18, 0.22, 1);
+  const spine = new THREE.InstancedMesh(spineGeo, spineMat, TRACK_SAMPLES + 1);
+  for (let i = 0; i <= TRACK_SAMPLES; i++) {
+    const u = sampleU(i);
+    const tangent = frames.tangents[i].clone().negate();
+    const normal = frames.normals[i];
+    const bin = frames.binormals[i];
+    const p = curve.getPointAt(u, new THREE.Vector3());
+    dummy.matrix.makeBasis(bin, normal, tangent).setPosition(p);
+    spine.setMatrixAt(i, dummy.matrix);
+  }
+  spine.instanceMatrix.needsUpdate = true;
+  group.add(spine);
+
+  const pillarCount = Math.floor(arcTable.total / PILLAR_SPACING);
+  const pillarGeo = new THREE.BoxGeometry(0.35, 1, 0.35);
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x4a5568, metalness: 0.55, roughness: 0.5 });
+  const pillars = new THREE.InstancedMesh(pillarGeo, pillarMat, pillarCount);
+  const groundY = (x, z) => Math.sin(x * 0.02) * 2 + Math.cos(z * 0.015) * 1.5;
+  let pIdx = 0;
+  for (let d = 0; d < arcTable.total && pIdx < pillarCount; d += PILLAR_SPACING) {
+    const u = uAtDistance(arcTable, d);
+    const p = curve.getPointAt(u, new THREE.Vector3());
+    if (p.y < 6) continue;
+    const gy = groundY(p.x, p.z);
+    const h = Math.max(0.5, p.y - gy);
+    dummy.position.set(p.x, gy + h * 0.5, p.z);
+    dummy.scale.set(1, h, 1);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    pillars.setMatrixAt(pIdx++, dummy.matrix);
+  }
+  pillars.count = pIdx;
+  pillars.instanceMatrix.needsUpdate = true;
+  group.add(pillars);
+
+  return { group, pillarCount: pIdx };
+}
+
+function frameOrientationAt(frames, u, target) {
+  const i = Math.min(TRACK_SAMPLES, Math.max(0, Math.round(u * TRACK_SAMPLES)));
+  const tangent = frames.tangents[i].clone().negate();
+  const normal = frames.normals[i];
+  const bin = frames.binormals[i];
+  const m = new THREE.Matrix4().makeBasis(bin, normal, tangent);
+  target.setFromRotationMatrix(m);
+  return target;
+}
+
+function maxFrameJumpDegrees(frames) {
+  const q0 = new THREE.Quaternion();
+  const q1 = new THREE.Quaternion();
+  let maxDeg = 0;
+  let maxAt = 0;
+  for (let i = 1; i <= TRACK_SAMPLES; i++) {
+    frameOrientationAt(frames, (i - 1) / TRACK_SAMPLES, q0);
+    frameOrientationAt(frames, i / TRACK_SAMPLES, q1);
+    if (q0.dot(q1) < 0) q1.set(-q1.x, -q1.y, -q1.z, -q1.w);
+    const ang = q0.angleTo(q1) * (180 / Math.PI);
+    if (ang > maxDeg) {
+      maxDeg = ang;
+      maxAt = i;
+    }
+  }
+  return { maxDeg, maxAt, maxU: maxAt / TRACK_SAMPLES };
+}
+
+// —— 场景基础 ——
+const canvas = document.querySelector('#c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.15, 2500);
+camera.position.set(0, 40, 120);
+
+const orbit = new OrbitControls(camera, canvas);
+orbit.target.set(0, 35, -60);
+orbit.enabled = false;
+orbit.update();
+
+scene.add(new THREE.AmbientLight(0xffc9a8, 0.45));
+const sun = new THREE.DirectionalLight(0xff8c5a, 1.35);
+sun.position.set(-120, 85, 60);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun);
+
+function buildSunsetSky() {
+  const geo = new THREE.SphereGeometry(1200, 32, 16);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      top: { value: new THREE.Color(0x2a1a4a) },
+      mid: { value: new THREE.Color(0xd45a78) },
+      bottom: { value: new THREE.Color(0xffb36a) },
+    },
+    vertexShader: `varying vec3 vPos; void main(){ vPos=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `
+      varying vec3 vPos;
+      uniform vec3 top, mid, bottom;
+      void main(){
+        float h = normalize(vPos).y * 0.5 + 0.5;
+        vec3 c = mix(bottom, mid, smoothstep(0.0, 0.45, h));
+        c = mix(c, top, smoothstep(0.45, 1.0, h));
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
+function buildEnvironment(curveRef) {
+  const env = new THREE.Group();
+  env.add(buildSunsetSky());
+
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(900, 64),
+    new THREE.MeshStandardMaterial({ color: 0x3d4f38, roughness: 0.95 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  env.add(ground);
+
+  const lake = new THREE.Mesh(
+    new THREE.CircleGeometry(160, 48),
+    new THREE.MeshStandardMaterial({
+      color: 0xffa96a,
+      metalness: 0.85,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.72,
+    }),
+  );
+  lake.rotation.x = -Math.PI / 2;
+  lake.position.set(95, 0.15, 45);
+  env.add(lake);
+
+  const mountMat = new THREE.MeshStandardMaterial({ color: 0x3f3350, roughness: 0.95 });
+  [[-260, 95, -140, 1.2], [-170, 70, -210, 0.9], [210, 85, -180, 1.0], [260, 78, 20, 0.85]].forEach(([x, h, z, s]) => {
+    const m = new THREE.Mesh(new THREE.ConeGeometry(120 * s, h, 5), mountMat);
+    m.position.set(x, h * 0.5 - 8, z);
+    env.add(m);
+  });
+
+  const treeGeo = new THREE.ConeGeometry(1.4, 4.2, 5);
+  const trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 1.2, 5);
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f6a3b, roughness: 0.9 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4e342e });
+  const trees = new THREE.InstancedMesh(treeGeo, leafMat, 140);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < 140; i++) {
+    const a = (i / 140) * Math.PI * 2;
+    const r = 70 + (i % 7) * 12;
+    dummy.position.set(Math.cos(a) * r, 2.2, Math.sin(a) * r - 40);
+    dummy.rotation.y = i * 0.7;
+    dummy.scale.setScalar(0.7 + (i % 5) * 0.08);
+    dummy.updateMatrix();
+    trees.setMatrixAt(i, dummy.matrix);
+  }
+  trees.instanceMatrix.needsUpdate = true;
+  env.add(trees);
+  for (let i = 0; i < 40; i++) {
+    const t = new THREE.Group();
+    const a = i / 40 * Math.PI * 2;
+    const r = 85 + (i % 3) * 15;
+    t.position.set(Math.cos(a) * r, 0, Math.sin(a) * r - 20);
+    t.add(new THREE.Mesh(trunkGeo, trunkMat));
+    const leaf = new THREE.Mesh(treeGeo, leafMat);
+    leaf.position.y = 2.3;
+    t.add(leaf);
+    env.add(t);
+  }
+
+  const wheel = new THREE.Group();
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(36, 1.6, 8, 36),
+    new THREE.MeshBasicMaterial({ color: 0xffbe7a, transparent: true, opacity: 0.75 }),
+  );
+  ring.rotation.y = Math.PI / 2;
+  wheel.add(ring);
+  for (let i = 0; i < 12; i++) {
+    const sp = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 26, 1.2),
+      new THREE.MeshBasicMaterial({ color: 0xffd9a6, transparent: true, opacity: 0.45 }),
+    );
+    sp.rotation.z = (i / 12) * Math.PI * 2;
+    wheel.add(sp);
+  }
+  wheel.position.set(-180, 42, 120);
+  wheel.userData.spin = true;
+  env.add(wheel);
+
+  const neonMat = new THREE.MeshStandardMaterial({
+    color: 0xff3ecf,
+    emissive: 0xff2fd0,
+    emissiveIntensity: 1.6,
+    roughness: 0.35,
+    metalness: 0.2,
+  });
+  for (let u = 0.32; u < 0.42; u += 0.012) {
+    const p = curveRef.getPointAt(u % 1, new THREE.Vector3());
+    const ringT = new THREE.Mesh(new THREE.TorusGeometry(5.8, 0.18, 6, 32), neonMat);
+    ringT.position.copy(p);
+    ringT.lookAt(curveRef.getPointAt((u + 0.004) % 1, new THREE.Vector3()));
+    env.add(ringT);
+  }
+
+  env.userData.wheel = wheel;
+  return env;
+}
+
+const curve = new THREE.CatmullRomCurve3(buildTrackControlPoints(), true, 'catmullrom', 0.12);
+curve.closed = true;
+const arcTable = arcLengthTable(curve, TRACK_SAMPLES);
+const frames = computeTransportFrames(curve, TRACK_SAMPLES, true, bankRollAtU);
+const track = buildTrackMeshes(curve, frames, arcTable);
+scene.add(track.group);
+const environment = buildEnvironment(curve);
+scene.add(environment);
+
+const audio = { ctx: null, muted: false, master: null, wind: null, chain: null };
+
+function initAudio() {
+  if (audio.ctx) return;
+  const ctx = new AudioContext();
+  const master = ctx.createGain();
+  master.gain.value = 0.42;
+  master.connect(ctx.destination);
+
+  const wind = ctx.createOscillator();
+  wind.type = 'sawtooth';
+  wind.frequency.value = 58;
+  const windGain = ctx.createGain();
+  windGain.gain.value = 0.02;
+  const windFilter = ctx.createBiquadFilter();
+  windFilter.type = 'lowpass';
+  windFilter.frequency.value = 420;
+  wind.connect(windFilter).connect(windGain).connect(master);
+  wind.start();
+
+  const chainOsc = ctx.createOscillator();
+  chainOsc.type = 'square';
+  chainOsc.frequency.value = 3.8;
+  const chainGain = ctx.createGain();
+  chainGain.gain.value = 0;
+  chainOsc.connect(chainGain).connect(master);
+  chainOsc.start();
+
+  audio.ctx = ctx;
+  audio.master = master;
+  audio.wind = { osc: wind, gain: windGain, filter: windFilter };
+  audio.chain = { osc: chainOsc, gain: chainGain };
+}
+
+function updateAudio() {
+  if (!audio.ctx || audio.muted) return;
+  const s = coaster.state;
+  const windAmt = THREE.MathUtils.clamp((s.kmh - 12) / 90, 0, 1);
+  audio.wind.gain.gain.value = 0.015 + windAmt * 0.12;
+  audio.wind.filter.frequency.value = 260 + windAmt * 900;
+  const chainAmt = s.segment === '链条爬升' ? 0.09 : 0;
+  audio.chain.gain.gain.value = chainAmt;
+}
+
+const hud = {
+  speed: document.getElementById('hud-speed'),
+  alt: document.getElementById('hud-alt'),
+  g: document.getElementById('hud-g'),
+  seg: document.getElementById('hud-seg'),
+  muteBtn: document.getElementById('btn-mute'),
+};
+
+function updateHud() {
+  const s = coaster.state;
+  hud.speed.textContent = Math.round(s.kmh).toString();
+  hud.alt.textContent = s.altitude.toFixed(1);
+  hud.g.textContent = s.gForce.toFixed(2);
+  hud.seg.textContent = s.segment;
+}
+
+document.querySelectorAll('[data-view]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.getAttribute('data-view');
+    setView(mode);
+    document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b === btn));
+    initAudio();
+    if (audio.ctx?.state === 'suspended') audio.ctx.resume();
+  });
+});
+hud.muteBtn.addEventListener('click', () => {
+  initAudio();
+  audio.muted = !audio.muted;
+  if (audio.master) audio.master.gain.value = audio.muted ? 0 : 0.42;
+  hud.muteBtn.textContent = audio.muted ? '声音：关' : '声音：开';
+});
+
+const LIFT_U_END = 0.12;
+const CREST_U = 0.145;
+const DRAG = 0.018;
+
+function heightAtU(u) {
+  return curve.getPointAt(u, new THREE.Vector3()).y;
+}
+
+function curvatureAtU(u) {
+  const eps = 1 / TRACK_SAMPLES;
+  const u0 = (u - eps + 1) % 1;
+  const u1 = (u + eps) % 1;
+  const t0 = curve.getTangentAt(u0, new THREE.Vector3()).normalize();
+  const t1 = curve.getTangentAt(u1, new THREE.Vector3()).normalize();
+  const dt = Math.max(1e-6, curve.getPointAt(u1, new THREE.Vector3()).distanceTo(curve.getPointAt(u0, new THREE.Vector3())));
+  return t1.clone().sub(t0).length() / dt;
+}
+
+function placeBodyAtU(dist, body, lateral = 0) {
+  const u = uAtDistance(arcTable, dist);
+  const i = Math.min(TRACK_SAMPLES, Math.max(0, Math.round(u * TRACK_SAMPLES)));
+  const pos = curve.getPointAt(u, new THREE.Vector3());
+  const bin = frames.binormals[i];
+  body.position.copy(pos).addScaledVector(bin, lateral);
+  frameOrientationAt(frames, u, body.quaternion);
+  return u;
+}
+
+function buildTrain() {
+  const root = new THREE.Group();
+  const carMat = new THREE.MeshStandardMaterial({ color: 0xcf2f4a, metalness: 0.55, roughness: 0.35 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, metalness: 0.4, roughness: 0.5 });
+  const cars = [];
+  const offsets = [0, -3.4, -6.8, -10.2];
+
+  offsets.forEach((back, idx) => {
+    const car = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.05, 2.6), carMat);
+    body.position.y = 0.35;
+    car.add(body);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.35, 2.1), trimMat);
+    seat.position.set(0, 0.78, 0);
+    car.add(seat);
+    if (idx === 0) {
+      const bar = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.05, 8, 20, Math.PI), trimMat);
+      bar.rotation.x = Math.PI / 2;
+      bar.position.set(0, 1.02, -0.75);
+      car.add(bar);
+      const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.32, 0.35), trimMat);
+      bumper.position.set(0, 0.45, -1.45);
+      car.add(bumper);
+      const railL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 0.08), trimMat);
+      railL.position.set(-0.7, 0.85, -1.1);
+      const railR = railL.clone();
+      railR.position.x = 0.7;
+      car.add(railL, railR);
+    }
+    car.userData.back = back;
+    root.add(car);
+    cars.push(car);
+  });
+  scene.add(root);
+  return { root, cars, offsets };
+}
+
+const train = buildTrain();
+const fpRig = new THREE.Group();
+{
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, metalness: 0.4, roughness: 0.5 });
+  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.32, 0.35), trimMat);
+  bumper.position.set(0, -0.35, -1.05);
+  fpRig.add(bumper);
+  const bar = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.05, 8, 20, Math.PI), trimMat);
+  bar.rotation.x = Math.PI / 2;
+  bar.position.set(0, -0.08, -1.2);
+  fpRig.add(bar);
+  [-0.7, 0.7].forEach((x) => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 0.08), trimMat);
+    rail.position.set(x, 0.15, -0.85);
+    fpRig.add(rail);
+  });
+}
+fpRig.visible = false;
+camera.add(fpRig);
+
+const coaster = {
+  curve,
+  arcTable,
+  frames,
+  track,
+  train,
+  state: {
+    distance: 0,
+    speed: 8.5,
+    u: 0,
+    mode: 'lift',
+    releaseHeight: 55,
+    releaseSpeed: 8.5,
+    gForce: 1,
+    altitude: 7,
+    kmh: 0,
+    segment: '链条爬升',
+  },
+  view: 'first',
+};
+
+window.__COASTER__ = coaster;
+
+function setView(mode) {
+  coaster.view = mode;
+  orbit.enabled = mode === 'orbit';
+  fpRig.visible = mode === 'first';
+}
+
+function updatePhysics(dt) {
+  const s = coaster.state;
+  const u = uAtDistance(arcTable, s.distance);
+  s.u = u;
+  s.segment = segmentNameAtU(u);
+  s.altitude = heightAtU(u);
+
+  if (s.mode === 'lift') {
+    s.speed = 8.5;
+    if (u >= CREST_U) {
+      s.mode = 'free';
+      s.releaseHeight = s.altitude;
+      s.releaseSpeed = s.speed;
+    }
+  } else {
+    const v2 = Math.max(0, s.releaseSpeed ** 2 + 2 * GRAVITY * (s.releaseHeight - s.altitude));
+    s.speed = Math.sqrt(v2) * (1 - DRAG * dt);
+    if (s.speed < 3.2 && u > 0.85) {
+      s.mode = 'lift';
+      s.speed = 8.5;
+    }
+  }
+
+  const k = curvatureAtU(u);
+  const cent = (s.speed ** 2) * k;
+  const nY = frames.normals[Math.round(u * TRACK_SAMPLES)].y;
+  s.gForce = THREE.MathUtils.clamp((cent / GRAVITY) + Math.abs(nY), 0.05, 5.5);
+  s.kmh = s.speed * 3.6;
+
+  s.distance = (s.distance + s.speed * dt) % arcTable.total;
+}
+
+function updateTrainPose() {
+  train.cars.forEach((car) => {
+    placeBodyAtU(coaster.state.distance + car.userData.back, car);
+  });
+}
+
+const baseFov = 68;
+const chaseLook = new THREE.Vector3();
+
+function updateCamera(dt) {
+  const u = coaster.state.u;
+  const headDist = coaster.state.distance;
+
+  if (coaster.view === 'first') {
+    const eye = new THREE.Vector3();
+    const i = Math.round(u * TRACK_SAMPLES);
+    const pos = curve.getPointAt(u, new THREE.Vector3());
+    const bin = frames.binormals[i];
+    const normal = frames.normals[i];
+    eye.copy(pos).addScaledVector(bin, 0.12).addScaledVector(normal, 0.95);
+    camera.position.copy(eye);
+    frameOrientationAt(frames, u, camera.quaternion);
+    const fwd = frames.tangents[i].clone().multiplyScalar(-1);
+    camera.position.addScaledVector(fwd, 0.35);
+    const shake = coaster.state.kmh > 45 ? (coaster.state.kmh - 45) * 0.00008 : 0;
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    const fov = baseFov + THREE.MathUtils.clamp((coaster.state.kmh - 35) * 0.085, 0, 16);
+    camera.fov += (fov - camera.fov) * Math.min(1, dt * 6);
+    camera.updateProjectionMatrix();
+  } else if (coaster.view === 'chase') {
+    const backU = uAtDistance(arcTable, headDist - 12);
+    const pos = curve.getPointAt(backU, new THREE.Vector3());
+    const i = Math.round(backU * TRACK_SAMPLES);
+    const normal = frames.normals[i];
+    const bin = frames.binormals[i];
+    const fwd = frames.tangents[i].clone().multiplyScalar(-1);
+    camera.position.copy(pos)
+      .addScaledVector(normal, 9)
+      .addScaledVector(bin, 2.4)
+      .addScaledVector(fwd, -12);
+    chaseLook.copy(pos).addScaledVector(normal, 1.4);
+    camera.lookAt(chaseLook);
+    camera.fov += (55 - camera.fov) * Math.min(1, dt * 4);
+    camera.updateProjectionMatrix();
+  } else {
+    orbit.update();
+    camera.fov += (60 - camera.fov) * Math.min(1, dt * 4);
+    camera.updateProjectionMatrix();
+  }
+}
+
+function simulatePhysics(seconds, steps = 240) {
+  const dt = seconds / steps;
+  const snap0 = JSON.parse(JSON.stringify(coaster.state));
+  let maxKmh = 0;
+  for (let i = 0; i < steps; i++) {
+    updatePhysics(dt);
+    maxKmh = Math.max(maxKmh, coaster.state.kmh);
+  }
+  const out = {
+    maxKmh,
+    mode: coaster.state.mode,
+    endU: coaster.state.u,
+    endDist: coaster.state.distance,
+  };
+  Object.assign(coaster.state, snap0);
+  return out;
+}
+
+setView('first');
+window.addEventListener('keydown', (e) => {
+  if (e.key === '1') setView('first');
+  if (e.key === '2') setView('chase');
+  if (e.key === '3') { setView('orbit'); orbit.target.copy(curve.getPointAt(coaster.state.u, new THREE.Vector3())); }
+  initAudio();
+  if (audio.ctx?.state === 'suspended') audio.ctx.resume();
+});
+
+function runPhase1Tests() {
+  try {
+    const closedGap = curve.getPointAt(0, new THREE.Vector3())
+      .distanceTo(curve.getPointAt(0.999, new THREE.Vector3()));
+    if (closedGap > 0.5) throw new Error('curve not closed smoothly');
+    if (track.pillarCount < 20) throw new Error('too few pillars');
+    const jump = maxFrameJumpDegrees(frames);
+    if (jump.maxDeg > 36) {
+      throw new Error(`frame jump too large: ${jump.maxDeg.toFixed(1)}° at u=${jump.maxU.toFixed(4)} seg=${segmentNameAtU(jump.maxU)}`);
+    }
+    if (jump.maxDeg > 32) console.warn('[coaster] frame step', jump.maxDeg.toFixed(1), 'deg at', segmentNameAtU(jump.maxU));
+    const loopMid = frameOrientationAt(frames, 0.41, new THREE.Quaternion());
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(loopMid);
+    return { ok: true, maxFrameJumpDeg: jump.maxDeg, loopUpY: up.y, pillarCount: track.pillarCount, arcLength: arcTable.total };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function runPhase2Tests() {
+  try {
+    if (train.cars.length !== 4) throw new Error('expected 4 cars');
+    Object.assign(coaster.state, {
+      distance: 0, speed: 8.5, mode: 'lift', releaseHeight: 55, releaseSpeed: 8.5, u: 0, kmh: 30.6, gForce: 1,
+    });
+    const run = simulatePhysics(22, 700);
+    if (run.mode === 'lift') throw new Error(`still on lift at dist=${run.endDist?.toFixed(1)} u=${run.endU?.toFixed(3)}`);
+    if (run.maxKmh < 58) throw new Error(`insufficient drop speed ${run.maxKmh.toFixed(1)} km/h`);
+    setView('chase');
+    if (coaster.view !== 'chase') throw new Error('chase view');
+    setView('first');
+    return { ok: true, maxKmh: run.maxKmh, gForce: coaster.state.gForce };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function runPhase3Tests() {
+  try {
+    if (!environment.userData.wheel) throw new Error('missing ferris wheel');
+  if (!hud.speed || !hud.seg) throw new Error('hud missing');
+    initAudio();
+    if (!audio.ctx) throw new Error('audio ctx');
+    audio.muted = true;
+    setView('orbit');
+    const neonCount = environment.children.filter((c) => c.isMesh && c.material?.emissive).length;
+    if (neonCount < 4) throw new Error('neon tunnel sparse');
+    return { ok: true, neonRings: neonCount, treeInstanced: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+let simFrozen = false;
+
+window.__COASTER_TEST__ = {
+  ready: true,
+  freeze: (v) => { simFrozen = v; },
+  phase1: () => { simFrozen = true; const r = runPhase1Tests(); simFrozen = false; return r; },
+  phase2: () => { simFrozen = true; const r = runPhase2Tests(); simFrozen = false; return r; },
+  phase3: () => { simFrozen = true; const r = runPhase3Tests(); simFrozen = false; return r; },
+};
+
+function onResize() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+window.addEventListener('resize', onResize);
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  if (!simFrozen) {
+    updatePhysics(dt);
+    updateTrainPose();
+    updateCamera(dt);
+    updateHud();
+    updateAudio();
+    if (environment.userData.wheel) environment.userData.wheel.rotation.z += dt * 0.12;
+  }
+  renderer.render(scene, camera);
+}
+animate();
+  </script>
+</body>
+</html>

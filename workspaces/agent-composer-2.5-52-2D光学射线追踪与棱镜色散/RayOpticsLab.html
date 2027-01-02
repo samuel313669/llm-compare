@@ -1,0 +1,1205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RayOptics Lab — 2D 光学射线追踪与三棱镜色散实验台</title>
+  <style>
+    :root {
+      --bg: #0a0c12;
+      --panel: #12151f;
+      --accent: #3aa8ff;
+      --text: #c8d6e8;
+      --muted: #6a7a90;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
+    #toolbar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      padding: 10px 14px; background: linear-gradient(180deg, #151a26 0%, #0e1119 100%);
+      border-bottom: 1px solid #1e2838;
+    }
+    .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-right: 12px; }
+    .group label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px; }
+    button {
+      background: #1a2233; border: 1px solid #2a3a52; color: var(--text);
+      padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.active { background: #1e3a5a; border-color: var(--accent); box-shadow: 0 0 12px rgba(58,168,255,0.25); }
+    #stage { height: calc(100% - 52px); position: relative; }
+    #lab { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    #hud {
+      position: absolute; right: 16px; bottom: 16px;
+      background: rgba(8, 12, 20, 0.82); border: 1px solid #2a3a52;
+      padding: 12px 14px; border-radius: 10px; font-size: 12px; line-height: 1.5;
+      max-width: 280px; pointer-events: none;
+    }
+    #hud-formula { font-family: Consolas, monospace; color: #9fd0ff; margin-top: 6px; }
+    input[type=range] { width: 90px; accent-color: var(--accent); }
+  </style>
+</head>
+<body>
+
+  <div id="toolbar">
+    <div class="group">
+      <label>预设</label>
+      <button data-preset="newton">牛顿三棱镜彩虹</button>
+      <button data-preset="lens">凸透镜汇聚焦点</button>
+      <button data-preset="fiber">光纤全反射</button>
+      <button data-preset="periscope">潜望镜</button>
+      <button data-preset="rgb">RGB 混光</button>
+    </div>
+    <div class="group">
+      <label>光源</label>
+      <button data-light-mode="mono" class="active">单色激光</button>
+      <button data-light-mode="white">复色白光</button>
+    </div>
+    <div class="group">
+      <label>光源+</label>
+      <button data-light="laser">激光笔</button>
+      <button data-light="parallel">平行光</button>
+      <button data-light="point">点光源</button>
+    </div>
+    <div class="group">
+      <label>添加</label>
+      <button data-add="plane-mirror">平面镜</button>
+      <button data-add="concave-mirror">凹面镜</button>
+      <button data-add="convex-mirror">凸面镜</button>
+      <button data-add="convex-lens">凸透镜</button>
+      <button data-add="concave-lens">凹透镜</button>
+      <button data-add="prism">三棱镜</button>
+      <button data-add="glass-block">玻璃砖</button>
+      <button data-add="absorber">挡板</button>
+    </div>
+    <div class="group">
+      <label>玻璃 n</label>
+      <input type="range" id="n-glass" min="1.1" max="2.4" step="0.01" value="1.52" />
+      <span id="n-glass-val">1.52</span>
+    </div>
+    <button id="toggle-annotations">法线 / 折射标注</button>
+  </div>
+  <div id="stage">
+    <canvas id="lab"></canvas>
+    <div id="hud">
+      <div>追踪弹跳段数：<strong id="hud-bounces">0</strong></div>
+      <div id="hud-formula">反射: θᵢ=θᵣ · 折射: n₁sinθ₁=n₂sinθ₂ · TIR: sinθᵢ&gt;n₂/n₁</div>
+    </div>
+  </div>
+  
+
+<script>
+/** @typedef {{ x: number, y: number }} Vec2 */
+
+const EPS = 1e-8;
+
+/**
+ * @param {Vec2} a
+ * @param {Vec2} b
+ */
+function add(a, b) {
+  return { x: a.x + b.x, y: a.y + b.y };
+}
+
+/**
+ * @param {Vec2} a
+ * @param {Vec2} b
+ */
+function sub(a, b) {
+  return { x: a.x - b.x, y: a.y - b.y };
+}
+
+/**
+ * @param {Vec2} v
+ * @param {number} s
+ */
+function scale(v, s) {
+  return { x: v.x * s, y: v.y * s };
+}
+
+/**
+ * @param {Vec2} a
+ * @param {Vec2} b
+ */
+function dot(a, b) {
+  return a.x * b.x + a.y * b.y;
+}
+
+/**
+ * @param {Vec2} a
+ * @param {Vec2} b
+ */
+function cross(a, b) {
+  return a.x * b.y - a.y * b.x;
+}
+
+/**
+ * @param {Vec2} v
+ */
+function len(v) {
+  return Math.hypot(v.x, v.y);
+}
+
+/**
+ * @param {Vec2} v
+ */
+function normalize(v) {
+  const l = len(v);
+  if (l < EPS) return { x: 0, y: 0 };
+  return { x: v.x / l, y: v.y / l };
+}
+
+/**
+ * @param {Vec2} v
+ */
+function perpLeft(v) {
+  return { x: -v.y, y: v.x };
+}
+
+/**
+ * Ray P + t*d, t >= 0. Segment A-B.
+ * @param {Vec2} origin
+ * @param {Vec2} dir unit
+ * @param {Vec2} a
+ * @param {Vec2} b
+ * @returns {{ t: number, point: Vec2, normal: Vec2 } | null}
+ */
+function raySegmentIntersect(origin, dir, a, b) {
+  const seg = sub(b, a);
+  const denom = cross(dir, seg);
+  if (Math.abs(denom) < EPS) return null;
+
+  const ao = sub(a, origin);
+  const t = cross(ao, seg) / denom;
+  const u = cross(ao, dir) / denom;
+
+  if (t < EPS || u < -EPS || u > 1 + EPS) return null;
+
+  const point = add(origin, scale(dir, t));
+  let normal = normalize(perpLeft(seg));
+  if (dot(normal, dir) > 0) normal = scale(normal, -1);
+  return { t, point, normal };
+}
+
+/**
+ * Circular arc from angle a0 to a1 (radians), center C, radius R.
+ * @param {Vec2} origin
+ * @param {Vec2} dir
+ * @param {Vec2} center
+ * @param {number} radius
+ * @param {number} angleStart
+ * @param {number} angleEnd
+ * @param {boolean} reflectInside if true, normal points toward center (concave mirror inner)
+ */
+function rayArcIntersect(origin, dir, center, radius, angleStart, angleEnd, reflectInside) {
+  const oc = sub(origin, center);
+  const b = 2 * dot(oc, dir);
+  const c = dot(oc, oc) - radius * radius;
+  const disc = b * b - 4 * c;
+  if (disc < 0) return null;
+
+  const sqrtD = Math.sqrt(disc);
+  let t = (-b - sqrtD) / 2;
+  if (t < EPS) t = (-b + sqrtD) / 2;
+  if (t < EPS) return null;
+
+  const point = add(origin, scale(dir, t));
+  const ang = Math.atan2(point.y - center.y, point.x - center.x);
+  const inArc = arcContainsAngle(angleStart, angleEnd, ang);
+  if (!inArc) return null;
+
+  const radial = normalize(sub(point, center));
+  const normal = reflectInside ? scale(radial, -1) : radial;
+  const n = dot(normal, dir) > 0 ? scale(normal, -1) : normal;
+  return { t, point, normal: n };
+}
+
+/**
+ * @param {number} a0
+ * @param {number} a1
+ * @param {number} a
+ */
+function arcContainsAngle(a0, a1, a) {
+  const twopi = Math.PI * 2;
+  const norm = (x) => ((x % twopi) + twopi) % twopi;
+  let s = norm(a0);
+  let e = norm(a1);
+  let x = norm(a);
+  if (s <= e) return x >= s - EPS && x <= e + EPS;
+  return x >= s - EPS || x <= e + EPS;
+}
+
+/**
+ * @param {Vec2} origin
+ * @param {Vec2} dir
+ * @param {Vec2[]} polygon closed or open (edges between consecutive)
+ */
+function rayPolygonIntersect(origin, dir, polygon) {
+  let best = null;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    const hit = raySegmentIntersect(origin, dir, a, b);
+    if (!hit) continue;
+    if (!best || hit.t < best.t) best = { ...hit, edgeIndex: i };
+  }
+  return best;
+}
+
+/**
+ * @param {Vec2} p
+ * @param {Vec2[]} polygon
+ */
+function cosSin(angle) {
+  return { c: Math.cos(angle), s: Math.sin(angle) };
+}
+
+/**
+ * @param {Vec2} p
+ * @param {number} c cos
+ * @param {number} s sin
+ */
+function rotateVec(p, c, s) {
+  return { x: p.x * c - p.y * s, y: p.x * s + p.y * c };
+}
+
+function pointInPolygon(p, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersect =
+      yi > p.y !== yj > p.y && p.x < ((xj - xi) * (p.y - yi)) / (yj - yi + EPS) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+/** Cauchy dispersion: n(λ) ≈ A + B/λ² with λ in micrometers */
+
+const SPECTRUM = [
+  { name: '红', wavelengthNm: 700, rgb: [255, 60, 40] },
+  { name: '橙', wavelengthNm: 610, rgb: [255, 140, 30] },
+  { name: '黄', wavelengthNm: 580, rgb: [255, 220, 50] },
+  { name: '绿', wavelengthNm: 530, rgb: [60, 255, 90] },
+  { name: '青', wavelengthNm: 490, rgb: [40, 220, 255] },
+  { name: '蓝', wavelengthNm: 450, rgb: [50, 100, 255] },
+  { name: '紫', wavelengthNm: 420, rgb: [160, 60, 255] },
+];
+
+/** Fit so ~700 nm → 1.50, ~420 nm → 1.58 (λ in μm). */
+const CAUCHY_A = 1.455;
+const CAUCHY_B = 0.022;
+
+function cauchyRaw(wavelengthNm, offset = 0) {
+  const um = wavelengthNm / 1000;
+  const n = CAUCHY_A + offset + CAUCHY_B / (um * um);
+  return Math.min(1.58, Math.max(1.5, n));
+}
+
+/**
+ * @param {number} wavelengthNm
+ */
+function refractiveIndexGlass(wavelengthNm, baseN = 1.54) {
+  const ref550 = cauchyRaw(550, 0);
+  const offset = baseN - ref550;
+  return cauchyRaw(wavelengthNm, offset);
+}
+
+/**
+ * Glass block uses adjustable n; map white light components proportionally.
+ * @param {number} blockN user n in [1.1, 2.4]
+ */
+function spectrumIndicesForBlock(blockN, wavelengthNm) {
+  const center = refractiveIndexGlass(550, 1.54);
+  const delta = blockN - center;
+  return refractiveIndexGlass(wavelengthNm, 1.54 + delta);
+}
+
+function rgbToCss([r, g, b], alpha = 1) {
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+/**
+ * @param {{ x: number, y: number }} dir incident unit
+ * @param {{ x: number, y: number }} normal unit, facing incident
+ * @returns {{ x: number, y: number }}
+ */
+function reflect(dir, normal) {
+  const d = dot(dir, normal);
+  return add(dir, scale(normal, -2 * d));
+}
+
+/**
+ * @param {{ x: number, y: number }} dir incident unit (toward surface)
+ * @param {{ x: number, y: number }} normal unit facing incident
+ * @param {number} n1
+ * @param {number} n2
+ * @returns {{ kind: 'refract', dir: {x,y} } | { kind: 'tir', dir: {x,y} }}
+ */
+function refractOrTIR(dir, normal, n1, n2) {
+  const cosi = -dot(normal, dir);
+  let n = normal;
+  let eta = n1 / n2;
+  if (cosi < 0) {
+    n = scale(normal, -1);
+    eta = n2 / n1;
+  }
+  const cost2 = 1 - eta * eta * (1 - cosi * cosi);
+  if (cost2 < -EPS) {
+    return { kind: 'tir', dir: normalize(reflect(dir, normal)) };
+  }
+  const k = eta * cosi - Math.sqrt(Math.max(0, cost2));
+  const refracted = add(scale(dir, eta), scale(n, k));
+  return { kind: 'refract', dir: normalize(refracted) };
+}
+
+/**
+ * Angle between vectors in radians [0, pi/2]
+ */
+function angleBetween(a, b) {
+  const c = Math.min(1, Math.max(-1, dot(a, b)));
+  return Math.acos(Math.abs(c));
+}
+
+/**
+ * Snell check: n1*sin(theta1) = n2*sin(theta2)
+ */
+function snellHolds(n1, theta1, n2, theta2, tol = 1e-4) {
+  const lhs = n1 * Math.sin(theta1);
+  const rhs = n2 * Math.sin(theta2);
+  return Math.abs(lhs - rhs) < tol;
+}
+
+const ELEMENT_TYPES = [
+  'plane-mirror',
+  'concave-mirror',
+  'convex-mirror',
+  'convex-lens',
+  'concave-lens',
+  'prism',
+  'glass-block',
+  'absorber',
+];
+
+let nextId = 1;
+
+function newId() {
+  return nextId++;
+}
+
+function resetIdCounter(n = 1) {
+  nextId = n;
+}
+
+/**
+ * @typedef {object} Element
+ */
+
+/**
+ * @param {string} type
+ * @param {number} x
+ * @param {number} y
+ * @param {object} extra
+ */
+function createElement(type, x, y, extra = {}) {
+  const base = { id: newId(), type, x, y, angle: 0, ...extra };
+  switch (type) {
+    case 'plane-mirror':
+      return { ...base, length: 120 };
+    case 'concave-mirror':
+    case 'convex-mirror':
+      return { ...base, radius: 100, arcAngle: Math.PI * 0.65 };
+    case 'convex-lens':
+    case 'concave-lens':
+      return { ...base, width: 24, height: 90, n: 1.52 };
+    case 'prism':
+      return { ...base, size: 80, n: 1.54 };
+    case 'glass-block':
+      return { ...base, width: 100, height: 50, n: 1.52 };
+    case 'absorber':
+      return { ...base, length: 100 };
+    default:
+      return base;
+  }
+}
+
+/**
+ * @param {Element} el
+ */
+function elementSurfaces(el) {
+  const { c, s } = cosSin(el.angle);
+  const rot = (p) => rotateVec(p, c, s);
+  const tr = (p) => add({ x: el.x, y: el.y }, rot(p));
+
+  switch (el.type) {
+    case 'plane-mirror': {
+      const h = el.length / 2;
+      const p1 = tr({ x: 0, y: -h });
+      const p2 = tr({ x: 0, y: h });
+      return [{ kind: 'mirror', p1, p2, el }];
+    }
+    case 'absorber': {
+      const h = el.length / 2;
+      const p1 = tr({ x: 0, y: -h });
+      const p2 = tr({ x: 0, y: h });
+      return [{ kind: 'absorber', p1, p2, el }];
+    }
+    case 'concave-mirror': {
+      const cx = el.x - Math.cos(el.angle) * el.radius;
+      const cy = el.y - Math.sin(el.angle) * el.radius;
+      return [
+        {
+          kind: 'mirror-arc',
+          center: { x: cx, y: cy },
+          radius: el.radius,
+          angleStart: el.angle - el.arcAngle / 2,
+          angleEnd: el.angle + el.arcAngle / 2,
+          reflectInside: true,
+          el,
+        },
+      ];
+    }
+    case 'convex-mirror': {
+      const cx = el.x + Math.cos(el.angle) * el.radius;
+      const cy = el.y + Math.sin(el.angle) * el.radius;
+      return [
+        {
+          kind: 'mirror-arc',
+          center: { x: cx, y: cy },
+          radius: el.radius,
+          angleStart: el.angle + Math.PI - el.arcAngle / 2,
+          angleEnd: el.angle + Math.PI + el.arcAngle / 2,
+          reflectInside: false,
+          el,
+        },
+      ];
+    }
+    case 'prism': {
+      const h = (el.size * Math.sqrt(3)) / 2;
+      const pts = [
+        { x: 0, y: -h / 2 },
+        { x: -el.size / 2, y: h / 2 },
+        { x: el.size / 2, y: h / 2 },
+      ].map(tr);
+      return [{ kind: 'glass-polygon', points: pts, n: el.n, el }];
+    }
+    case 'glass-block': {
+      const hw = el.width / 2;
+      const hh = el.height / 2;
+      const pts = [
+        { x: -hw, y: -hh },
+        { x: hw, y: -hh },
+        { x: hw, y: hh },
+        { x: -hw, y: hh },
+      ].map(tr);
+      return [{ kind: 'glass-polygon', points: pts, n: el.n, el }];
+    }
+    case 'convex-lens':
+    case 'concave-lens': {
+      const hw = el.width / 2;
+      const hh = el.height / 2;
+      const bulge = el.type === 'convex-lens' ? 14 : -14;
+      const left = [
+        { x: -hw, y: -hh },
+        { x: -hw, y: hh },
+      ].map(tr);
+      const right = [
+        { x: hw, y: hh },
+        { x: hw, y: -hh },
+      ].map(tr);
+      const n = el.n;
+      return [
+        { kind: 'lens-face', p1: left[0], p2: left[1], n, el, bulge },
+        { kind: 'lens-face', p1: right[0], p2: right[1], n, el, bulge: -bulge },
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * Light sources
+ */
+function createLightSource(type, x, y, extra = {}) {
+  return { id: newId(), type, x, y, angle: extra.angle ?? 0, ...extra };
+}
+
+function presetNewtonPrism() {
+  resetIdCounter();
+  return {
+    lightMode: 'white',
+    lights: [createLightSource('laser', 140, 300, { angle: -0.08, color: [255, 255, 255] })],
+    elements: [
+      createElement('prism', 480, 310, { angle: Math.PI / 2.2 }),
+      createElement('absorber', 900, 200, { angle: Math.PI / 2, length: 300 }),
+    ],
+  };
+}
+
+function presetConvexLensFocus() {
+  resetIdCounter();
+  return {
+    lightMode: 'mono',
+    lights: [createLightSource('parallel', 120, 280, { angle: 0, count: 5, color: [80, 200, 255] })],
+    elements: [createElement('convex-lens', 500, 300, { angle: Math.PI / 2 })],
+  };
+}
+
+function presetFiberTIR() {
+  resetIdCounter();
+  return {
+    lightMode: 'mono',
+    lights: [createLightSource('laser', 150, 350, { angle: -0.35, color: [255, 80, 80] })],
+    elements: [
+      createElement('glass-block', 500, 300, { angle: 0, width: 420, height: 36, n: 1.52 }),
+    ],
+  };
+}
+
+function presetPeriscope() {
+  resetIdCounter();
+  return {
+    lightMode: 'mono',
+    lights: [createLightSource('laser', 100, 420, { angle: 0, color: [255, 200, 80] })],
+    elements: [
+      createElement('plane-mirror', 280, 420, { angle: -Math.PI / 4 }),
+      createElement('plane-mirror', 480, 220, { angle: Math.PI / 4 }),
+    ],
+  };
+}
+
+function presetRgbMix() {
+  resetIdCounter();
+  return {
+    lightMode: 'mono',
+    lights: [
+      createLightSource('laser', 200, 250, { angle: 0.25, color: [255, 40, 40] }),
+      createLightSource('laser', 200, 320, { angle: 0, color: [40, 255, 60] }),
+      createLightSource('laser', 200, 390, { angle: -0.25, color: [40, 120, 255] }),
+    ],
+    elements: [],
+  };
+}
+
+const PRESETS = {
+  newton: { name: '牛顿三棱镜彩虹色散', fn: presetNewtonPrism },
+  lens: { name: '凸透镜平行光汇聚焦点', fn: presetConvexLensFocus },
+  fiber: { name: '光纤内部全反射导光管', fn: presetFiberTIR },
+  periscope: { name: '潜望镜双平面镜反射', fn: presetPeriscope },
+  rgb: { name: 'RGB 三原色激光混光室', fn: presetRgbMix },
+};
+
+
+
+
+const MAX_BOUNCES = 16;
+const MIN_INTENSITY = 0.02;
+const ENERGY_DECAY = 0.97;
+const AIR_N = 1;
+
+/**
+ * @typedef {{ x:number, y:number }} Pt
+ * @typedef {{ origin: Pt, dir: Pt, nMedium: number, intensity: number, wavelengthNm: number | null, color: number[] }} Ray
+ */
+
+function intersectSurface(ray, surface) {
+  const { origin, dir } = ray;
+  if (surface.kind === 'mirror' || surface.kind === 'absorber' || surface.kind === 'lens-face') {
+    return raySegmentIntersect(origin, dir, surface.p1, surface.p2);
+  }
+  if (surface.kind === 'mirror-arc') {
+    return rayArcIntersect(
+      origin,
+      dir,
+      surface.center,
+      surface.radius,
+      surface.angleStart,
+      surface.angleEnd,
+      surface.reflectInside
+    );
+  }
+  if (surface.kind === 'glass-polygon') {
+    return rayPolygonIntersect(origin, dir, surface.points);
+  }
+  return null;
+}
+
+function glassN(surface, wavelengthNm, el) {
+  if (!wavelengthNm) return surface.n;
+  if (el.type === 'prism') return refractiveIndexGlass(wavelengthNm, surface.n);
+  if (el.type === 'glass-block') return spectrumIndicesForBlock(surface.n, wavelengthNm);
+  return surface.n;
+}
+
+/**
+ * @param {Ray} ray
+ * @param {object[]} surfaces flattened
+ * @param {object} meta element map
+ */
+function closestHit(ray, surfaces) {
+  let best = null;
+  for (const s of surfaces) {
+    const hit = intersectSurface(ray, s);
+    if (!hit) continue;
+    if (!best || hit.t < best.hit.t) best = { hit, surface: s };
+  }
+  return best;
+}
+
+/**
+ * @param {Ray} start
+ * @param {object[]} elements
+ * @param {object} opts
+ * @returns {{ segments: object[], bounceCount: number, annotations: object[] }}
+ */
+function traceRay(start, elements, opts = {}) {
+  const surfaces = elements.flatMap((el) => elementSurfaces(el));
+  const segments = [];
+  const annotations = [];
+  let ray = { ...start, dir: normalize(start.dir) };
+  let bounces = 0;
+
+  for (let step = 0; step < MAX_BOUNCES; step++) {
+    if (ray.intensity < MIN_INTENSITY) break;
+
+    const endDefault = add(ray.origin, scale(ray.dir, opts.maxTrace ?? 2000));
+    const hitData = closestHit(ray, surfaces);
+
+    if (!hitData) {
+      segments.push({
+        a: ray.origin,
+        b: endDefault,
+        intensity: ray.intensity,
+        color: ray.color,
+        wavelengthNm: ray.wavelengthNm,
+      });
+      break;
+    }
+
+    const { hit, surface } = hitData;
+    const eps = 1e-4;
+    const hitPoint = hit.point;
+
+    segments.push({
+      a: ray.origin,
+      b: hitPoint,
+      intensity: ray.intensity,
+      color: ray.color,
+      wavelengthNm: ray.wavelengthNm,
+    });
+
+    if (surface.kind === 'absorber') break;
+
+    let newDir;
+    let newN = ray.nMedium;
+
+    if (surface.kind === 'mirror' || surface.kind === 'mirror-arc') {
+      newDir = normalize(reflect(ray.dir, hit.normal));
+      bounces++;
+    } else if (surface.kind === 'glass-polygon' || surface.kind === 'lens-face') {
+      const el = surface.el;
+      const nGlass = glassN(surface, ray.wavelengthNm, el);
+      let n1 = ray.nMedium;
+      let n2 = AIR_N;
+      if (surface.kind === 'glass-polygon') {
+        const entering = !pointInPolygon(add(hitPoint, scale(ray.dir, -eps)), surface.points);
+        if (entering) {
+          n1 = AIR_N;
+          n2 = nGlass;
+        } else {
+          n1 = nGlass;
+          n2 = AIR_N;
+        }
+      } else {
+        const entering = ray.nMedium <= AIR_N + EPS;
+        n1 = entering ? AIR_N : nGlass;
+        n2 = entering ? nGlass : AIR_N;
+      }
+
+      const result = refractOrTIR(ray.dir, hit.normal, n1, n2);
+      newDir = result.dir;
+      newN = result.kind === 'tir' ? n1 : n2 === AIR_N ? AIR_N : nGlass;
+      if (opts.collectAnnotations) {
+        annotations.push({
+          point: hitPoint,
+          normal: hit.normal,
+          kind: result.kind,
+          n1,
+          n2,
+        });
+      }
+      bounces++;
+    } else {
+      break;
+    }
+
+    ray = {
+      origin: add(hitPoint, scale(newDir, eps)),
+      dir: newDir,
+      nMedium: newN,
+      intensity: ray.intensity * ENERGY_DECAY,
+      wavelengthNm: ray.wavelengthNm,
+      color: ray.color,
+    };
+  }
+
+  return { segments, bounceCount: bounces, annotations };
+}
+
+/**
+ * Emit rays from a light definition
+ */
+function raysFromLight(light, lightMode, monoColor) {
+  const dirs = [];
+  const { c, s } = (() => {
+    const a = light.angle ?? 0;
+    return { c: Math.cos(a), s: Math.sin(a) };
+  })();
+  const baseDir = { x: c, y: s };
+
+  if (light.type === 'laser') {
+    dirs.push({ dir: baseDir, color: light.color ?? monoColor ?? [255, 80, 80] });
+  } else if (light.type === 'parallel') {
+    const count = light.count ?? 5;
+    const span = light.span ?? 80;
+    for (let i = 0; i < count; i++) {
+      const off = (-span / 2 + (span / (count - 1 || 1)) * i);
+      dirs.push({
+        originOffset: { x: -s * off, y: c * off },
+        dir: baseDir,
+        color: light.color ?? monoColor ?? [100, 220, 255],
+      });
+    }
+  } else if (light.type === 'point') {
+    const rays = light.rays ?? 24;
+    const spread = light.spread ?? Math.PI * 2;
+    for (let i = 0; i < rays; i++) {
+      const ang = light.angle - spread / 2 + (spread / rays) * i;
+      dirs.push({ dir: { x: Math.cos(ang), y: Math.sin(ang) }, color: light.color ?? monoColor ?? [255, 220, 180] });
+    }
+  }
+
+  const wlList =
+    lightMode === 'white'
+      ? SPECTRUM.map((s) => ({ wavelengthNm: s.wavelengthNm, color: s.rgb }))
+      : [{ wavelengthNm: null, color: monoColor ?? light.color ?? [200, 230, 255] }];
+
+  const out = [];
+  for (const d of dirs) {
+    for (const wl of wlList) {
+      out.push({
+        origin: add(
+          { x: light.x, y: light.y },
+          d.originOffset ?? { x: 0, y: 0 }
+        ),
+        dir: normalize(d.dir),
+        nMedium: AIR_N,
+        intensity: 1,
+        wavelengthNm: wl.wavelengthNm,
+        color: wl.color,
+      });
+    }
+  }
+  return out;
+}
+
+function traceScene(lights, elements, lightMode, opts = {}) {
+  const allSegs = [];
+  let totalBounces = 0;
+  const allAnn = [];
+  for (const L of lights) {
+    const rays = raysFromLight(L, lightMode);
+    for (const r of rays) {
+      const { segments, bounceCount, annotations } = traceRay(r, elements, {
+        ...opts,
+        collectAnnotations: opts.collectAnnotations,
+      });
+      allSegs.push(...segments);
+      totalBounces += bounceCount;
+      allAnn.push(...annotations);
+    }
+  }
+  return { segments: allSegs, bounceCount: totalBounces, annotations: allAnn };
+}
+
+
+
+
+const canvas = document.getElementById('lab');
+const ctx = canvas.getContext('2d');
+const hudBounces = document.getElementById('hud-bounces');
+const hudFormula = document.getElementById('hud-formula');
+
+let W = 0;
+let H = 0;
+let dpr = 1;
+
+let lightMode = 'white';
+let showAnnotations = false;
+let scene = PRESETS.newton.fn();
+let selectedId = null;
+let selectedLightId = null;
+let dragState = null;
+
+const ROT_HANDLE_DIST = 52;
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = `${W}px`;
+  canvas.style.height = `${H}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawGrid() {
+  ctx.save();
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(60, 80, 100, 0.22)';
+  ctx.lineWidth = 1;
+  const step = 40;
+  for (let x = 0; x < W; x += step) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
+    ctx.stroke();
+  }
+  for (let y = 0; y < H; y += step) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawElement(el) {
+  ctx.save();
+  ctx.translate(el.x, el.y);
+  ctx.rotate(el.angle);
+  const sel = el.id === selectedId;
+  ctx.lineWidth = sel ? 2.5 : 1.2;
+
+  switch (el.type) {
+    case 'plane-mirror':
+      ctx.strokeStyle = sel ? '#9ecbff' : '#6a7f99';
+      ctx.beginPath();
+      ctx.moveTo(0, -el.length / 2);
+      ctx.lineTo(0, el.length / 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(160,200,255,0.25)';
+      ctx.fillRect(-3, -el.length / 2, 6, el.length);
+      break;
+    case 'concave-mirror':
+    case 'convex-mirror':
+      ctx.strokeStyle = sel ? '#b8d4ff' : '#7a8da5';
+      ctx.beginPath();
+      ctx.arc(0, 0, el.radius * 0.35, -el.arcAngle / 2, el.arcAngle / 2);
+      ctx.stroke();
+      break;
+    case 'convex-lens':
+    case 'concave-lens':
+      ctx.fillStyle = 'rgba(120, 180, 255, 0.15)';
+      ctx.strokeStyle = sel ? '#a0d4ff' : '#5f8fb8';
+      ctx.beginPath();
+      ctx.rect(-el.width / 2, -el.height / 2, el.width, el.height);
+      ctx.fill();
+      ctx.stroke();
+      break;
+    case 'prism': {
+      const h = (el.size * Math.sqrt(3)) / 2;
+      ctx.fillStyle = 'rgba(100, 160, 220, 0.2)';
+      ctx.strokeStyle = sel ? '#9fd0ff' : '#5a88b0';
+      ctx.beginPath();
+      ctx.moveTo(0, -h / 2);
+      ctx.lineTo(-el.size / 2, h / 2);
+      ctx.lineTo(el.size / 2, h / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      break;
+    }
+    case 'glass-block':
+      ctx.fillStyle = 'rgba(90, 150, 210, 0.18)';
+      ctx.strokeStyle = sel ? '#9ec9f5' : '#5a82aa';
+      ctx.strokeRect(-el.width / 2, -el.height / 2, el.width, el.height);
+      ctx.fillRect(-el.width / 2, -el.height / 2, el.width, el.height);
+      break;
+    case 'absorber':
+      ctx.fillStyle = '#1a1a22';
+      ctx.strokeStyle = sel ? '#ff8877' : '#553333';
+      ctx.fillRect(-6, -el.length / 2, 12, el.length);
+      ctx.strokeRect(-6, -el.length / 2, 12, el.length);
+      break;
+    default:
+      break;
+  }
+  ctx.restore();
+
+  if (sel) drawRotationHandle(el);
+}
+
+function drawRotationHandle(el) {
+  const hx = el.x + Math.cos(el.angle - Math.PI / 2) * ROT_HANDLE_DIST;
+  const hy = el.y + Math.sin(el.angle - Math.PI / 2) * ROT_HANDLE_DIST;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(160, 220, 255, 0.5)';
+  ctx.beginPath();
+  ctx.moveTo(el.x, el.y);
+  ctx.lineTo(hx, hy);
+  ctx.stroke();
+  ctx.fillStyle = '#56c8ff';
+  ctx.beginPath();
+  ctx.arc(hx, hy, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawLights() {
+  for (const L of scene.lights) {
+    ctx.save();
+    ctx.fillStyle = L.color ? rgbToCss(L.color, 0.9) : '#fff';
+    ctx.shadowColor = ctx.fillStyle;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(L.x, L.y, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawRays(result) {
+  const useScreen = scene.lights.length > 1 || lightMode === 'white';
+  ctx.save();
+  ctx.globalCompositeOperation = useScreen ? 'screen' : 'lighter';
+  ctx.lineCap = 'round';
+
+  for (const seg of result.segments) {
+    const alpha = Math.min(1, seg.intensity);
+    ctx.strokeStyle = rgbToCss(seg.color, alpha);
+    ctx.shadowColor = ctx.strokeStyle;
+    ctx.shadowBlur = 8 * alpha;
+    ctx.lineWidth = lightMode === 'white' ? 1.4 : 2.2;
+    ctx.beginPath();
+    ctx.moveTo(seg.a.x, seg.a.y);
+    ctx.lineTo(seg.b.x, seg.b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  if (showAnnotations) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(200,230,255,0.85)';
+    ctx.font = '11px Consolas, monospace';
+    for (const ann of result.annotations.slice(0, 40)) {
+      const p = ann.point;
+      ctx.strokeStyle = 'rgba(255, 220, 120, 0.7)';
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + ann.normal.x * 24, p.y + ann.normal.y * 24);
+      ctx.stroke();
+      ctx.fillText(ann.kind === 'tir' ? 'TIR' : 'n1→n2', p.x + 4, p.y - 4);
+    }
+    ctx.restore();
+  }
+}
+
+function render() {
+  drawGrid();
+  for (const el of scene.elements) drawElement(el);
+  drawLights();
+  const traced = traceScene(scene.lights, scene.elements, lightMode, {
+    maxTrace: Math.max(W, H) * 2,
+    collectAnnotations: showAnnotations,
+  });
+  drawRays(traced);
+  hudBounces.textContent = String(traced.bounceCount);
+}
+
+function clientToCanvas(ex, ey) {
+  const r = canvas.getBoundingClientRect();
+  return { x: ex - r.left, y: ey - r.top };
+}
+
+function hitTestElement(x, y) {
+  for (let i = scene.elements.length - 1; i >= 0; i--) {
+    const el = scene.elements[i];
+    if (len(sub({ x, y }, { x: el.x, y: el.y })) < 40) return el;
+  }
+  return null;
+}
+
+function hitTestLight(x, y) {
+  for (let i = scene.lights.length - 1; i >= 0; i--) {
+    const L = scene.lights[i];
+    if (len(sub({ x, y }, { x: L.x, y: L.y })) < 16) return L;
+  }
+  return null;
+}
+
+function hitRotationHandle(x, y, el) {
+  const hx = el.x + Math.cos(el.angle - Math.PI / 2) * ROT_HANDLE_DIST;
+  const hy = el.y + Math.sin(el.angle - Math.PI / 2) * ROT_HANDLE_DIST;
+  return len(sub({ x, y }, { x: hx, y: hy })) < 12;
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  const p = clientToCanvas(e.clientX, e.clientY);
+  if (selectedId) {
+    const el = scene.elements.find((x) => x.id === selectedId);
+    if (el && hitRotationHandle(p.x, p.y, el)) {
+      dragState = { mode: 'rotate', el, cx: el.x, cy: el.y };
+      return;
+    }
+  }
+  const el = hitTestElement(p.x, p.y);
+  if (el) {
+    selectedId = el.id;
+    selectedLightId = null;
+    dragState = { mode: 'move', el, dx: p.x - el.x, dy: p.y - el.y };
+    render();
+    return;
+  }
+  const light = hitTestLight(p.x, p.y);
+  if (light) {
+    selectedLightId = light.id;
+    selectedId = null;
+    dragState = { mode: 'move-light', light, dx: p.x - light.x, dy: p.y - light.y };
+    render();
+    return;
+  }
+  selectedId = null;
+  selectedLightId = null;
+  render();
+});
+
+canvas.addEventListener('mousemove', (e) => {
+  if (!dragState) return;
+  const p = clientToCanvas(e.clientX, e.clientY);
+  if (dragState.mode === 'move') {
+    dragState.el.x = p.x - dragState.dx;
+    dragState.el.y = p.y - dragState.dy;
+  } else if (dragState.mode === 'move-light') {
+    dragState.light.x = p.x - dragState.dx;
+    dragState.light.y = p.y - dragState.dy;
+  } else if (dragState.mode === 'rotate') {
+    const ang = Math.atan2(p.y - dragState.cy, p.x - dragState.cx);
+    dragState.el.angle = ang + Math.PI / 2;
+  }
+  render();
+});
+
+canvas.addEventListener('mouseup', () => {
+  dragState = null;
+});
+canvas.addEventListener('mouseleave', () => {
+  dragState = null;
+});
+
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const p = clientToCanvas(e.clientX, e.clientY);
+  const el = hitTestElement(p.x, p.y);
+  if (el) {
+    scene.elements = scene.elements.filter((x) => x.id !== el.id);
+    if (selectedId === el.id) selectedId = null;
+    render();
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Delete' && selectedId) {
+    scene.elements = scene.elements.filter((x) => x.id !== selectedId);
+    selectedId = null;
+    render();
+  }
+});
+
+function loadPreset(key) {
+  const preset = PRESETS[key];
+  if (!preset) return;
+  scene = preset.fn();
+  lightMode = scene.lightMode || 'mono';
+  document.querySelectorAll('[data-light-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.lightMode === lightMode);
+  });
+  selectedId = null;
+  render();
+}
+
+function bindUI() {
+  document.querySelectorAll('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => loadPreset(btn.dataset.preset));
+  });
+
+  document.querySelectorAll('[data-light-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      lightMode = btn.dataset.lightMode;
+      document.querySelectorAll('[data-light-mode]').forEach((b) =>
+        b.classList.toggle('active', b === btn)
+      );
+      render();
+    });
+  });
+
+  document.getElementById('toggle-annotations').addEventListener('click', (e) => {
+    showAnnotations = !showAnnotations;
+    e.currentTarget.classList.toggle('active', showAnnotations);
+    render();
+  });
+
+  document.querySelectorAll('[data-add]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const type = btn.dataset.add;
+      const el = createElement(type, W * 0.55, H * 0.5, { angle: Math.PI / 2 });
+      scene.elements.push(el);
+      selectedId = el.id;
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-light]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.light;
+      const opts =
+        kind === 'parallel'
+          ? { count: 5, span: 70, color: [90, 200, 255] }
+          : kind === 'point'
+            ? { rays: 32, spread: Math.PI / 2, color: [255, 230, 200] }
+            : { color: [255, 70, 70] };
+      scene.lights.push(createLightSource(kind, W * 0.2, H * 0.45, { angle: 0, ...opts }));
+      render();
+    });
+  });
+
+  document.getElementById('n-glass').addEventListener('input', (e) => {
+    const n = parseFloat(e.target.value);
+    document.getElementById('n-glass-val').textContent = n.toFixed(2);
+    for (const el of scene.elements) {
+      if (el.type === 'glass-block' || el.type === 'prism') el.n = n;
+      if (el.type === 'convex-lens' || el.type === 'concave-lens') el.n = n;
+    }
+    render();
+  });
+}
+
+window.addEventListener('resize', () => {
+  resize();
+  render();
+});
+
+resize();
+bindUI();
+loadPreset('newton');
+
+</script>
+</body>
+</html>

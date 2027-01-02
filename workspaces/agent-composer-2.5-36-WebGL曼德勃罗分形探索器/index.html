@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebGL 曼德勃罗 & 朱利亚集分形宇宙探索器</title>
+  <style>
+    :root {
+      --glass: rgba(12, 14, 28, 0.55);
+      --glass-border: rgba(255, 255, 255, 0.12);
+      --accent: #7eb8ff;
+      --text: #e8ecf4;
+      --muted: #9aa3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #050608; font-family: "Segoe UI", system-ui, sans-serif; color: var(--text); }
+    #main-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+    #status-bar {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+      display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: center;
+      padding: 0.65rem 1.25rem;
+      background: linear-gradient(transparent, rgba(0,0,0,0.65));
+      font-variant-numeric: tabular-nums; font-size: 0.9rem;
+    }
+    #status-bar .label { color: var(--muted); margin-right: 0.35rem; }
+    #panel-toggle {
+      position: fixed; top: 1rem; left: 1rem; z-index: 30;
+      width: 44px; height: 44px; border-radius: 12px;
+      border: 1px solid var(--glass-border); background: var(--glass);
+      backdrop-filter: blur(14px); color: var(--text); cursor: pointer; font-size: 1.2rem;
+      display: none;
+    }
+    #side-panel {
+      position: fixed; top: 0; left: 0; bottom: 0; width: min(320px, 88vw); z-index: 25;
+      transform: translateX(-110%); transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+      background: var(--glass); backdrop-filter: blur(18px);
+      border-right: 1px solid var(--glass-border);
+      padding: 1rem 1.1rem 2rem; overflow-y: auto;
+      display: none;
+    }
+    #side-panel.open { transform: translateX(0); }
+    #side-panel h2 { font-size: 1rem; font-weight: 600; margin: 1rem 0 0.5rem; color: var(--accent); }
+    #side-panel h2:first-child { margin-top: 0.5rem; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.5rem; }
+    button.ghost {
+      padding: 0.45rem 0.65rem; border-radius: 8px; border: 1px solid var(--glass-border);
+      background: rgba(255,255,255,0.06); color: var(--text); cursor: pointer; font-size: 0.78rem;
+    }
+    button.ghost:hover { background: rgba(255,255,255,0.12); }
+    button.ghost.active { border-color: var(--accent); color: var(--accent); }
+    label.row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; margin: 0.4rem 0; cursor: pointer; }
+    #julia-preview-wrap {
+      position: fixed; right: 1rem; bottom: 3.5rem; z-index: 22;
+      width: 168px; height: 168px; border-radius: 16px; overflow: hidden;
+      border: 1px solid var(--glass-border); box-shadow: 0 8px 32px rgba(0,0,0,0.45);
+      background: #000; cursor: pointer; display: none;
+    }
+    #julia-preview-wrap::after {
+      content: "朱利亚预览 · 点击全屏"; position: absolute; left: 0; right: 0; bottom: 0;
+      padding: 0.25rem; font-size: 0.62rem; text-align: center;
+      background: rgba(0,0,0,0.55); pointer-events: none;
+    }
+    #julia-canvas { width: 100%; height: 100%; display: block; }
+    #webgl-error {
+      position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+      background: #1a0a0a; color: #ff9999; padding: 2rem; text-align: center; z-index: 100;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="main-canvas" aria-label="曼德勃罗主画布"></canvas>
+  <div id="webgl-error"><p id="webgl-error-msg"></p></div>
+  <button type="button" id="panel-toggle" aria-label="切换侧边面板">☰</button>
+  <aside id="side-panel" aria-label="控制面板"></aside>
+  <div id="julia-preview-wrap" title="点击切换为主屏朱利亚集"><canvas id="julia-canvas" width="256" height="256"></canvas></div>
+  <footer id="status-bar">
+    <span><span class="label">中心</span><span id="stat-center">Re —, Im —</span></span>
+    <span><span class="label">倍率</span><span id="stat-zoom">1 ×</span></span>
+    <span><span class="label">迭代</span><span id="stat-iter">—</span></span>
+    <span><span class="label">模式</span><span id="stat-mode">曼德勃罗</span></span>
+  </footer>
+  <script>
+(function () {
+  'use strict';
+
+  const PALETTES = [
+    { id: 'stellar', name: '经典星蓝金', a: [0.5, 0.5, 0.5], b: [0.5, 0.5, 0.5], c: [1.0, 1.0, 0.5], d: [0.0, 0.1, 0.2] },
+    { id: 'solar', name: '炽热日珥', a: [0.5, 0.4, 0.3], b: [0.5, 0.3, 0.2], c: [1.0, 0.7, 0.4], d: [0.0, 0.15, 0.35] },
+    { id: 'cyber', name: '赛博紫青', a: [0.5, 0.5, 0.5], b: [0.5, 0.5, 0.5], c: [1.0, 1.0, 1.0], d: [0.3, 0.2, 0.5] },
+    { id: 'aurora', name: '极光翡翠', a: [0.5, 0.5, 0.5], b: [0.5, 0.5, 0.5], c: [1.0, 1.0, 0.5], d: [0.1, 0.35, 0.25] },
+    { id: 'mono', name: '极简黑白版画', a: [0.0, 0.0, 0.0], b: [0.0, 0.0, 0.0], c: [1.0, 1.0, 1.0], d: [0.0, 0.0, 0.0] },
+  ];
+
+  const BOOKMARKS = [
+    { id: 'classic', name: '全景经典', cx: -0.5, cy: 0, zoom: 1 },
+    { id: 'seahorse', name: '海马谷', cx: -0.743643887037151, cy: 0.13182590420533, zoom: 180000 },
+    { id: 'elephant', name: '大象谷', cx: 0.285, cy: 0.01, zoom: 120 },
+    { id: 'triple', name: '三重螺旋', cx: -0.088, cy: 0.654, zoom: 420 },
+    { id: 'minibrot', name: '迷你曼德勃罗岛', cx: -1.769, cy: 0.0, zoom: 280000 },
+  ];
+
+  const VERT_SRC = `#version 300 es
+    in vec2 a_pos;
+    void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+  `;
+
+  const FRAG_SRC = `#version 300 es
+    precision highp float;
+    uniform vec2 u_resolution;
+    uniform vec2 u_center;
+    uniform float u_scale;
+    uniform int u_maxIter;
+    uniform float u_colorPhase;
+    uniform vec3 u_palA;
+    uniform vec3 u_palB;
+    uniform vec3 u_palC;
+    uniform vec3 u_palD;
+    uniform int u_mode;
+    uniform vec2 u_juliaC;
+    out vec4 outColor;
+
+    vec3 cosinePalette(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
+      return a + b * cos(6.28318 * (c * t + d));
+    }
+
+    float smoothEscape(vec2 z0, vec2 c, int maxIter) {
+      float x = z0.x, y = z0.y;
+      int i = 0;
+      for (; i < maxIter; i++) {
+        if (x * x + y * y > 256.0) break;
+        float xtemp = x * x - y * y + c.x;
+        y = 2.0 * x * y + c.y;
+        x = xtemp;
+      }
+      if (i >= maxIter) return -1.0;
+      float mag = max(length(vec2(x, y)), 1.0001);
+      float nu = float(i) + 1.0 - log(log(mag) / log(2.0)) / log(2.0);
+      return nu;
+    }
+
+    vec2 mapCoord(vec2 frag) {
+      vec2 uv = (frag - 0.5 * u_resolution) / min(u_resolution.x, u_resolution.y);
+      return u_center + uv * (2.0 / u_scale);
+    }
+
+    void main() {
+      vec2 plane = mapCoord(gl_FragCoord.xy);
+      vec2 z;
+      vec2 c;
+      if (u_mode == 0) {
+        c = plane;
+        z = vec2(0.0);
+      } else {
+        z = plane;
+        c = u_juliaC;
+      }
+      float nu = smoothEscape(z, c, u_maxIter);
+      if (nu < 0.0) {
+        outColor = vec4(0.02, 0.02, 0.04, 1.0);
+        return;
+      }
+      float t = nu * 0.02 + u_colorPhase;
+      vec3 col = cosinePalette(t, u_palA, u_palB, u_palC, u_palD);
+      outColor = vec4(col, 1.0);
+    }
+  `;
+
+  function compileShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error(log || 'Shader compile failed');
+    }
+    return sh;
+  }
+
+  function createProgram(gl, vs, fs) {
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compileShader(gl, gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, compileShader(gl, gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog) || 'Program link failed');
+    }
+    return prog;
+  }
+
+  function showError(msg) {
+    document.getElementById('webgl-error-msg').textContent = msg;
+    document.getElementById('webgl-error').style.display = 'flex';
+  }
+
+  const mainCanvas = document.getElementById('main-canvas');
+  const juliaCanvas = document.getElementById('julia-canvas');
+  const statCenter = document.getElementById('stat-center');
+  const statZoom = document.getElementById('stat-zoom');
+  const statIter = document.getElementById('stat-iter');
+  const statMode = document.getElementById('stat-mode');
+
+  let gl, juliaGl, program, juliaProgram;
+  let uLoc = {};
+
+  const state = {
+    centerX: -0.5,
+    centerY: 0,
+    scale: 1,
+    maxIterBase: 128,
+    mode: 'mandelbrot',
+    juliaC: { x: -0.8, y: 0.156 },
+    paletteIndex: 0,
+    colorCycling: false,
+    colorPhase: 0,
+    mouseCx: -0.5,
+    mouseCy: 0,
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+    anim: null,
+  };
+
+  function iterForScale(scale) {
+    const logS = Math.log10(Math.max(scale, 1));
+    return Math.min(1024, Math.max(128, Math.floor(128 + logS * 85)));
+  }
+
+  function formatSci(n) {
+    if (!isFinite(n) || n <= 0) return '1 ×';
+    if (n < 1000) return n.toFixed(n < 10 ? 2 : 0) + ' ×';
+    const exp = Math.floor(Math.log10(n));
+    const mant = n / Math.pow(10, exp);
+    return mant.toFixed(2) + ' × 10^' + exp + ' x';
+  }
+
+  function updateStatus() {
+    statCenter.textContent = 'Re ' + state.centerX.toFixed(10) + ', Im ' + state.centerY.toFixed(10);
+    statZoom.textContent = formatSci(state.scale);
+    statIter.textContent = String(iterForScale(state.scale));
+    statMode.textContent = state.mode === 'mandelbrot' ? '曼德勃罗' : '朱利亚集';
+  }
+
+  function screenToPlane(sx, sy, w, h) {
+    const aspect = w / h;
+    const nx = (sx - w * 0.5) / Math.min(w, h);
+    const ny = -(sy - h * 0.5) / Math.min(w, h);
+    return {
+      x: state.centerX + nx * (2 / state.scale),
+      y: state.centerY + ny * (2 / state.scale),
+    };
+  }
+
+  function bindUniforms(glCtx, prog, loc, w, h, mode, juliaC) {
+    const pal = PALETTES[state.paletteIndex];
+    glCtx.useProgram(prog);
+    glCtx.uniform2f(loc.resolution, w, h);
+    glCtx.uniform2f(loc.center, state.centerX, state.centerY);
+    glCtx.uniform1f(loc.scale, state.scale);
+    glCtx.uniform1i(loc.maxIter, iterForScale(state.scale));
+    glCtx.uniform1f(loc.colorPhase, state.colorPhase);
+    glCtx.uniform3f(loc.palA, pal.a[0], pal.a[1], pal.a[2]);
+    glCtx.uniform3f(loc.palB, pal.b[0], pal.b[1], pal.b[2]);
+    glCtx.uniform3f(loc.palC, pal.c[0], pal.c[1], pal.c[2]);
+    glCtx.uniform3f(loc.palD, pal.d[0], pal.d[1], pal.d[2]);
+    glCtx.uniform1i(loc.mode, mode === 'julia' ? 1 : 0);
+    glCtx.uniform2f(loc.juliaC, juliaC.x, juliaC.y);
+  }
+
+  function drawGL(glCtx, prog, loc, canvas, mode, juliaC) {
+    const w = canvas.width;
+    const h = canvas.height;
+    glCtx.viewport(0, 0, w, h);
+    bindUniforms(glCtx, prog, loc, w, h, mode, juliaC);
+    glCtx.drawArrays(glCtx.TRIANGLES, 0, 6);
+  }
+
+  function initGL(canvas) {
+    const ctx = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+    if (!ctx) throw new Error('WebGL2 不可用');
+    const buf = ctx.createBuffer();
+    ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
+    ctx.bufferData(ctx.ARRAY_BUFFER, new Float32Array([
+      -1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1,
+    ]), ctx.STATIC_DRAW);
+    const prog = createProgram(ctx, VERT_SRC, FRAG_SRC);
+    const pos = ctx.getAttribLocation(prog, 'a_pos');
+    ctx.useProgram(prog);
+    ctx.enableVertexAttribArray(pos);
+    ctx.vertexAttribPointer(pos, 2, ctx.FLOAT, false, 0, 0);
+    const loc = {
+      resolution: ctx.getUniformLocation(prog, 'u_resolution'),
+      center: ctx.getUniformLocation(prog, 'u_center'),
+      scale: ctx.getUniformLocation(prog, 'u_scale'),
+      maxIter: ctx.getUniformLocation(prog, 'u_maxIter'),
+      colorPhase: ctx.getUniformLocation(prog, 'u_colorPhase'),
+      palA: ctx.getUniformLocation(prog, 'u_palA'),
+      palB: ctx.getUniformLocation(prog, 'u_palB'),
+      palC: ctx.getUniformLocation(prog, 'u_palC'),
+      palD: ctx.getUniformLocation(prog, 'u_palD'),
+      mode: ctx.getUniformLocation(prog, 'u_mode'),
+      juliaC: ctx.getUniformLocation(prog, 'u_juliaC'),
+    };
+    return { gl: ctx, program: prog, uLoc: loc };
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.floor(mainCanvas.clientWidth * dpr);
+    const h = Math.floor(mainCanvas.clientHeight * dpr);
+    if (mainCanvas.width !== w || mainCanvas.height !== h) {
+      mainCanvas.width = w;
+      mainCanvas.height = h;
+    }
+  }
+
+  function render() {
+    resize();
+    drawGL(gl, program, uLoc, mainCanvas, state.mode, state.juliaC);
+    if (juliaGl && state.mode === 'mandelbrot') {
+      const jc = { x: state.mouseCx, y: state.mouseCy };
+      drawGL(juliaGl, juliaProgram, juliaULoc, juliaCanvas, 'julia', jc);
+    }
+    updateStatus();
+  }
+
+  function tick(t) {
+    if (state.colorCycling) state.colorPhase = t * 0.00015;
+    if (state.anim) {
+      const a = state.anim;
+      const u = Math.min(1, (t - a.t0) / a.duration);
+      const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      state.centerX = a.sx + (a.ex - a.sx) * e;
+      state.centerY = a.sy + (a.ey - a.sy) * e;
+      state.scale = a.sScale * Math.pow(a.eScale / a.sScale, e);
+      if (u >= 1) state.anim = null;
+    }
+    render();
+    requestAnimationFrame(tick);
+  }
+
+  function flyTo(cx, cy, zoom, duration) {
+    state.anim = {
+      t0: performance.now(),
+      duration: duration || 1800,
+      sx: state.centerX, sy: state.centerY, sScale: state.scale,
+      ex: cx, ey: cy, eScale: zoom,
+    };
+  }
+
+  function zoomAt(sx, sy, factor) {
+    const before = screenToPlane(sx, sy, mainCanvas.width, mainCanvas.height);
+    state.scale = Math.max(1, Math.min(1e12, state.scale * factor));
+    const after = screenToPlane(sx, sy, mainCanvas.width, mainCanvas.height);
+    state.centerX += before.x - after.x;
+    state.centerY += before.y - after.y;
+  }
+
+  function pan(dx, dy) {
+    const h = mainCanvas.height;
+    const scalePix = 2 / (state.scale * Math.min(mainCanvas.width, h));
+    state.centerX -= dx * scalePix;
+    state.centerY += dy * scalePix;
+  }
+
+  let juliaULoc;
+
+  function setupInteraction() {
+    mainCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const rect = mainCanvas.getBoundingClientRect();
+      const dpr = mainCanvas.width / rect.width;
+      const sx = (e.clientX - rect.left) * dpr;
+      const sy = (e.clientY - rect.top) * dpr;
+      const factor = Math.exp(-e.deltaY * 0.001);
+      zoomAt(sx, sy, factor);
+    }, { passive: false });
+
+    mainCanvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      state.dragging = true;
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+    });
+    window.addEventListener('mousemove', (e) => {
+      const rect = mainCanvas.getBoundingClientRect();
+      const dpr = mainCanvas.width / rect.width;
+      const sx = (e.clientX - rect.left) * dpr;
+      const sy = (e.clientY - rect.top) * dpr;
+      if (sx >= 0 && sy >= 0 && sx <= mainCanvas.width && sy <= mainCanvas.height) {
+        const p = screenToPlane(sx, sy, mainCanvas.width, mainCanvas.height);
+        state.mouseCx = p.x;
+        state.mouseCy = p.y;
+      }
+      if (state.dragging) {
+        const dx = e.clientX - state.lastX;
+        const dy = e.clientY - state.lastY;
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+        pan(dx * (mainCanvas.width / rect.width), dy * (mainCanvas.height / rect.height));
+      }
+    });
+    window.addEventListener('mouseup', () => { state.dragging = false; });
+
+    mainCanvas.addEventListener('dblclick', (e) => {
+      const rect = mainCanvas.getBoundingClientRect();
+      const dpr = mainCanvas.width / rect.width;
+      const sx = (e.clientX - rect.left) * dpr;
+      const sy = (e.clientY - rect.top) * dpr;
+      const p = screenToPlane(sx, sy, mainCanvas.width, mainCanvas.height);
+      flyTo(p.x, p.y, state.scale * 4, 1400);
+    });
+  }
+
+  function setupPanel() {
+    const panel = document.getElementById('side-panel');
+    const toggle = document.getElementById('panel-toggle');
+    panel.style.display = 'block';
+    toggle.style.display = 'block';
+
+    let html = '<h2>宇宙地标</h2><div class="btn-row" id="bookmarks"></div>';
+    html += '<h2>调色盘</h2><div class="btn-row" id="palettes"></div>';
+    html += '<label class="row"><input type="checkbox" id="color-cycle" />色彩循环动画</label>';
+    html += '<div class="btn-row"><button type="button" class="ghost" id="save-png">保存高清 PNG 壁纸</button></div>';
+    panel.innerHTML = html;
+
+    const bm = document.getElementById('bookmarks');
+    BOOKMARKS.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ghost';
+      btn.textContent = b.name;
+      btn.dataset.id = b.id;
+      btn.addEventListener('click', () => flyTo(b.cx, b.cy, b.zoom, 2000));
+      bm.appendChild(btn);
+    });
+
+    const pl = document.getElementById('palettes');
+    PALETTES.forEach((p, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ghost' + (i === 0 ? ' active' : '');
+      btn.textContent = p.name;
+      btn.addEventListener('click', () => {
+        state.paletteIndex = i;
+        pl.querySelectorAll('.ghost').forEach((el, j) => el.classList.toggle('active', j === i));
+      });
+      pl.appendChild(btn);
+    });
+
+    document.getElementById('color-cycle').addEventListener('change', (e) => {
+      state.colorCycling = e.target.checked;
+    });
+
+    document.getElementById('save-png').addEventListener('click', () => {
+      render();
+      const a = document.createElement('a');
+      a.download = 'mandelbrot-wallpaper-' + Date.now() + '.png';
+      a.href = mainCanvas.toDataURL('image/png');
+      a.click();
+    });
+
+    toggle.addEventListener('click', () => panel.classList.toggle('open'));
+  }
+
+  function setupJuliaPreview() {
+    const wrap = document.getElementById('julia-preview-wrap');
+    wrap.style.display = 'block';
+    const j = initGL(juliaCanvas);
+    juliaGl = j.gl;
+    juliaProgram = j.program;
+    juliaULoc = j.uLoc;
+    wrap.addEventListener('click', () => {
+      if (state.mode === 'mandelbrot') {
+        state.juliaC = { x: state.mouseCx, y: state.mouseCy };
+        state.mode = 'julia';
+        state.scale = Math.max(state.scale, 80);
+        flyTo(0, 0, state.scale, 1200);
+      } else {
+        state.mode = 'mandelbrot';
+        flyTo(-0.5, 0, 1, 1200);
+      }
+    });
+  }
+
+  try {
+    const m = initGL(mainCanvas);
+    gl = m.gl;
+    program = m.program;
+    uLoc = m.uLoc;
+    setupInteraction();
+    setupPanel();
+    setupJuliaPreview();
+    window.addEventListener('resize', render);
+    requestAnimationFrame(tick);
+    window.__FRACTAL_APP__ = { state, iterForScale, PALETTES, BOOKMARKS };
+  } catch (err) {
+    showError(String(err.message || err));
+    console.error(err);
+  }
+})();
+  </script>
+</body>
+</html>

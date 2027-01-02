@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>傅里叶本轮绘图仪 · Fourier Epicycles</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg-deep: #0a0e17;
+      --bg-panel: #12182a;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --gold: #fbbf24;
+      --gold-glow: rgba(251, 191, 36, 0.55);
+      --circle-stroke: rgba(148, 163, 184, 0.22);
+      --vector-stroke: rgba(96, 165, 250, 0.85);
+    }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg-deep);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      padding: 0.5rem 1rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 1rem;
+      background: var(--bg-panel);
+      z-index: 2;
+    }
+    h1 {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: #60a5fa;
+      margin-right: 0.5rem;
+    }
+    .ctrl-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem 0.75rem;
+    }
+    label { font-size: 0.75rem; color: var(--muted); }
+    button {
+      background: #1e293b;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.35rem 0.65rem;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: #334155; border-color: #475569; }
+    button.active {
+      background: #1e3a5f;
+      border-color: var(--accent);
+      color: #93c5fd;
+    }
+    button#btnPause { min-width: 4.5rem; }
+    input[type="range"] {
+      width: 100px;
+      accent-color: var(--accent);
+    }
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    .hint {
+      font-size: 0.7rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Fourier Epicycles</h1>
+    <div class="ctrl-group" id="presetGroup"></div>
+    <div class="ctrl-group">
+      <label for="harmonics">Harmonics</label>
+      <input type="range" id="harmonics" min="3" max="100" value="40" />
+      <span id="harmonicsVal">40</span>
+    </div>
+    <div class="ctrl-group">
+      <label for="speed">Speed</label>
+      <input type="range" id="speed" min="0.2" max="3" step="0.1" value="1" />
+    </div>
+    <button type="button" id="btnPause">Pause</button>
+    <button type="button" id="btnFollow">Follow Tip</button>
+    <span class="hint">在画布上手绘闭合曲线 · 松手后自动傅里叶分解</span>
+  </header>
+  <div class="canvas-wrap">
+    <canvas id="canvas"></canvas>
+  </div>
+  <script>
+(() => {
+  "use strict";
+
+  const SAMPLE_COUNT = 512;
+  const TRAIL_MAX = 2000;
+
+  function c(re, im) { return { re, im }; }
+  function cAdd(a, b) { return c(a.re + b.re, a.im + b.im); }
+  function cMul(a, b) {
+    return c(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
+  }
+  function cExp(angle) { return c(Math.cos(angle), Math.sin(angle)); }
+  function cAbs(z) { return Math.hypot(z.re, z.im); }
+  function cArg(z) { return Math.atan2(z.im, z.re); }
+
+  function dft(samples) {
+    const N = samples.length;
+    const out = new Array(N);
+    for (let k = 0; k < N; k++) {
+      let sum = c(0, 0);
+      for (let n = 0; n < N; n++) {
+        const angle = (-2 * Math.PI * k * n) / N;
+        sum = cAdd(sum, cMul(samples[n], cExp(angle)));
+      }
+      out[k] = c(sum.re / N, sum.im / N);
+    }
+    return out;
+  }
+
+  function idftPoint(coeffs, tNorm) {
+    const N = coeffs.length;
+    let sum = c(0, 0);
+    for (let k = 0; k < N; k++) {
+      const angle = 2 * Math.PI * k * tNorm;
+      sum = cAdd(sum, cMul(coeffs[k], cExp(angle)));
+    }
+    return sum;
+  }
+
+  function buildEpicycles(coeffs) {
+    const N = coeffs.length;
+    const list = [];
+    for (let k = 1; k < N; k++) {
+      const z = coeffs[k];
+      const mag = cAbs(z);
+      if (mag < 1e-12) continue;
+      list.push({ freq: k, coeff: z, amp: mag, phase: cArg(z) });
+    }
+    list.sort((a, b) => b.amp - a.amp);
+    return list;
+  }
+
+  function pathLength(points) {
+    let len = 0;
+    for (let i = 1; i < points.length; i++) {
+      len += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    return len;
+  }
+
+  function resampleEqual(points, count) {
+    if (points.length < 2) return [];
+    const pts = points.slice();
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(last.x - first.x, last.y - first.y) > 2) {
+      pts.push({ x: first.x, y: first.y });
+    }
+    const total = pathLength(pts);
+    if (total < 1e-6) return [];
+
+    const segLen = [];
+    for (let i = 1; i < pts.length; i++) {
+      segLen.push(Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    }
+
+    const out = [];
+    let seg = 0;
+    let distAlong = 0;
+    for (let i = 0; i < count; i++) {
+      const target = (i / count) * total;
+      while (seg < segLen.length - 1 && distAlong + segLen[seg] < target) {
+        distAlong += segLen[seg];
+        seg++;
+      }
+      const d = segLen[seg] || 1e-9;
+      const t = (target - distAlong) / d;
+      const a = pts[seg];
+      const b = pts[seg + 1];
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+    return out;
+  }
+
+  /** Parametric presets in normalized coords (~[-1,1]) */
+  const PRESETS = {
+    heart(t) {
+      const a = t * Math.PI * 2;
+      const x = 16 * Math.pow(Math.sin(a), 3);
+      const y =
+        13 * Math.cos(a) -
+        5 * Math.cos(2 * a) -
+        2 * Math.cos(3 * a) -
+        Math.cos(4 * a);
+      return { x: x * 5, y: -y * 5 };
+    },
+    star(t) {
+      const a = t * Math.PI * 2;
+      const r = 70 + 35 * Math.cos(5 * a);
+      return { x: Math.cos(a - Math.PI / 2) * r, y: Math.sin(a - Math.PI / 2) * r };
+    },
+    note(t) {
+      const a = t * Math.PI * 2;
+      let x = 0;
+      let y = 0;
+      if (a < Math.PI * 0.65) {
+        const u = a / (Math.PI * 0.65);
+        x = -25 + u * 50;
+        y = 55 + Math.sin(u * Math.PI) * 8;
+      } else if (a < Math.PI * 1.15) {
+        const u = (a - Math.PI * 0.65) / (Math.PI * 0.5);
+        const cx = 25;
+        const cy = 20;
+        const ang = -Math.PI / 2 + u * Math.PI * 1.1;
+        x = cx + Math.cos(ang) * 38;
+        y = cy + Math.sin(ang) * 38;
+      } else {
+        const u = (a - Math.PI * 1.15) / (Math.PI * 0.85);
+        x = 25 - u * 55;
+        y = -15 - u * 45;
+      }
+      return { x, y };
+    },
+    pi(t) {
+      const a = t * Math.PI * 2;
+      const s = 42;
+      const third = Math.floor(a / (Math.PI * 2 / 3));
+      const local = (a % (Math.PI * 2 / 3)) / (Math.PI * 2 / 3);
+      if (third === 0) {
+        const x = -s + local * s * 0.85;
+        return { x: x - 30, y: 30 - Math.abs(Math.sin(local * Math.PI * 4)) * 10 };
+      }
+      if (third === 1) {
+        return { x: -5 + Math.sin(local * Math.PI * 2) * 25, y: -10 + local * 50 };
+      }
+      const x = 20 + local * 55;
+      const y = -35 + Math.sin(local * Math.PI) * 70;
+      return { x, y };
+    },
+  };
+
+  function samplePreset(name, count) {
+    const fn = PRESETS[name];
+    const pts = [];
+    for (let i = 0; i < count; i++) {
+      pts.push(fn(i / count));
+    }
+    return pts;
+  }
+
+  function normalizePoints(points) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of points) {
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const span = Math.max(maxX - minX, maxY - minY) || 1;
+    const scale = 140 / span;
+    return points.map((p) => ({ x: cx + (p.x - cx) * scale, y: cy + (p.y - cy) * scale }));
+  }
+
+  function pointsToComplexAtCenter(points, centerX, centerY, scale) {
+    return points.map((p) => c((p.x - centerX) / scale, -(p.y - centerY) / scale));
+  }
+
+  function complexToScreen(z, centerX, centerY, scale) {
+    return { x: centerX + z.re * scale, y: centerY - z.im * scale };
+  }
+
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const harmonicsEl = document.getElementById("harmonics");
+  const harmonicsVal = document.getElementById("harmonicsVal");
+  const speedEl = document.getElementById("speed");
+  const btnPause = document.getElementById("btnPause");
+  const btnFollow = document.getElementById("btnFollow");
+  const presetGroup = document.getElementById("presetGroup");
+
+  const state = {
+    coeffs: [],
+    epicycles: [],
+    centerX: 0,
+    centerY: 0,
+    scale: 1,
+    trail: [],
+    tNorm: 0,
+    harmonics: 40,
+    speed: 1,
+    paused: false,
+    followTip: false,
+    cameraX: 0,
+    cameraY: 0,
+    cameraZoom: 1,
+    drawing: false,
+    stroke: [],
+    preset: "heart",
+    animStarted: false,
+  };
+
+  function fitCanvas() {
+    const wrap = canvas.parentElement;
+    const dpr = window.devicePixelRatio || 1;
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    canvas.style.width = w + "px";
+    canvas.style.height = h + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    state.centerX = w / 2;
+    state.centerY = h / 2;
+    state.scale = Math.min(w, h) * 0.0032;
+  }
+
+  function rebuildFourierFromPoints(rawPoints) {
+    const normalized = normalizePoints(rawPoints);
+    const resampled = resampleEqual(normalized, SAMPLE_COUNT);
+    if (resampled.length < SAMPLE_COUNT) return false;
+    const cx = state.centerX;
+    const cy = state.centerY;
+    const sc = state.scale;
+    const samples = pointsToComplexAtCenter(resampled, cx, cy, sc);
+    state.coeffs = dft(samples);
+    state.epicycles = buildEpicycles(state.coeffs);
+    state.trail = [];
+    state.tNorm = 0;
+    return true;
+  }
+
+  function loadPreset(name) {
+    state.preset = name;
+    const pts = samplePreset(name, SAMPLE_COUNT * 2);
+    rebuildFourierFromPoints(pts);
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.preset === name);
+    });
+  }
+
+  function getPointer(e) {
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  function epicycleChain(tNorm, harmonics) {
+    const dc = state.coeffs[0] || c(0, 0);
+    const nodes = [{ pos: dc, radius: 0 }];
+    let pos = c(dc.re, dc.im);
+    const count = Math.min(harmonics, state.epicycles.length);
+    for (let i = 0; i < count; i++) {
+      const { freq, coeff } = state.epicycles[i];
+      const angle = 2 * Math.PI * freq * tNorm;
+      const next = cAdd(pos, cMul(coeff, cExp(angle)));
+      nodes.push({ pos: next, radius: cAbs(coeff), from: pos });
+      pos = next;
+    }
+    return { tip: pos, nodes };
+  }
+
+  function drawArrow(fromX, fromY, toX, toY) {
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const len = Math.hypot(dx, dy);
+    if (len < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(fromX, fromY);
+    ctx.lineTo(toX, toY);
+    ctx.stroke();
+    const head = Math.min(10, len * 0.35);
+    const ang = Math.atan2(dy, dx);
+    ctx.beginPath();
+    ctx.moveTo(toX, toY);
+    ctx.lineTo(toX - head * Math.cos(ang - 0.4), toY - head * Math.sin(ang - 0.4));
+    ctx.lineTo(toX - head * Math.cos(ang + 0.4), toY - head * Math.sin(ang + 0.4));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function render() {
+    const w = canvas.width / (window.devicePixelRatio || 1);
+    const h = canvas.height / (window.devicePixelRatio || 1);
+    ctx.save();
+    ctx.fillStyle = "#0a0e17";
+    ctx.fillRect(0, 0, w, h);
+
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
+    grad.addColorStop(0, "rgba(30, 58, 138, 0.12)");
+    grad.addColorStop(1, "transparent");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    if (!state.coeffs.length) {
+      ctx.restore();
+      return;
+    }
+
+    let camX = 0;
+    let camY = 0;
+    let zoom = 1;
+    const { tip, nodes } = epicycleChain(state.tNorm, state.harmonics);
+    const tipScr = complexToScreen(tip, state.centerX, state.centerY, state.scale);
+
+    if (state.followTip) {
+      const targetZoom = 1.65;
+      state.cameraZoom += (targetZoom - state.cameraZoom) * 0.06;
+      const tx = w / 2 - tipScr.x * state.cameraZoom;
+      const ty = h / 2 - tipScr.y * state.cameraZoom;
+      state.cameraX += (tx - state.cameraX) * 0.08;
+      state.cameraY += (ty - state.cameraY) * 0.08;
+      camX = state.cameraX;
+      camY = state.cameraY;
+      zoom = state.cameraZoom;
+    } else {
+      state.cameraZoom += (1 - state.cameraZoom) * 0.08;
+      state.cameraX += (0 - state.cameraX) * 0.08;
+      state.cameraY += (0 - state.cameraY) * 0.08;
+      camX = state.cameraX;
+      camY = state.cameraY;
+      zoom = state.cameraZoom;
+    }
+
+    ctx.translate(camX, camY);
+    ctx.scale(zoom, zoom);
+
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i < nodes.length; i++) {
+      const prev = complexToScreen(nodes[i].from || nodes[i - 1].pos, state.centerX, state.centerY, state.scale);
+      const center = complexToScreen(nodes[i - 1].pos, state.centerX, state.centerY, state.scale);
+      const r = nodes[i].radius * state.scale;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = "rgba(96, 165, 250, 0.85)";
+    ctx.fillStyle = "rgba(96, 165, 250, 0.85)";
+    ctx.lineWidth = 2;
+    for (let i = 1; i < nodes.length; i++) {
+      const from = complexToScreen(nodes[i].from || nodes[i - 1].pos, state.centerX, state.centerY, state.scale);
+      const to = complexToScreen(nodes[i].pos, state.centerX, state.centerY, state.scale);
+      drawArrow(from.x, from.y, to.x, to.y);
+    }
+
+    if (state.trail.length > 1) {
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = "rgba(251, 191, 36, 0.55)";
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(state.trail[0].x, state.trail[0].y);
+      for (let i = 1; i < state.trail.length; i++) ctx.lineTo(state.trail[i].x, state.trail[i].y);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    if (state.drawing && state.stroke.length > 1) {
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.6)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(state.stroke[0].x, state.stroke[0].y);
+      for (let i = 1; i < state.stroke.length; i++) ctx.lineTo(state.stroke[i].x, state.stroke[i].y);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = "#fbbf24";
+    ctx.shadowColor = "rgba(251, 191, 36, 0.8)";
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.arc(tipScr.x, tipScr.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.restore();
+  }
+
+  let lastTs = 0;
+  function tick(ts) {
+    if (!lastTs) lastTs = ts;
+    const dt = (ts - lastTs) / 1000;
+    lastTs = ts;
+
+    if (!state.paused && state.coeffs.length) {
+      state.tNorm += dt * 0.15 * state.speed;
+      if (state.tNorm > 1) state.tNorm -= 1;
+      const { tip } = epicycleChain(state.tNorm, state.harmonics);
+      const pt = complexToScreen(tip, state.centerX, state.centerY, state.scale);
+      const last = state.trail[state.trail.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 1.5) {
+        state.trail.push(pt);
+        if (state.trail.length > TRAIL_MAX) state.trail.shift();
+      }
+    }
+    render();
+    requestAnimationFrame(tick);
+  }
+
+  function initPresetsUI() {
+    const labels = { heart: "爱心", star: "五角星", note: "音符", pi: "π" };
+    for (const key of Object.keys(PRESETS)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.preset = key;
+      btn.textContent = labels[key] || key;
+      btn.addEventListener("click", () => {
+        loadPreset(key);
+        state.paused = false;
+        btnPause.textContent = "Pause";
+      });
+      presetGroup.appendChild(btn);
+    }
+  }
+
+  harmonicsEl.addEventListener("input", () => {
+    state.harmonics = +harmonicsEl.value;
+    harmonicsVal.textContent = harmonicsEl.value;
+    state.trail = [];
+  });
+
+  speedEl.addEventListener("input", () => {
+    state.speed = +speedEl.value;
+  });
+
+  btnPause.addEventListener("click", () => {
+    state.paused = !state.paused;
+    btnPause.textContent = state.paused ? "Play" : "Pause";
+  });
+
+  btnFollow.addEventListener("click", () => {
+    state.followTip = !state.followTip;
+    btnFollow.classList.toggle("active", state.followTip);
+  });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    state.drawing = true;
+    state.stroke = [getPointer(e)];
+    state.paused = true;
+    btnPause.textContent = "Play";
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!state.drawing) return;
+    state.stroke.push(getPointer(e));
+    render();
+  });
+
+  function finishStroke() {
+    if (!state.drawing) return;
+    state.drawing = false;
+    if (state.stroke.length > 8) {
+      const ok = rebuildFourierFromPoints(state.stroke);
+      if (ok) {
+        document.querySelectorAll("[data-preset]").forEach((b) => b.classList.remove("active"));
+        state.paused = false;
+        btnPause.textContent = "Pause";
+      }
+    }
+    state.stroke = [];
+  }
+
+  canvas.addEventListener("pointerup", finishStroke);
+  canvas.addEventListener("pointercancel", finishStroke);
+
+  window.addEventListener("resize", fitCanvas);
+
+  function runSelfTests() {
+    const results = [];
+    function assert(name, cond) {
+      results.push({ name, ok: !!cond });
+      if (!cond) console.error("FAIL:", name);
+    }
+
+    const N = 64;
+    const ring = [];
+    for (let i = 0; i < N; i++) {
+      const ang = (2 * Math.PI * i) / N;
+      ring.push(c(Math.cos(ang) * 80, Math.sin(ang) * 80));
+    }
+    const X = dft(ring);
+    let maxK = 0;
+    let maxMag = 0;
+    for (let k = 0; k < N; k++) {
+      const m = cAbs(X[k]);
+      if (m > maxMag) { maxMag = m; maxK = k; }
+    }
+    assert("dft_ring_dominant_freq", maxK === 1 || maxK === N - 1);
+    assert("idft_reconstructs", Math.abs(cAbs(idftPoint(X, 0.25)) - 80) < 2);
+    const epi = buildEpicycles(X);
+    assert("epicycles_sorted", epi.length > 0 && epi[0].amp >= epi[epi.length - 1].amp);
+
+    const rs = resampleEqual([{ x: 0, y: 0 }, { x: 100, y: 0 }], 10);
+    assert("resample_count", rs.length === 10);
+
+    assert("presets_four", Object.keys(PRESETS).length >= 4);
+    for (const key of Object.keys(PRESETS)) {
+      const pts = samplePreset(key, 128);
+      assert("preset_" + key, pts.length === 128);
+    }
+
+    const tmpCenter = 400;
+    const tmpScale = 2;
+    const heart = samplePreset("heart", SAMPLE_COUNT);
+    const norm = normalizePoints(heart);
+    const res = resampleEqual(norm, SAMPLE_COUNT);
+    const samples = pointsToComplexAtCenter(res, tmpCenter, tmpCenter, tmpScale);
+    const coeffs = dft(samples);
+    assert("heart_dft", coeffs.length === SAMPLE_COUNT && cAbs(coeffs[0]) > 0);
+
+    const chain = (() => {
+      const ep = buildEpicycles(coeffs);
+      const dc = coeffs[0];
+      let pos = c(dc.re, dc.im);
+      const n = Math.min(5, ep.length);
+      for (let i = 0; i < n; i++) {
+        const angle = 2 * Math.PI * ep[i].freq * 0.1;
+        pos = cAdd(pos, cMul(ep[i].coeff, cExp(angle)));
+      }
+      return pos;
+    })();
+    assert("epicycle_chain_finite", Number.isFinite(chain.re) && Number.isFinite(chain.im));
+
+    assert("harmonics_range", +harmonicsEl.min === 3 && +harmonicsEl.max === 100);
+
+    return { pass: results.every((r) => r.ok), results };
+  }
+
+  window.runSelfTests = runSelfTests;
+  window.__appState = state;
+  window.FourierEpicycles = {
+    PRESETS,
+    samplePreset,
+    dft,
+    resampleEqual,
+    rebuildFourierFromPoints,
+    loadPreset,
+  };
+
+  initPresetsUI();
+  fitCanvas();
+  loadPreset("heart");
+  state.animStarted = true;
+  state.paused = false;
+  requestAnimationFrame(tick);
+})();
+  </script>
+</body>
+</html>

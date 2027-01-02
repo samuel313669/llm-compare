@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mandelbulb 分形雕塑</title>
+  <style>
+    * { margin: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #020208; }
+    canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+    canvas.dragging { cursor: grabbing; }
+    #panel {
+      position: fixed; top: 16px; right: 16px;
+      padding: 14px 16px; min-width: 220px;
+      background: rgba(12, 14, 22, 0.82);
+      border: 1px solid rgba(180, 200, 255, 0.15);
+      border-radius: 10px;
+      color: #e8ecf8; font: 13px/1.5 system-ui, sans-serif;
+      backdrop-filter: blur(8px);
+      user-select: none;
+    }
+    #panel h1 { font-size: 14px; font-weight: 600; margin-bottom: 10px; letter-spacing: 0.04em; }
+    #panel label { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+    #panel input[type="range"] { flex: 1; }
+    #panel .val { width: 36px; text-align: right; font-variant-numeric: tabular-nums; opacity: 0.85; }
+    #panel input[type="checkbox"] { accent-color: #7ab8ff; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="panel">
+    <h1>Mandelbulb</h1>
+    <label>
+      Power <span class="val" id="powerVal">8.0</span>
+      <input type="range" id="power" min="2" max="12" step="0.1" value="8" />
+    </label>
+    <label>
+      <input type="checkbox" id="breathe" />
+      自动呼吸变形
+    </label>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('c');
+    const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true })
+      || canvas.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+
+    const FEATURE = {
+      normals: true,
+      ao: true,
+      orbitTrap: true,
+      cameraControl: true,
+      panel: true,
+    };
+
+    window.__MB_TEST__ = {
+      ready: false,
+      webglOk: !!gl,
+      hasRaymarch: false,
+      hasMandelbulbDE: false,
+      hasNormals: false,
+      hasAO: false,
+      hasOrbitTrap: false,
+      frameCount: 0,
+      power: 8,
+      breathing: false,
+      breatheT: 0,
+      camera: { yaw: 0, pitch: 0.35, dist: 3.2 },
+    };
+
+    if (!gl) {
+      document.body.innerHTML = '<p style="color:#fff;padding:2rem">WebGL 不可用</p>';
+    } else {
+      const isWebGL2 = gl instanceof WebGL2RenderingContext;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+
+      function resize() {
+        const w = Math.floor(innerWidth * dpr);
+        const h = Math.floor(innerHeight * dpr);
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          gl.viewport(0, 0, w, h);
+        }
+      }
+      addEventListener('resize', resize);
+      resize();
+
+      const vertSrc = isWebGL2
+        ? `#version 300 es\nin vec2 a_pos;\nvoid main(){gl_Position=vec4(a_pos,0.,1.);}\n`
+        : `attribute vec2 a_pos;\nvoid main(){gl_Position=vec4(a_pos,0.,1.);}\n`;
+
+      const fragHead = isWebGL2
+        ? `#version 300 es\nprecision highp float;\nout vec4 fragColor;\n#define OUT fragColor\n`
+        : `precision highp float;\n#define OUT gl_FragColor\n`;
+      const fragSrc = fragHead + `
+        uniform vec2 u_res;
+        uniform float u_time;
+        uniform float u_power;
+        uniform vec3 u_camPos;
+        uniform mat3 u_camMat;
+        uniform float u_enableAO;
+        uniform float u_enableTrap;
+
+        float mandelbulbDE(vec3 p, float power, out float orbitTrap) {
+          vec3 z = p;
+          float dr = 1.0;
+          float r = 0.0;
+          orbitTrap = 1e9;
+          for (int i = 0; i < 12; i++) {
+            r = length(z);
+            if (r > 4.0) break;
+            orbitTrap = min(orbitTrap, r);
+            float theta = acos(clamp(z.z / r, -1.0, 1.0));
+            float phi = atan(z.y, z.x);
+            float zr = pow(r, power);
+            dr = pow(r, power - 1.0) * power * dr + 1.0;
+            theta *= power;
+            phi *= power;
+            z = zr * vec3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
+            z += p;
+          }
+          return 0.5 * log(r) * r / dr;
+        }
+
+        float map(vec3 p, float power, out float trap) {
+          return mandelbulbDE(p, power, trap);
+        }
+
+        vec3 calcNormal(vec3 p, float power) {
+          vec2 e = vec2(0.0015, 0.0);
+          float t;
+          return normalize(vec3(
+            map(p + e.xyy, power, t) - map(p - e.xyy, power, t),
+            map(p + e.yxy, power, t) - map(p - e.yxy, power, t),
+            map(p + e.yyx, power, t) - map(p - e.yyx, power, t)
+          ));
+        }
+
+        float calcAO(vec3 p, vec3 n, float power) {
+          float occ = 0.0;
+          float sca = 1.0;
+          float trap;
+          for (int i = 0; i < 5; i++) {
+            float h = 0.08 + 0.15 * float(i);
+            float d = map(p + n * h, power, trap);
+            occ += (h - d) * sca;
+            sca *= 0.65;
+          }
+          return clamp(1.0 - occ * 2.8, 0.0, 1.0);
+        }
+
+        vec3 trapColor(float trap, vec3 n) {
+          vec3 c1 = vec3(0.08, 0.12, 0.22);
+          vec3 c2 = vec3(0.95, 0.55, 0.28);
+          vec3 c3 = vec3(0.35, 0.75, 0.95);
+          float t = clamp(trap * 0.85, 0.0, 1.0);
+          vec3 base = mix(c1, mix(c2, c3, smoothstep(0.25, 0.75, t)), smoothstep(0.05, 0.55, t));
+          return base * (0.35 + 0.65 * max(n.y * 0.5 + 0.5, 0.0));
+        }
+
+        void main() {
+          vec2 uv = (gl_FragCoord.xy / u_res) * 2.0 - 1.0;
+          uv.x *= u_res.x / u_res.y;
+          vec3 ro = u_camPos;
+          vec3 rd = normalize(u_camMat * normalize(vec3(uv, 1.15)));
+          float power = u_power;
+          float trapAcc = 0.0;
+          float t = 0.0;
+          bool hit = false;
+          vec3 pos;
+          float localTrap = 0.0;
+          for (int i = 0; i < 128; i++) {
+            pos = ro + rd * t;
+            float d = map(pos, power, localTrap);
+            if (u_enableTrap > 0.5) trapAcc += localTrap;
+            if (d < 0.0006) { hit = true; break; }
+            if (t > 18.0) break;
+            t += max(d * 0.85, 0.0004);
+          }
+          vec3 col = vec3(0.02, 0.025, 0.05);
+          if (hit) {
+            vec3 n = calcNormal(pos, power);
+            float ao = u_enableAO > 0.5 ? calcAO(pos, n, power) : 1.0;
+            vec3 ld = normalize(vec3(0.55, 0.85, 0.35));
+            float diff = max(dot(n, ld), 0.0);
+            float spec = pow(max(dot(reflect(-ld, n), -rd), 0.0), 24.0) * 0.35;
+            float trap = u_enableTrap > 0.5 ? trapAcc * 0.12 : length(pos) * 0.2;
+            vec3 albedo = u_enableTrap > 0.5 ? trapColor(trap, n) : vec3(0.5, 0.55, 0.75);
+            col = albedo * (0.18 + diff * 0.72) * ao + spec * vec3(0.9, 0.95, 1.0);
+            col = mix(col, vec3(0.55, 0.7, 0.95), (1.0 - ao) * 0.25);
+          } else {
+            float g = smoothstep(0.0, 1.0, 0.15 / length(rd.xy + 0.02));
+            col += vec3(0.04, 0.06, 0.12) * g;
+          }
+          col = pow(col, vec3(0.92));
+          OUT = vec4(col, 1.0);
+        }
+      `;
+
+      function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          console.error(gl.getShaderInfoLog(s));
+          return null;
+        }
+        return s;
+      }
+
+      const vs = compile(gl.VERTEX_SHADER, vertSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        console.error(gl.getProgramInfoLog(prog));
+      } else {
+        gl.useProgram(prog);
+        const buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        const loc = gl.getAttribLocation(prog, 'a_pos');
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+        const uRes = gl.getUniformLocation(prog, 'u_res');
+        const uTime = gl.getUniformLocation(prog, 'u_time');
+        const uPower = gl.getUniformLocation(prog, 'u_power');
+        const uCamPos = gl.getUniformLocation(prog, 'u_camPos');
+        const uCamMat = gl.getUniformLocation(prog, 'u_camMat');
+        const uEnableAO = gl.getUniformLocation(prog, 'u_enableAO');
+        const uEnableTrap = gl.getUniformLocation(prog, 'u_enableTrap');
+
+        const state = {
+          yaw: 0.6,
+          pitch: 0.35,
+          dist: 3.2,
+          power: 8,
+          breathing: false,
+          breathePhase: 0,
+          drag: false,
+          lastX: 0,
+          lastY: 0,
+        };
+
+        function camBasis() {
+          const cy = Math.cos(state.pitch);
+          const sy = Math.sin(state.pitch);
+          const cx = Math.cos(state.yaw);
+          const sx = Math.sin(state.yaw);
+          const forward = [cx * cy, sy, sx * cy];
+          const worldUp = [0, 1, 0];
+          const right = normalize(cross(forward, worldUp));
+          const up = normalize(cross(right, forward));
+          return { forward, right, up };
+        }
+
+        function normalize(v) {
+          const l = Math.hypot(v[0], v[1], v[2]) || 1;
+          return [v[0] / l, v[1] / l, v[2] / l];
+        }
+        function cross(a, b) {
+          return [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+          ];
+        }
+
+        function updateTestFlags() {
+          const t = window.__MB_TEST__;
+          t.hasRaymarch = true;
+          t.hasMandelbulbDE = fragSrc.includes('mandelbulbDE');
+          t.hasNormals = FEATURE.normals;
+          t.hasAO = FEATURE.ao;
+          t.hasOrbitTrap = FEATURE.orbitTrap;
+          t.power = state.power;
+          t.breathing = state.breathing;
+          t.breatheT = state.breathePhase;
+          t.camera = { yaw: state.yaw, pitch: state.pitch, dist: state.dist };
+        }
+
+        let start = performance.now();
+        function frame(now) {
+          window.__MB_TEST__.frameCount++;
+          const t = (now - start) * 0.001;
+          let power = state.power;
+          if (state.breathing) {
+            state.breathePhase += 0.016;
+            power += Math.sin(state.breathePhase * 1.4) * 1.2;
+          }
+          const { forward, right, up } = camBasis();
+          const ro = [
+            -forward[0] * state.dist,
+            -forward[1] * state.dist,
+            -forward[2] * state.dist,
+          ];
+          const fovMat = [
+            right[0], up[0], forward[0],
+            right[1], up[1], forward[1],
+            right[2], up[2], forward[2],
+          ];
+          gl.uniform2f(uRes, canvas.width, canvas.height);
+          gl.uniform1f(uTime, t);
+          gl.uniform1f(uPower, power);
+          gl.uniform3f(uCamPos, ro[0], ro[1], ro[2]);
+          gl.uniformMatrix3fv(uCamMat, false, new Float32Array(fovMat));
+          gl.uniform1f(uEnableAO, FEATURE.ao ? 1 : 0);
+          gl.uniform1f(uEnableTrap, FEATURE.orbitTrap ? 1 : 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          updateTestFlags();
+          requestAnimationFrame(frame);
+        }
+
+        if (FEATURE.panel) {
+          const powerEl = document.getElementById('power');
+          const powerVal = document.getElementById('powerVal');
+          const breatheEl = document.getElementById('breathe');
+          powerEl.addEventListener('input', () => {
+            state.power = parseFloat(powerEl.value);
+            powerVal.textContent = state.power.toFixed(1);
+          });
+          breatheEl.addEventListener('change', () => {
+            state.breathing = breatheEl.checked;
+          });
+        }
+
+        if (FEATURE.cameraControl) {
+          canvas.addEventListener('pointerdown', (e) => {
+            state.drag = true;
+            state.lastX = e.clientX;
+            state.lastY = e.clientY;
+            canvas.classList.add('dragging');
+            canvas.setPointerCapture(e.pointerId);
+          });
+          canvas.addEventListener('pointermove', (e) => {
+            if (!state.drag) return;
+            const dx = e.clientX - state.lastX;
+            const dy = e.clientY - state.lastY;
+            state.lastX = e.clientX;
+            state.lastY = e.clientY;
+            state.yaw += dx * 0.005;
+            state.pitch = Math.max(-1.2, Math.min(1.2, state.pitch + dy * 0.005));
+          });
+          const endDrag = () => {
+            state.drag = false;
+            canvas.classList.remove('dragging');
+          };
+          canvas.addEventListener('pointerup', endDrag);
+          canvas.addEventListener('pointercancel', endDrag);
+          canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const scale = Math.exp(e.deltaY * 0.001);
+            state.dist = Math.max(0.8, Math.min(12, state.dist * scale));
+          }, { passive: false });
+        }
+
+        requestAnimationFrame(frame);
+        window.__MB_TEST__.ready = true;
+        updateTestFlags();
+      }
+    }
+  </script>
+</body>
+</html>

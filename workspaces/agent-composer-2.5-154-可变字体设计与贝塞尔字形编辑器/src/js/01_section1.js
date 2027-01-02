@@ -1,0 +1,2 @@
+// =====
+// 1. CONSTANTS, FONT METRICS & STATE

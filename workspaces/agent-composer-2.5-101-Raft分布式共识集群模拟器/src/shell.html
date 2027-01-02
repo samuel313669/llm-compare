@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RaftLab · Raft 分布式共识集群与脑裂故障模拟器</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 40 40" fill="none">
+          <path d="M20 3.5 34 11.5v17L20 36.5 6 28.5v-17L20 3.5Z" stroke="#45d0ff" stroke-width="1.7" fill="rgba(69,208,255,.06)"/>
+          <path d="M20 11 28.5 16v9L20 30l-8.5-5v-9L20 11Z" stroke="rgba(255,211,92,.5)" stroke-width="1.1"/>
+          <path d="M20 15.5 20 11M27.5 20 20 20M12.5 20 20 20" stroke="rgba(120,200,230,.55)" stroke-width="1"/>
+          <circle cx="20" cy="11" r="3.3" fill="#ffd35c"/>
+          <circle cx="28.5" cy="25" r="2.7" fill="#45d0ff"/>
+          <circle cx="11.5" cy="25" r="2.7" fill="#45d0ff"/>
+          <circle cx="20" cy="30" r="2.3" fill="#3ee08f"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">Raft<span>Lab</span></div>
+        <div class="brand-sub">分布式共识集群与脑裂故障模拟器</div>
+      </div>
+    </div>
+
+    <div class="telemetry">
+      <div class="tele-card">
+        <span class="tele-label">集群任期</span>
+        <span class="tele-value mono" id="hdrTerm">T0</span>
+      </div>
+      <div class="tele-card tele-leader is-elect" id="hdrLeaderCard">
+        <span class="tele-label">当前 LEADER</span>
+        <span class="tele-value mono" id="hdrLeader">选举中…</span>
+      </div>
+      <div class="tele-card">
+        <span class="tele-label">已提交日志</span>
+        <span class="tele-value mono" id="hdrCommit">#0</span>
+      </div>
+      <div class="tele-card tele-consistency is-full" id="hdrConsistencyCard">
+        <span class="tele-label">全局日志一致</span>
+        <span class="tele-value mono" id="hdrConsistency">5/5 · 100%</span>
+      </div>
+    </div>
+
+    <div class="clock-block">
+      <div class="clock-row">
+        <span class="live-dot" id="liveDot"></span>
+        <span id="runStateText">运行中</span>
+        <span class="speed-pill mono" id="hdrSpeed">1.00×</span>
+      </div>
+      <div class="sim-clock mono" id="simClock">T+ 00:00.0</div>
+    </div>
+  </header>
+
+  <section class="control-deck panel">
+    <div class="command-row">
+      <div class="cmd-group">
+        <span class="field-label">CLIENT WRITE · 客户端写入</span>
+        <div class="cmd-input-wrap">
+          <span class="cmd-prompt">›</span>
+          <input id="cmdInput" type="text" maxlength="60" placeholder="输入业务指令，例如 SET x=42" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="target-wrap">
+          <label for="targetSelect">写入目标</label>
+          <select id="targetSelect" title="选择接收客户端写入的 Leader；网络分区时可选择少数派旧主注入未提交脏写"></select>
+        </div>
+        <button class="btn btn-primary" id="btnSubmit" type="button">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8h10M8.5 4.2 12.3 8l-3.8 3.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>向 Leader 提交日志</span>
+        </button>
+      </div>
+      <div class="quick-actions">
+        <button class="btn btn-danger-ghost" id="btnPartition" type="button" title="切断 [S1,S2] 与 [S3,S4,S5] 之间全部 6 条跨区链路">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.4 1.4 3.2 9h4.1l-1 5.6L12.8 7H8.6l.8-5.6Z" fill="currentColor"/></svg>
+          <span>切为 [S1,S2] vs [S3,S4,S5] 分区</span>
+        </button>
+        <button class="btn btn-heal" id="btnHeal" type="button" title="恢复所有被切断的链路，触发任期裁决与权威日志回滚">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M1.8 8h3l1.7-3.6 2.4 7.2 1.6-3.6h3.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>愈合网络分区</span>
+        </button>
+        <button class="btn btn-ghost" id="btnReset" type="button" title="重置全部节点、日志、链路与故障状态">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 6.4A5.2 5.2 0 1 1 3 9.6M3.2 2.8v3.8h3.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>重置集群</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="tuner-row">
+      <div class="tuner">
+        <div class="tuner-head"><span>网络单向延迟</span><b id="latencyVal" class="mono">110 ms</b></div>
+        <input id="latencySlider" type="range" min="30" max="300" step="10" value="110" aria-label="网络单向延迟">
+      </div>
+      <div class="tuner">
+        <div class="tuner-head"><span>随机丢包率</span><b id="dropVal" class="mono">0%</b></div>
+        <input id="dropSlider" type="range" min="0" max="40" step="1" value="0" aria-label="随机丢包率">
+      </div>
+      <div class="tuner">
+        <div class="tuner-head"><span>时间倍速</span><b id="speedVal" class="mono">1.00×</b></div>
+        <input id="speedSlider" type="range" min="0.25" max="2" step="0.25" value="1" aria-label="时间倍速">
+      </div>
+      <div class="transport">
+        <button class="btn btn-transport" id="btnPause" type="button">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path id="pauseGlyph" d="M5.2 3v10M10.8 3v10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span id="pauseLabel">暂停</span>
+        </button>
+        <button class="btn btn-transport" id="btnStep" type="button">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.2 3.2 10 8l-5.8 4.8V3.2Z" fill="currentColor"/><path d="M12.4 3.3v9.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span>单步 +0.1s</span>
+        </button>
+      </div>
+      <div class="tuner-note"><span class="kbd">SPACE</span> 暂停 / 继续</div>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <section class="left-col">
+      <section class="panel topology-panel" id="topologyPanel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-kicker">CLUSTER TOPOLOGY · LIVE RPC</div>
+            <h2 class="panel-title">5 节点环形拓扑</h2>
+          </div>
+          <div class="topo-status-wrap">
+            <span class="hint-inline">点击连线切断 / 恢复链路 · 点击节点电源键杀死 / 重启</span>
+            <span class="status-pill" id="netStatusPill"><i></i><span id="netStatusText">网络正常</span></span>
+          </div>
+        </div>
+
+        <div class="topology-stage">
+          <svg id="topoSvg" viewBox="0 0 1000 430" preserveAspectRatio="xMidYMid meet" role="img" aria-label="5 节点 Raft 环形网络拓扑">
+            <defs>
+              <radialGradient id="gFollower" cx="35%" cy="28%" r="82%">
+                <stop offset="0%" stop-color="#d9f6ff"/>
+                <stop offset="38%" stop-color="#39a9d8"/>
+                <stop offset="100%" stop-color="#0b3b56"/>
+              </radialGradient>
+              <radialGradient id="gLeader" cx="35%" cy="28%" r="84%">
+                <stop offset="0%" stop-color="#fff6d8"/>
+                <stop offset="40%" stop-color="#ffd05a"/>
+                <stop offset="100%" stop-color="#9a640c"/>
+              </radialGradient>
+              <radialGradient id="gCandidate" cx="35%" cy="28%" r="84%">
+                <stop offset="0%" stop-color="#ffeacc"/>
+                <stop offset="42%" stop-color="#f2a43b"/>
+                <stop offset="100%" stop-color="#7b4509"/>
+              </radialGradient>
+              <radialGradient id="gOffline" cx="35%" cy="28%" r="84%">
+                <stop offset="0%" stop-color="#7c8b97"/>
+                <stop offset="45%" stop-color="#3c4853"/>
+                <stop offset="100%" stop-color="#161e27"/>
+              </radialGradient>
+              <filter id="glowSoft" x="-80%" y="-80%" width="260%" height="260%">
+                <feGaussianBlur stdDeviation="2.6" result="b"/>
+                <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+              <filter id="glowStrong" x="-100%" y="-100%" width="300%" height="300%">
+                <feGaussianBlur stdDeviation="5.2" result="b"/>
+                <feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+              <pattern id="dotPattern" width="26" height="26" patternUnits="userSpaceOnUse">
+                <circle cx="1.5" cy="1.5" r="1" fill="rgba(125,177,210,.12)"/>
+              </pattern>
+            </defs>
+
+            <g id="layerBg">
+              <rect x="0" y="0" width="1000" height="430" fill="url(#dotPattern)" opacity=".7"/>
+              <circle cx="500" cy="222" r="212" class="orbit orbit--outer"/>
+              <circle cx="500" cy="222" r="144" class="orbit orbit--inner"/>
+              <line x1="500" y1="10" x2="500" y2="420" class="axis-line"/>
+              <line x1="268" y1="222" x2="732" y2="222" class="axis-line"/>
+            </g>
+            <g id="layerLinks"></g>
+
+            <g id="layerWall" class="laser-wall" aria-hidden="true">
+              <line x1="332.9" y1="56.1" x2="709.4" y2="329.6" class="wall-glow"/>
+              <line x1="332.9" y1="56.1" x2="709.4" y2="329.6" class="wall-line"/>
+              <line x1="332.9" y1="56.1" x2="709.4" y2="329.6" class="wall-core"/>
+              <circle cx="332.9" cy="56.1" r="4.5" class="wall-cap"/>
+              <circle cx="709.4" cy="329.6" r="4.5" class="wall-cap"/>
+            </g>
+
+            <g id="layerGroupBadges">
+              <g id="gGroupA" class="group-badge group-badge--minority" transform="translate(722, 80)">
+                <rect x="0" y="0" width="250" height="58" rx="12" class="gb-bg"/>
+                <circle cx="16" cy="19" r="4" class="gb-dot"/>
+                <text x="27" y="23" class="gb-title">少数派 [S1 · S2]</text>
+                <text x="14" y="43" class="gb-sub" id="groupAStatus">2/5 少数派 · 无法凑齐多数</text>
+              </g>
+              <g id="gGroupB" class="group-badge group-badge--majority" transform="translate(22, 290)">
+                <rect x="0" y="0" width="250" height="58" rx="12" class="gb-bg"/>
+                <circle cx="16" cy="19" r="4" class="gb-dot"/>
+                <text x="27" y="23" class="gb-title">多数派 [S3 · S4 · S5]</text>
+                <text x="14" y="43" class="gb-sub" id="groupBStatus">3/5 多数派 · 等待选举超时</text>
+              </g>
+            </g>
+
+            <g id="layerHub" class="hub">
+              <circle cx="500" cy="222" r="66" class="hub-glow"/>
+              <circle cx="500" cy="222" r="58" class="hub-disc"/>
+              <circle cx="500" cy="222" r="64" class="hub-ring"/>
+              <text x="500" y="193" class="hub-kicker">QUORUM · 3</text>
+              <text x="500" y="225" class="hub-main" id="hubMain">5/5</text>
+              <text x="500" y="245" class="hub-sub" id="hubStatus">STABLE</text>
+              <g id="hubVotes"></g>
+            </g>
+
+            <g id="layerPackets"></g>
+            <g id="layerNodes"></g>
+          </svg>
+        </div>
+
+        <div class="topo-legend">
+          <div class="legend-item"><span class="dot" style="--c:#45d0ff"></span>投票请求 RequestVote</div>
+          <div class="legend-item"><span class="dot" style="--c:#3ee08f"></span>投票赞成 Vote✓</div>
+          <div class="legend-item"><span class="dot" style="--c:#ffd34d"></span>心跳 Heartbeat</div>
+          <div class="legend-item"><span class="dot" style="--c:#ff9a3c"></span>日志复制 AppendEntries</div>
+          <div class="legend-item"><span class="dot" style="--c:#ffffff"></span>日志确认 ACK</div>
+          <div class="legend-item legend-cut"><span class="dash red"></span>已切断链路</div>
+          <div class="legend-spacer"></div>
+          <div class="legend-tip">外圈进度环 = 选举超时倒计时 <span class="mono">1.5s–3.0s</span></div>
+        </div>
+      </section>
+
+      <section class="panel matrix-panel">
+        <div class="panel-head matrix-head">
+          <div>
+            <div class="panel-kicker">REPLICATED LOG MATRIX</div>
+            <h2 class="panel-title">5 节点横向日志对齐矩阵</h2>
+          </div>
+          <div class="matrix-legend">
+            <span class="slot-key"><i class="sk sk-pending"></i>未提交复制中</span>
+            <span class="slot-key"><i class="sk sk-committed"></i>多数派已提交</span>
+            <span class="slot-key"><i class="sk sk-conflict"></i>冲突待覆盖</span>
+          </div>
+        </div>
+        <div class="matrix-scroll" id="matrixScroll"></div>
+      </section>
+    </section>
+
+    <aside class="panel event-panel">
+      <div class="panel-head event-head">
+        <div>
+          <div class="panel-kicker">CLUSTER EVENT STREAM</div>
+          <h2 class="panel-title">集群事件流</h2>
+        </div>
+        <div class="event-tools">
+          <span class="live-tag"><i></i>LIVE</span>
+          <button class="icon-btn" id="btnClearLog" type="button" title="清空屏幕上的历史事件（不重置集群）">清屏</button>
+        </div>
+      </div>
+      <div class="event-list" id="eventList" aria-live="polite"></div>
+      <div class="event-footer">
+        <span><i class="leg-dot cyan"></i>RPC</span>
+        <span><i class="leg-dot green"></i>提交 / 一致</span>
+        <span><i class="leg-dot amber"></i>状态迁移</span>
+        <span><i class="leg-dot red"></i>故障 / 冲突</span>
+        <span class="event-count mono" id="eventCount">0 EVENTS</span>
+      </div>
+    </aside>
+  </main>
+</div>
+<script>
+/*__CORE__*/
+</script>
+<script>
+/*__APP__*/
+</script>
+</body>
+</html>
