@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>旋转正七边形 · 弹跳小球</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><polygon points='8,1 14,5 13,13 3,13 2,5' fill='%235eead4'/></svg>" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: rgba(12, 20, 36, 0.88);
+      --line: rgba(94, 234, 212, 0.22);
+      --text: #dbeafe;
+      --muted: #8aa0b8;
+      --accent: #5eead4;
+      --accent-2: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow: hidden;
+    }
+    #app {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+      width: 100%;
+      height: 100%;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 18px;
+      align-items: center;
+      padding: 12px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+      backdrop-filter: blur(10px);
+    }
+    h1 {
+      margin: 0 12px 0 0;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+    label.ctrl {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    label.ctrl span.val {
+      min-width: 52px;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    input[type="range"] {
+      width: 108px;
+      accent-color: var(--accent);
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-left: auto;
+    }
+    button {
+      border: 1px solid var(--line);
+      background: rgba(56, 189, 248, 0.08);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    #stage {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+    @media (max-width: 820px) {
+      header { gap: 10px 12px; padding: 10px 12px; }
+      h1 { width: 100%; margin: 0; }
+      input[type="range"] { width: 92px; }
+      .actions { margin-left: 0; }
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+    }
+    #hint {
+      position: absolute;
+      left: 16px;
+      bottom: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>旋转正七边形 · 弹跳小球</h1>
+      <label class="ctrl">重力
+        <input id="gravity" type="range" min="0" max="2400" step="10" value="980" />
+        <span class="val" id="gravityVal">980</span>
+      </label>
+      <label class="ctrl">弹性
+        <input id="restitution" type="range" min="0" max="1" step="0.01" value="0.86" />
+        <span class="val" id="restitutionVal">0.86</span>
+      </label>
+      <label class="ctrl">转速
+        <input id="omega" type="range" min="-3.2" max="3.2" step="0.05" value="0.85" />
+        <span class="val" id="omegaVal">0.85</span>
+      </label>
+      <label class="ctrl">球数
+        <input id="ballCount" type="range" min="1" max="24" step="1" value="10" />
+        <span class="val" id="ballCountVal">10</span>
+      </label>
+      <div class="actions">
+        <button id="pauseBtn" type="button">暂停旋转</button>
+        <button id="resetBtn" type="button">重置</button>
+      </div>
+    </header>
+    <div id="stage">
+      <canvas id="c"></canvas>
+      <div id="hint">点击空白处添加小球 · 滑块可正反转与暂停</div>
+    </div>
+  </div>
+  <script>
+(function (root) {
+  "use strict";
+
+  const TAU = Math.PI * 2;
+  const SIDES = 7;
+  const EPS = 1e-10;
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function vec(x, y) { return { x: x, y: y }; }
+  function add(a, b) { return { x: a.x + b.x, y: a.y + b.y }; }
+  function sub(a, b) { return { x: a.x - b.x, y: a.y - b.y }; }
+  function mul(a, s) { return { x: a.x * s, y: a.y * s }; }
+  function dot(a, b) { return a.x * b.x + a.y * b.y; }
+  function cross(a, b) { return a.x * b.y - a.y * b.x; }
+  function lenSq(a) { return a.x * a.x + a.y * a.y; }
+  function len(a) { return Math.hypot(a.x, a.y); }
+  function norm(a) {
+    const l = len(a);
+    return l > EPS ? { x: a.x / l, y: a.y / l } : { x: 0, y: 0 };
+  }
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+  function heptagonVertices(cx, cy, radius, rotation) {
+    const verts = new Array(SIDES);
+    for (let i = 0; i < SIDES; i++) {
+      const a = rotation + (i * TAU) / SIDES - Math.PI / 2;
+      verts[i] = { x: cx + radius * Math.cos(a), y: cy + radius * Math.sin(a) };
+    }
+    return verts;
+  }
+
+  function edgeLength(verts, i) {
+    const a = verts[i];
+    const b = verts[(i + 1) % verts.length];
+    return dist(a, b);
+  }
+
+  function closestPointOnSegment(p, a, b) {
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abLenSq = abx * abx + aby * aby;
+    let t = abLenSq > EPS ? ((p.x - a.x) * abx + (p.y - a.y) * aby) / abLenSq : 0;
+    t = clamp(t, 0, 1);
+    const point = { x: a.x + abx * t, y: a.y + aby * t };
+    return { point: point, t: t, dist: dist(p, point) };
+  }
+
+  function inwardNormal(a, b, center) {
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    let nx = -ey;
+    let ny = ex;
+    const nl = Math.hypot(nx, ny) || 1;
+    nx /= nl;
+    ny /= nl;
+    const mx = (a.x + b.x) * 0.5;
+    const my = (a.y + b.y) * 0.5;
+    if (nx * (center.x - mx) + ny * (center.y - my) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    return { x: nx, y: ny };
+  }
+
+  function pointInConvex(p, verts) {
+    let sign = 0;
+    for (let i = 0; i < verts.length; i++) {
+      const a = verts[i];
+      const b = verts[(i + 1) % verts.length];
+      const c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+      if (Math.abs(c) <= 1e-9) continue;
+      const s = c > 0 ? 1 : -1;
+      if (sign === 0) sign = s;
+      else if (s !== sign) return false;
+    }
+    return true;
+  }
+
+  function wallLinearVelocity(point, center, omega) {
+    const rx = point.x - center.x;
+    const ry = point.y - center.y;
+    return { x: -omega * ry, y: omega * rx };
+  }
+
+  function closestEdgeHit(p, verts, center) {
+    let best = null;
+    for (let i = 0; i < verts.length; i++) {
+      const a = verts[i];
+      const b = verts[(i + 1) % verts.length];
+      const hit = closestPointOnSegment(p, a, b);
+      if (!best || hit.dist < best.dist) {
+        best = {
+          index: i,
+          a: a,
+          b: b,
+          point: hit.point,
+          t: hit.t,
+          dist: hit.dist,
+          inward: inwardNormal(a, b, center)
+        };
+      }
+    }
+    return best;
+  }
+
+  const PALETTE = [
+    "#ff6b6b", "#ffd93d", "#51cf66", "#4dabf7", "#ff922b",
+    "#845ef7", "#20c997", "#f06595", "#74c0fc", "#e599f7",
+    "#ffa8a8", "#ffe066", "#8ce99a", "#66d9e8", "#fcc419",
+    "#b197fc", "#63e6be", "#faa2c1", "#a5d8ff", "#da77f2",
+    "#ff8787", "#ffec99", "#69db7c", "#91a7ff"
+  ];
+
+  function ballMass(radius) {
+    return Math.max(0.25, radius * radius * 0.012);
+  }
+
+  function ballInertia(mass, radius) {
+    return 0.5 * mass * radius * radius;
+  }
+
+  function createBall(opts) {
+    const r = opts.r;
+    const mass = opts.mass != null ? opts.mass : ballMass(r);
+    return {
+      id: opts.id,
+      x: opts.x,
+      y: opts.y,
+      vx: opts.vx || 0,
+      vy: opts.vy || 0,
+      r: r,
+      mass: mass,
+      invMass: 1 / mass,
+      invI: 1 / ballInertia(mass, r),
+      spin: opts.spin || 0,
+      angle: opts.angle || 0,
+      color: opts.color || PALETTE[(opts.id - 1) % PALETTE.length],
+      trail: []
+    };
+  }
+
+  function createWorld(opts) {
+    const world = {
+      cx: opts.cx || 0,
+      cy: opts.cy || 0,
+      radius: opts.radius || 220,
+      rotation: opts.rotation || 0,
+      omega: opts.omega != null ? opts.omega : 0.85,
+      gravity: opts.gravity != null ? opts.gravity : 980,
+      restitution: opts.restitution != null ? opts.restitution : 0.86,
+      friction: opts.friction != null ? opts.friction : 0.38,
+      substeps: opts.substeps || 8,
+      wallIterations: opts.wallIterations || 4,
+      ballRadius: opts.ballRadius || 16,
+      enableBallCollisions: opts.enableBallCollisions !== false,
+      balls: [],
+      wallFlash: [0, 0, 0, 0, 0, 0, 0],
+      nextId: 1,
+      trailLength: opts.trailLength || 14
+    };
+    return world;
+  }
+
+  function worldVertices(world) {
+    return heptagonVertices(world.cx, world.cy, world.radius, world.rotation);
+  }
+
+  function findSafeSpawn(world, radius, rng) {
+    const verts = worldVertices(world);
+    const rand = rng || Math.random;
+    for (let k = 0; k < 80; k++) {
+      const ang = rand() * TAU;
+      const rad = rand() * world.radius * 0.42;
+      const p = {
+        x: world.cx + Math.cos(ang) * rad,
+        y: world.cy + Math.sin(ang) * rad
+      };
+      if (!pointInConvex(p, verts)) continue;
+      const hit = closestEdgeHit(p, verts, { x: world.cx, y: world.cy });
+      if (hit.dist < radius + 6) continue;
+      let overlap = false;
+      for (let i = 0; i < world.balls.length; i++) {
+        const b = world.balls[i];
+        if (dist(p, b) < radius + b.r + 2) {
+          overlap = true;
+          break;
+        }
+      }
+      if (!overlap) return p;
+    }
+    return { x: world.cx, y: world.cy };
+  }
+
+  function addBall(world, opts) {
+    const r = (opts && opts.r) || world.ballRadius;
+    const pos = opts && opts.x != null ? { x: opts.x, y: opts.y } : findSafeSpawn(world, r);
+    const id = opts && opts.id != null ? opts.id : world.nextId;
+    world.nextId = Math.max(world.nextId, id + 1);
+    const ball = createBall({
+      id: id,
+      x: pos.x,
+      y: pos.y,
+      vx: opts && opts.vx != null ? opts.vx : (Math.random() - 0.5) * 80,
+      vy: opts && opts.vy != null ? opts.vy : (Math.random() - 0.5) * 40,
+      r: r,
+      mass: opts && opts.mass,
+      spin: opts && opts.spin,
+      angle: opts && opts.angle,
+      color: opts && opts.color
+    });
+    world.balls.push(ball);
+    return ball;
+  }
+
+  function setBallCount(world, count) {
+    const n = clamp(count | 0, 0, 40);
+    while (world.balls.length < n) addBall(world);
+    while (world.balls.length > n) world.balls.pop();
+    for (let i = 0; i < world.balls.length; i++) {
+      world.balls[i].id = i + 1;
+      world.balls[i].color = PALETTE[i % PALETTE.length];
+    }
+    world.nextId = world.balls.length + 1;
+  }
+
+  function resetWorldBalls(world, count) {
+    world.balls = [];
+    world.nextId = 1;
+    world.rotation = 0;
+    world.wallFlash = [0, 0, 0, 0, 0, 0, 0];
+    setBallCount(world, count == null ? 10 : count);
+  }
+
+  function recordTrails(world) {
+    const maxLen = world.trailLength || 14;
+    for (let i = 0; i < world.balls.length; i++) {
+      const ball = world.balls[i];
+      ball.trail.push({ x: ball.x, y: ball.y });
+      if (ball.trail.length > maxLen) ball.trail.shift();
+    }
+  }
+
+  function tryAddBallAt(world, x, y) {
+    const p = { x: x, y: y };
+    const verts = worldVertices(world);
+    if (!pointInConvex(p, verts)) return null;
+    const hit = closestEdgeHit(p, verts, { x: world.cx, y: world.cy });
+    if (hit.dist < world.ballRadius + 2) return null;
+    for (let i = 0; i < world.balls.length; i++) {
+      const ball = world.balls[i];
+      if (dist(p, ball) < world.ballRadius + ball.r + 1) return null;
+    }
+    if (world.balls.length >= 24) return null;
+    return addBall(world, {
+      x: x,
+      y: y,
+      vx: (Math.random() - 0.5) * 60,
+      vy: (Math.random() - 0.5) * 40,
+      r: world.ballRadius
+    });
+  }
+
+  function collectWallContacts(ball, world, verts) {
+    const center = { x: world.cx, y: world.cy };
+    const inside = pointInConvex(ball, verts);
+    const contacts = [];
+    if (inside) {
+      for (let i = 0; i < verts.length; i++) {
+        const a = verts[i];
+        const b = verts[(i + 1) % verts.length];
+        const hit = closestPointOnSegment(ball, a, b);
+        if (hit.dist < ball.r) {
+          let nx;
+          let ny;
+          if (hit.dist > 1e-8) {
+            nx = (ball.x - hit.point.x) / hit.dist;
+            ny = (ball.y - hit.point.y) / hit.dist;
+          } else {
+            const inward = inwardNormal(a, b, center);
+            nx = inward.x;
+            ny = inward.y;
+          }
+          contacts.push({
+            index: i,
+            point: hit.point,
+            n: { x: nx, y: ny },
+            penetration: ball.r - hit.dist
+          });
+        }
+      }
+    } else {
+      const hit = closestEdgeHit(ball, verts, center);
+      contacts.push({
+        index: hit.index,
+        point: hit.point,
+        n: hit.inward,
+        penetration: ball.r + hit.dist
+      });
+    }
+    return contacts;
+  }
+
+  function applyWallContact(ball, world, contact) {
+    const n = contact.n;
+    const tx = -n.y;
+    const ty = n.x;
+    const vWall = wallLinearVelocity(contact.point, { x: world.cx, y: world.cy }, world.omega);
+    const offsetX = -n.x * ball.r;
+    const offsetY = -n.y * ball.r;
+    const contactVx = ball.vx - ball.spin * offsetY;
+    const contactVy = ball.vy + ball.spin * offsetX;
+    const rvx = contactVx - vWall.x;
+    const rvy = contactVy - vWall.y;
+    const vn = rvx * n.x + rvy * n.y;
+    const vt = rvx * tx + rvy * ty;
+
+    if (vn < 0) {
+      const jn = -(1 + world.restitution) * vn / ball.invMass;
+      ball.vx += jn * ball.invMass * n.x;
+      ball.vy += jn * ball.invMass * n.y;
+
+      const invMassT = ball.invMass + ball.r * ball.r * ball.invI;
+      let jt = -vt / invMassT;
+      const maxF = world.friction * jn;
+      jt = clamp(jt, -maxF, maxF);
+      ball.vx += jt * ball.invMass * tx;
+      ball.vy += jt * ball.invMass * ty;
+      ball.spin += ball.invI * (offsetX * (jt * ty) - offsetY * (jt * tx));
+      world.wallFlash[contact.index] = 1;
+    }
+
+    const slop = 0.04;
+    const percent = 0.82;
+    if (contact.penetration > slop) {
+      const corr = (contact.penetration - slop) * percent;
+      ball.x += n.x * corr;
+      ball.y += n.y * corr;
+    }
+  }
+
+  function resolveWalls(world, verts) {
+    for (let iter = 0; iter < world.wallIterations; iter++) {
+      for (let i = 0; i < world.balls.length; i++) {
+        const ball = world.balls[i];
+        const contacts = collectWallContacts(ball, world, verts);
+        for (let c = 0; c < contacts.length; c++) {
+          applyWallContact(ball, world, contacts[c]);
+        }
+      }
+    }
+  }
+
+  function integrateBalls(world, dt) {
+    for (let i = 0; i < world.balls.length; i++) {
+      const ball = world.balls[i];
+      ball.vy += world.gravity * dt;
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+      ball.angle += ball.spin * dt;
+    }
+  }
+
+  function decayFlash(world, dt) {
+    const decay = Math.exp(-dt * 8);
+    for (let i = 0; i < world.wallFlash.length; i++) {
+      world.wallFlash[i] *= decay;
+      if (world.wallFlash[i] < 0.02) world.wallFlash[i] = 0;
+    }
+  }
+
+  function resolveBallPair(a, b, restitution, friction) {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let distSq = dx * dx + dy * dy;
+    const minDist = a.r + b.r;
+    if (distSq >= minDist * minDist) return false;
+    let dist = Math.sqrt(distSq);
+    let nx;
+    let ny;
+    if (dist > 1e-8) {
+      nx = dx / dist;
+      ny = dy / dist;
+    } else {
+      nx = 1;
+      ny = 0;
+      dist = 0;
+    }
+
+    const invMassSum = a.invMass + b.invMass;
+    const penetration = minDist - dist;
+    const slop = 0.02;
+    if (penetration > slop) {
+      const corr = ((penetration - slop) * 0.8) / invMassSum;
+      a.x -= nx * corr * a.invMass;
+      a.y -= ny * corr * a.invMass;
+      b.x += nx * corr * b.invMass;
+      b.y += ny * corr * b.invMass;
+    }
+
+    const rax = nx * a.r;
+    const ray = ny * a.r;
+    const rbx = -nx * b.r;
+    const rby = -ny * b.r;
+    const rvx = (b.vx - b.spin * rby) - (a.vx - a.spin * ray);
+    const rvy = (b.vy + b.spin * rbx) - (a.vy + a.spin * rax);
+    const vn = rvx * nx + rvy * ny;
+    if (vn > 0) return true;
+
+    const jn = -(1 + restitution) * vn / invMassSum;
+    a.vx -= jn * a.invMass * nx;
+    a.vy -= jn * a.invMass * ny;
+    b.vx += jn * b.invMass * nx;
+    b.vy += jn * b.invMass * ny;
+
+    const tx = -ny;
+    const ty = nx;
+    const vt = rvx * tx + rvy * ty;
+    const invMassT = invMassSum + a.r * a.r * a.invI + b.r * b.r * b.invI;
+    let jt = -vt / invMassT;
+    const maxF = friction * jn;
+    jt = clamp(jt, -maxF, maxF);
+    a.vx -= jt * a.invMass * tx;
+    a.vy -= jt * a.invMass * ty;
+    b.vx += jt * b.invMass * tx;
+    b.vy += jt * b.invMass * ty;
+    a.spin -= a.invI * (rax * (jt * ty) - ray * (jt * tx));
+    b.spin += b.invI * (rbx * (jt * ty) - rby * (jt * tx));
+    return true;
+  }
+
+  function resolveBallCollisions(world) {
+    const balls = world.balls;
+    for (let iter = 0; iter < 4; iter++) {
+      for (let i = 0; i < balls.length; i++) {
+        for (let j = i + 1; j < balls.length; j++) {
+          resolveBallPair(balls[i], balls[j], world.restitution, world.friction);
+        }
+      }
+    }
+  }
+
+  function stepWorld(world, dt) {
+    const steps = Math.max(1, world.substeps | 0);
+    const h = dt / steps;
+    for (let s = 0; s < steps; s++) {
+      world.rotation += world.omega * h;
+      integrateBalls(world, h);
+      let verts = worldVertices(world);
+      resolveWalls(world, verts);
+      if (world.enableBallCollisions) {
+        resolveBallCollisions(world);
+        verts = worldVertices(world);
+        resolveWalls(world, verts);
+      }
+      decayFlash(world, h);
+    }
+    recordTrails(world);
+  }
+
+  function ballClearance(ball, world) {
+    const verts = worldVertices(world);
+    const hit = closestEdgeHit(ball, verts, { x: world.cx, y: world.cy });
+    const inside = pointInConvex(ball, verts);
+    return inside ? hit.dist - ball.r : -(hit.dist + ball.r);
+  }
+
+  function allBallsContained(world, slack) {
+    const allow = slack == null ? 1.25 : slack;
+    for (let i = 0; i < world.balls.length; i++) {
+      if (ballClearance(world.balls[i], world) < -allow) return false;
+    }
+    return true;
+  }
+
+  const SimAPI = {
+    TAU: TAU,
+    SIDES: SIDES,
+    PALETTE: PALETTE,
+    clamp: clamp,
+    vec: vec,
+    add: add,
+    sub: sub,
+    mul: mul,
+    dot: dot,
+    cross: cross,
+    len: len,
+    lenSq: lenSq,
+    norm: norm,
+    dist: dist,
+    heptagonVertices: heptagonVertices,
+    edgeLength: edgeLength,
+    closestPointOnSegment: closestPointOnSegment,
+    inwardNormal: inwardNormal,
+    pointInConvex: pointInConvex,
+    wallLinearVelocity: wallLinearVelocity,
+    closestEdgeHit: closestEdgeHit,
+    ballMass: ballMass,
+    createBall: createBall,
+    createWorld: createWorld,
+    worldVertices: worldVertices,
+    addBall: addBall,
+    setBallCount: setBallCount,
+    resetWorldBalls: resetWorldBalls,
+    recordTrails: recordTrails,
+    tryAddBallAt: tryAddBallAt,
+    collectWallContacts: collectWallContacts,
+    applyWallContact: applyWallContact,
+    resolveWalls: resolveWalls,
+    resolveBallPair: resolveBallPair,
+    resolveBallCollisions: resolveBallCollisions,
+    integrateBalls: integrateBalls,
+    stepWorld: stepWorld,
+    ballClearance: ballClearance,
+    allBallsContained: allBallsContained
+  };
+
+  root.HeptagonSim = SimAPI;
+
+  if (typeof document === "undefined") return;
+
+  const canvas = document.getElementById("c");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const stage = document.getElementById("stage");
+
+  const ui = {
+    gravity: document.getElementById("gravity"),
+    gravityVal: document.getElementById("gravityVal"),
+    restitution: document.getElementById("restitution"),
+    restitutionVal: document.getElementById("restitutionVal"),
+    omega: document.getElementById("omega"),
+    omegaVal: document.getElementById("omegaVal"),
+    ballCount: document.getElementById("ballCount"),
+    ballCountVal: document.getElementById("ballCountVal"),
+    pauseBtn: document.getElementById("pauseBtn"),
+    resetBtn: document.getElementById("resetBtn")
+  };
+
+  const state = {
+    width: 0,
+    height: 0,
+    dpr: 1,
+    pausedOmega: 0.85,
+    lastTs: 0,
+    world: createWorld({
+      cx: 0,
+      cy: 0,
+      radius: 220,
+      omega: 0.85,
+      gravity: 980,
+      restitution: 0.86,
+      ballRadius: 16,
+      enableBallCollisions: true
+    })
+  };
+
+  function resize() {
+    const rect = stage.getBoundingClientRect();
+    state.dpr = Math.max(1, window.devicePixelRatio || 1);
+    state.width = Math.max(1, Math.floor(rect.width));
+    state.height = Math.max(1, Math.floor(rect.height));
+    canvas.width = Math.floor(state.width * state.dpr);
+    canvas.height = Math.floor(state.height * state.dpr);
+    canvas.style.width = "100%";
+    canvas.style.height = "100%";
+    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    const world = state.world;
+    const prevCx = world.cx;
+    const prevCy = world.cy;
+    const prevRadius = world.radius;
+    state.cx = state.width * 0.5;
+    state.cy = state.height * 0.5;
+    world.cx = state.cx;
+    world.cy = state.cy;
+    world.radius = Math.min(state.width, state.height) * 0.38;
+    world.ballRadius = clamp(world.radius * 0.055, 11, 20);
+    if (prevRadius > 0) {
+      const scale = world.radius / prevRadius;
+      for (let i = 0; i < world.balls.length; i++) {
+        const ball = world.balls[i];
+        ball.x = world.cx + (ball.x - prevCx) * scale;
+        ball.y = world.cy + (ball.y - prevCy) * scale;
+        ball.vx *= scale;
+        ball.vy *= scale;
+        ball.r = world.ballRadius;
+        ball.mass = ballMass(world.ballRadius);
+        ball.invMass = 1 / ball.mass;
+        ball.invI = 1 / ballInertia(ball.mass, world.ballRadius);
+        ball.trail = [];
+      }
+    }
+  }
+
+  function syncLabels() {
+    const world = state.world;
+    ui.gravityVal.textContent = String(world.gravity);
+    ui.restitutionVal.textContent = world.restitution.toFixed(2);
+    ui.omegaVal.textContent = world.omega.toFixed(2);
+    ui.ballCountVal.textContent = String(world.balls.length);
+    ui.pauseBtn.textContent = Math.abs(world.omega) < 1e-6 ? "继续旋转" : "暂停旋转";
+  }
+
+  function drawBackground() {
+    const g = ctx.createRadialGradient(state.cx, state.cy, 40, state.cx, state.cy, Math.max(state.width, state.height) * 0.7);
+    g.addColorStop(0, "#12203a");
+    g.addColorStop(1, "#070b14");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, state.width, state.height);
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(94, 234, 212, 0.05)";
+    ctx.lineWidth = 1;
+    const step = 36;
+    for (let x = 0; x < state.width; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, state.height);
+      ctx.stroke();
+    }
+    for (let y = 0; y < state.height; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(state.width, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawHeptagon(verts, flash) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(verts[0].x, verts[0].y);
+    for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(14, 28, 48, 0.72)";
+    ctx.fill();
+    ctx.restore();
+
+    for (let i = 0; i < verts.length; i++) {
+      const a = verts[i];
+      const b = verts[(i + 1) % verts.length];
+      const glow = flash[i] || 0;
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.shadowColor = glow > 0 ? "rgba(255, 236, 153, 0.95)" : "rgba(94, 234, 212, 0.55)";
+      ctx.shadowBlur = 12 + glow * 22;
+      ctx.strokeStyle = glow > 0 ? "rgba(255, 236, 153, " + (0.55 + glow * 0.45) + ")" : "#5eead4";
+      ctx.lineWidth = 3 + glow * 3;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.fillStyle = "rgba(94, 234, 212, 0.85)";
+    for (let i = 0; i < verts.length; i++) {
+      ctx.beginPath();
+      ctx.arc(verts[i].x, verts[i].y, 3.2, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawTrails(balls) {
+    for (let i = 0; i < balls.length; i++) {
+      const ball = balls[i];
+      const trail = ball.trail;
+      for (let t = 0; t < trail.length; t++) {
+        const p = trail[t];
+        const alpha = ((t + 1) / trail.length) * 0.28;
+        ctx.beginPath();
+        ctx.fillStyle = ball.color;
+        ctx.globalAlpha = alpha;
+        ctx.arc(p.x, p.y, ball.r * (0.28 + 0.5 * (t + 1) / trail.length), 0, TAU);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBalls(balls) {
+    for (let i = 0; i < balls.length; i++) {
+      const ball = balls[i];
+      ctx.save();
+      ctx.translate(ball.x, ball.y);
+      ctx.rotate(ball.angle);
+      const grd = ctx.createRadialGradient(-ball.r * 0.35, -ball.r * 0.4, ball.r * 0.1, 0, 0, ball.r);
+      grd.addColorStop(0, "#ffffff");
+      grd.addColorStop(0.18, ball.color);
+      grd.addColorStop(1, "#0b1220");
+      ctx.beginPath();
+      ctx.arc(0, 0, ball.r, 0, TAU);
+      ctx.fillStyle = grd;
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.stroke();
+      ctx.fillStyle = "#081018";
+      ctx.font = "bold " + Math.round(ball.r * 0.95) + "px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(ball.id), 0, 1);
+      ctx.restore();
+    }
+  }
+
+  function frame(ts) {
+    if (!state.lastTs) state.lastTs = ts;
+    const dt = clamp((ts - state.lastTs) / 1000, 0, 1 / 30);
+    state.lastTs = ts;
+    const world = state.world;
+    stepWorld(world, dt);
+
+    const verts = worldVertices(world);
+    drawBackground();
+    drawHeptagon(verts, world.wallFlash);
+    drawTrails(world.balls);
+    drawBalls(world.balls);
+    requestAnimationFrame(frame);
+  }
+
+  ui.gravity.addEventListener("input", function () {
+    state.world.gravity = Number(ui.gravity.value);
+    syncLabels();
+  });
+  ui.restitution.addEventListener("input", function () {
+    state.world.restitution = Number(ui.restitution.value);
+    syncLabels();
+  });
+  ui.omega.addEventListener("input", function () {
+    state.world.omega = Number(ui.omega.value);
+    state.pausedOmega = state.world.omega;
+    syncLabels();
+  });
+  ui.ballCount.addEventListener("input", function () {
+    setBallCount(state.world, Number(ui.ballCount.value));
+    syncLabels();
+  });
+  ui.pauseBtn.addEventListener("click", function () {
+    if (Math.abs(state.world.omega) < 1e-6) {
+      state.world.omega = state.pausedOmega || 0.85;
+      ui.omega.value = String(state.world.omega);
+    } else {
+      state.pausedOmega = state.world.omega;
+      state.world.omega = 0;
+      ui.omega.value = "0";
+    }
+    syncLabels();
+  });
+  ui.resetBtn.addEventListener("click", function () {
+    const world = state.world;
+    world.omega = 0.85;
+    state.pausedOmega = 0.85;
+    world.gravity = 980;
+    world.restitution = 0.86;
+    ui.gravity.value = "980";
+    ui.restitution.value = "0.86";
+    ui.omega.value = "0.85";
+    ui.ballCount.value = "10";
+    resetWorldBalls(world, 10);
+    syncLabels();
+  });
+
+  canvas.addEventListener("click", function (ev) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) * (state.width / rect.width);
+    const y = (ev.clientY - rect.top) * (state.height / rect.height);
+    const added = tryAddBallAt(state.world, x, y);
+    if (added) {
+      ui.ballCount.value = String(Math.min(24, state.world.balls.length));
+      syncLabels();
+    }
+  });
+
+  window.addEventListener("resize", resize);
+  resize();
+  resetWorldBalls(state.world, 10);
+  syncLabels();
+  root.__heptagonApp = state;
+  requestAnimationFrame(frame);
+})(typeof window !== "undefined" ? window : globalThis);
+  </script>
+</body>
+</html>

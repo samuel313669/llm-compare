@@ -1,0 +1,1550 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <link rel="icon" href="data:," />
+  <title>OceanGL Caustics · 实时海洋与焦散</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #041018;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    canvas#ocean {
+      display: block; width: 100%; height: 100%;
+      touch-action: none; cursor: grab;
+    }
+    canvas#ocean.dragging { cursor: grabbing; }
+    #webgl-error {
+      display: none; position: fixed; inset: 0; place-items: center;
+      padding: 28px; text-align: center; background: #07111c; color: #d7ecff; z-index: 80;
+    }
+    #webgl-error.visible { display: grid; }
+    #webgl-error h1 { font-size: 22px; margin-bottom: 10px; }
+    #webgl-error p { max-width: 420px; line-height: 1.6; color: #9ec4e6; }
+    .panel-toggle {
+      position: fixed; top: 16px; right: 16px; z-index: 40;
+      padding: 10px 16px; border-radius: 999px;
+      border: 1px solid rgba(150, 214, 255, 0.38);
+      background: rgba(8, 16, 30, 0.52); color: #eaf6ff;
+      backdrop-filter: blur(16px) saturate(1.25);
+      cursor: pointer; font-size: 13px; font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.28);
+    }
+    .panel {
+      position: fixed; top: 62px; right: 16px; z-index: 39;
+      width: min(332px, calc(100vw - 32px)); max-height: calc(100vh - 80px);
+      overflow: auto; padding: 16px 18px 18px;
+      border-radius: 18px; border: 1px solid rgba(140, 206, 255, 0.24);
+      background: rgba(6, 14, 26, 0.58);
+      backdrop-filter: blur(22px) saturate(1.35);
+      color: #deeeff; font-size: 12px; line-height: 1.45;
+      box-shadow: 0 22px 54px rgba(0,0,0,0.42);
+    }
+    .panel.collapsed { display: none; }
+    .panel h2 { font-size: 15px; letter-spacing: 0.08em; margin-bottom: 4px; }
+    .panel .sub { color: #8eb6d8; margin-bottom: 12px; font-size: 11px; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin-bottom: 12px; }
+    .stats span { color: #9fd0f5; }
+    .row { margin: 9px 0; }
+    .row label { display: flex; justify-content: space-between; margin-bottom: 4px; color: #b7d7f2; }
+    .row input[type="range"] { width: 100%; accent-color: #62d0ff; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    .presets button, .actions button {
+      flex: 1; min-width: 88px; padding: 8px 10px; border-radius: 10px;
+      border: 1px solid rgba(126, 194, 255, 0.34);
+      background: rgba(18, 40, 68, 0.5); color: #eaf6ff; cursor: pointer; font-size: 11px;
+    }
+    .presets button.active { border-color: #86e4ff; background: rgba(36, 104, 158, 0.58); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .hint {
+      position: fixed; left: 16px; bottom: 16px; z-index: 20;
+      padding: 8px 12px; border-radius: 12px;
+      background: rgba(6, 14, 26, 0.42); color: #c5e4fb;
+      border: 1px solid rgba(140, 206, 255, 0.18);
+      backdrop-filter: blur(12px); font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="ocean"></canvas>
+  <div id="webgl-error" role="alert">
+    <div>
+      <h1>无法启动 WebGL2</h1>
+      <p>本演示需要支持 WebGL2 的 GPU 与浏览器。请更新显卡驱动，或换用最新版 Chrome / Edge 后再打开 OceanGL Caustics。</p>
+    </div>
+  </div>
+  <button type="button" class="panel-toggle" id="panel-toggle" aria-expanded="true">收起面板</button>
+  <aside class="panel" id="panel">
+    <h2>OceanGL Caustics</h2>
+    <div class="sub">实时海洋波浪与焦散光线</div>
+    <div class="stats">
+      <div>FPS: <span id="stat-fps">—</span></div>
+      <div>状态: <span id="stat-mode">水上</span></div>
+      <div>水深: <span id="stat-depth">0.0 m</span></div>
+      <div>太阳: <span id="stat-sun">38°</span></div>
+      <div>浪高: <span id="stat-wave">— m</span></div>
+      <div>风速: <span id="stat-wind">13</span></div>
+    </div>
+    <div class="presets" id="presets">
+      <button type="button" data-preset="noon" class="active">正午晴空</button>
+      <button type="button" data-preset="sunset">落日熔金</button>
+      <button type="button" data-preset="aurora">极光寒夜</button>
+    </div>
+    <div class="row"><label>太阳高度角 <span id="lbl-sun">38°</span></label>
+      <input type="range" id="sun-slider" min="-12" max="85" value="38" step="0.5" /></div>
+    <div class="row"><label>风速 <span id="lbl-wind">13</span></label>
+      <input type="range" id="wind-slider" min="0" max="30" value="13" step="0.5" /></div>
+    <div class="row"><label>波浪陡峭度 <span id="lbl-steep">0.62</span></label>
+      <input type="range" id="steep-slider" min="0.15" max="1" value="0.62" step="0.01" /></div>
+    <div class="row"><label>水质清澈度 <span id="lbl-clarity">0.74</span></label>
+      <input type="range" id="clarity-slider" min="0" max="1" value="0.74" step="0.01" /></div>
+    <div class="row"><label>焦散光网强度 <span id="lbl-caustic">1.05</span></label>
+      <input type="range" id="caustic-slider" min="0" max="2" value="1.05" step="0.05" /></div>
+    <div class="row"><label>渲染分辨率缩放 <span id="lbl-scale">1.00</span></label>
+      <input type="range" id="scale-slider" min="0.45" max="1" value="1" step="0.05" /></div>
+    <div class="actions">
+      <button type="button" id="btn-dive">破水潜入</button>
+      <button type="button" id="btn-surface">浮出水面</button>
+      <button type="button" id="btn-pause">暂停</button>
+      <button type="button" id="btn-slow">慢动作</button>
+      <button type="button" id="btn-follow">跟随浮标</button>
+    </div>
+  </aside>
+  <div class="hint">拖拽环绕 · 滚轮缩放 · 点击海面激起涟漪</div>
+<script>
+(function () {
+  'use strict';
+
+  const canvas = document.getElementById('ocean');
+  const errorEl = document.getElementById('webgl-error');
+  const gl = canvas.getContext('webgl2', {
+    antialias: false,
+    alpha: false,
+    depth: true,
+    stencil: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: true
+  });
+  if (!gl) {
+    errorEl.classList.add('visible');
+    return;
+  }
+
+  const WAVE_COUNT = 8;
+  const MAX_RIPPLES = 12;
+  const WAVES = [
+    { dx: 1.00, dz: 0.22, amp: 1.18, len: 44.0, steep: 0.74, spd: 1.00 },
+    { dx: 0.62, dz: 0.78, amp: 0.80, len: 28.0, steep: 0.66, spd: 1.04 },
+    { dx: -0.46, dz: 0.89, amp: 0.54, len: 17.2, steep: 0.58, spd: 1.10 },
+    { dx: 0.16, dz: -1.00, amp: 0.40, len: 11.4, steep: 0.52, spd: 1.16 },
+    { dx: -0.93, dz: -0.26, amp: 0.29, len: 7.6, steep: 0.48, spd: 1.22 },
+    { dx: 0.54, dz: -0.64, amp: 0.21, len: 5.2, steep: 0.43, spd: 1.28 },
+    { dx: -0.34, dz: 0.50, amp: 0.145, len: 3.5, steep: 0.38, spd: 1.34 },
+    { dx: 0.90, dz: 0.10, amp: 0.095, len: 2.25, steep: 0.34, spd: 1.40 }
+  ];
+
+  const config = {
+    preset: 'noon',
+    sunElev: 38,
+    wind: 13,
+    steepness: 0.62,
+    clarity: 0.74,
+    causticStrength: 1.05,
+    resolutionScale: 1,
+    paused: false,
+    slowMo: false,
+    followBuoy: false
+  };
+
+  const ripples = [];
+  let simTime = 0;
+  let lastNow = performance.now();
+  let fpsEma = 60;
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  let pointerMoved = 0;
+
+  const camera = {
+    yaw: 0.78,
+    pitch: 0.11,
+    dist: 23,
+    anim: null,
+    yOverride: null
+  };
+
+  const buoy = { x: 0, y: 0.35, z: 0, pitch: 0, roll: 0, yaw: 0.2 };
+
+  function fail(msg) {
+    console.error(msg);
+    errorEl.classList.add('visible');
+  }
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error(log || 'shader compile failed');
+    }
+    return sh;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog) || 'program link failed');
+    }
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return prog;
+  }
+
+  function locMap(prog, names) {
+    const out = {};
+    names.forEach((n) => { out[n] = gl.getUniformLocation(prog, n); });
+    return out;
+  }
+
+  const WAVE_GLSL = `
+    const int WAVE_COUNT = 8;
+    const float PI = 3.14159265359;
+    uniform float u_time;
+    uniform float u_wind;
+    uniform float u_steep;
+    uniform vec4 u_waveA[8];
+    uniform vec4 u_waveB[8];
+    uniform vec4 u_ripples[12];
+    uniform int u_rippleCount;
+    uniform vec3 u_buoyPos;
+
+    float windAmp() { return mix(0.32, 1.42, clamp(u_wind / 30.0, 0.0, 1.0)); }
+    float windSpd() { return mix(0.78, 1.32, clamp(u_wind / 30.0, 0.0, 1.0)); }
+
+    void gerstner(vec2 xz, out vec3 pos, out vec3 nrm, out float jacobian, out vec3 tangent, out vec3 binormal) {
+      pos = vec3(xz.x, 0.0, xz.y);
+      tangent = vec3(1.0, 0.0, 0.0);
+      binormal = vec3(0.0, 0.0, 1.0);
+      float jxx = 1.0, jzz = 1.0, jxz = 0.0;
+      float aMul = windAmp();
+      for (int i = 0; i < WAVE_COUNT; i++) {
+        vec2 d = normalize(u_waveA[i].xy);
+        float A = u_waveA[i].z * aMul;
+        float L = u_waveA[i].w;
+        float Q = clamp(u_waveB[i].x * u_steep, 0.0, 1.0);
+        float k = 2.0 * PI / L;
+        float omega = sqrt(9.81 / k) * u_waveB[i].y * windSpd();
+        float phase = k * dot(d, xz) - omega * u_time;
+        float s = sin(phase), c = cos(phase);
+        pos.x += Q * A * d.x * c;
+        pos.z += Q * A * d.y * c;
+        pos.y += A * s;
+        float qa = Q * A * k;
+        tangent += vec3(-qa * d.x * d.x * s, d.x * k * A * c, -qa * d.x * d.y * s);
+        binormal += vec3(-qa * d.x * d.y * s, d.y * k * A * c, -qa * d.y * d.y * s);
+        float qs = Q * A * k * s;
+        jxx -= qs * d.x * d.x;
+        jzz -= qs * d.y * d.y;
+        jxz -= qs * d.x * d.y;
+      }
+      for (int i = 0; i < 12; i++) {
+        if (i >= u_rippleCount) break;
+        vec4 rp = u_ripples[i];
+        float age = u_time - rp.z;
+        if (age < 0.0 || age > 9.5) continue;
+        float dist = length(xz - rp.xy);
+        float ring = dist - age * 4.4;
+        float env = exp(-age * 0.62) * exp(-abs(ring) * 0.92 / max(rp.w, 0.25));
+        float h = sin(ring * 3.8) * 0.24 * env;
+        pos.y += h;
+        float dh = cos(ring * 3.8) * 3.8 * 0.24 * env;
+        vec2 dir = dist > 1e-4 ? (xz - rp.xy) / dist : vec2(1.0, 0.0);
+        tangent.y += dh * dir.x;
+        binormal.y += dh * dir.y;
+      }
+      float bd = length(xz - u_buoyPos.xz);
+      float wake = sin(bd * 7.2 - u_time * 3.4) * exp(-abs(bd - 1.55) * 1.55) * 0.045;
+      pos.y += wake;
+      jacobian = jxx * jzz - jxz * jxz;
+      nrm = normalize(cross(binormal, tangent));
+    }
+  `;
+
+  const NOISE_GLSL = `
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 345.45));
+      p += dot(p, p + 34.345);
+      return fract(p.x * p.y);
+    }
+    float noise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      float a = hash21(i);
+      float b = hash21(i + vec2(1.0, 0.0));
+      float c = hash21(i + vec2(0.0, 1.0));
+      float d = hash21(i + vec2(1.0, 1.0));
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+    float fbm(vec2 p) {
+      float v = 0.0, a = 0.5;
+      for (int i = 0; i < 5; i++) {
+        v += a * noise(p);
+        p = p * 2.03 + vec2(17.2, 9.1);
+        a *= 0.5;
+      }
+      return v;
+    }
+    vec2 voronoi(vec2 x) {
+      vec2 n = floor(x), f = fract(x);
+      float md = 8.0;
+      vec2 mr = vec2(0.0);
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec2 g = vec2(float(i), float(j));
+          vec2 o = vec2(hash21(n + g), hash21(n + g + 19.7));
+          vec2 r = g + o - f;
+          float d = dot(r, r);
+          if (d < md) { md = d; mr = r; }
+        }
+      }
+      return vec2(sqrt(md), hash21(n + mr));
+    }
+    vec2 voronoi2(vec2 x) {
+      vec2 n = floor(x), f = fract(x);
+      float f1 = 8.0, f2 = 8.0;
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec2 g = vec2(float(i), float(j));
+          vec2 o = vec2(hash21(n + g), hash21(n + g + 19.7));
+          float d = length(g + o - f);
+          if (d < f1) { f2 = f1; f1 = d; }
+          else if (d < f2) { f2 = d; }
+        }
+      }
+      return vec2(f1, f2);
+    }
+    float causticNet(vec2 xz, float t, float strength, float clarity) {
+      vec2 p1 = xz * 0.38 + vec2(t * 0.15, t * 0.11);
+      vec2 p2 = xz * 0.71 - vec2(t * 0.12, t * 0.18);
+      vec2 a = voronoi2(p1);
+      vec2 b = voronoi2(p2 + 5.7);
+      float e1 = a.y - a.x;
+      float e2 = b.y - b.x;
+      float c = pow(1.0 - smoothstep(0.0, 0.11, e1), 2.6);
+      c += pow(1.0 - smoothstep(0.0, 0.09, e2), 2.4) * 0.72;
+      c += pow(max(0.0, 1.0 - abs(e1 - e2) * 7.0), 4.0) * 0.25;
+      return c * strength * mix(0.4, 1.2, clarity);
+    }
+  `;
+
+  const SKY_GLSL = `
+    uniform float u_sunElev;
+    uniform int u_preset;
+    uniform float u_timeSky;
+    vec3 sunDir() {
+      float el = radians(u_sunElev);
+      float az = u_preset == 1 ? 0.82 : 0.38;
+      return normalize(vec3(sin(az) * cos(el), sin(el), cos(az) * cos(el)));
+    }
+    vec3 skyColor(vec3 rd) {
+      vec3 sd = sunDir();
+      float y = clamp(rd.y, -0.15, 1.0);
+      vec3 zenith, horizon, ground;
+      if (u_preset == 1) {
+        zenith = vec3(0.16, 0.24, 0.58);
+        horizon = vec3(1.05, 0.46, 0.18);
+        ground = vec3(0.18, 0.10, 0.08);
+      } else if (u_preset == 2) {
+        zenith = vec3(0.012, 0.025, 0.07);
+        horizon = vec3(0.04, 0.09, 0.16);
+        ground = vec3(0.01, 0.02, 0.04);
+      } else {
+        zenith = vec3(0.12, 0.38, 0.92);
+        horizon = vec3(0.55, 0.76, 0.98);
+        ground = vec3(0.10, 0.20, 0.26);
+      }
+      vec3 col = mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55));
+      if (rd.y < 0.0) col = mix(horizon, ground, clamp(-rd.y * 2.4, 0.0, 1.0));
+      float mu = max(dot(rd, sd), 0.0);
+      vec3 sunCol = u_preset == 1 ? vec3(1.0, 0.62, 0.28) : (u_preset == 2 ? vec3(0.55, 0.7, 1.0) : vec3(1.0, 0.96, 0.86));
+      col += sunCol * (pow(mu, 1400.0) * 18.0 + pow(mu, 16.0) * 0.72 + pow(mu, 3.5) * 0.16);
+      if (rd.y > 0.02 && u_preset != 2) {
+        vec2 cuv = rd.xz / (rd.y + 0.18);
+        float cl = fbm(cuv * 1.35 + vec2(u_timeSky * 0.012, u_timeSky * 0.007));
+        float clouds = smoothstep(0.48, 0.74, cl);
+        vec3 cc = u_preset == 1 ? vec3(1.0, 0.72, 0.52) : vec3(0.95, 0.97, 1.0);
+        col = mix(col, cc, clouds * 0.58);
+      }
+      if (u_preset == 2 && rd.y > 0.0) {
+        float n = fbm(vec2(rd.x * 2.4 + u_timeSky * 0.04, rd.z * 1.6 - u_timeSky * 0.03));
+        float curtain = pow(max(0.0, sin(rd.x * 4.2 + n * 5.5 + u_timeSky * 0.28)), 1.6);
+        float rays = 0.55 + 0.45 * sin(rd.x * 28.0 + n * 8.0 + u_timeSky * 0.6);
+        float aur = smoothstep(0.04, 0.22, rd.y) * smoothstep(0.95, 0.32, rd.y);
+        col += vec3(0.16, 1.05, 0.48) * aur * curtain * rays * 0.95;
+        col += vec3(0.72, 0.22, 1.05) * aur * (1.0 - curtain) * n * 0.55;
+        float stars = step(0.9965, hash21(floor((rd.xz + rd.y) * 380.0)));
+        col += vec3(0.85, 0.92, 1.0) * stars * 0.9;
+      }
+      return col;
+    }
+  `;
+
+  const skyVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec2 a_pos;
+    out vec2 v_uv;
+    void main() {
+      v_uv = a_pos * 0.5 + 0.5;
+      gl_Position = vec4(a_pos, 0.999, 1.0);
+    }`;
+
+  const skyFS = `#version 300 es
+    precision highp float;
+    in vec2 v_uv;
+    out vec4 fragColor;
+    uniform vec2 u_res;
+    uniform vec3 u_camPos;
+    uniform vec3 u_camTarget;
+    uniform float u_fov;
+    ${NOISE_GLSL}
+    ${SKY_GLSL}
+    vec3 rayDir(vec2 uv) {
+      vec3 fwd = normalize(u_camTarget - u_camPos);
+      vec3 right = normalize(cross(fwd, vec3(0.0, 1.0, 0.0)));
+      if (length(right) < 0.01) right = vec3(1.0, 0.0, 0.0);
+      vec3 up = normalize(cross(right, fwd));
+      vec2 ndc = uv * 2.0 - 1.0;
+      ndc.x *= u_res.x / max(u_res.y, 1.0);
+      return normalize(fwd + right * ndc.x * u_fov + up * ndc.y * u_fov);
+    }
+    void main() {
+      vec3 rd = rayDir(v_uv);
+      vec3 col = skyColor(rd);
+      fragColor = vec4(col, 1.0);
+    }`;
+
+  const oceanVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec2 a_xz;
+    uniform mat4 u_viewProj;
+    ${WAVE_GLSL}
+    out vec3 v_world;
+    out vec3 v_normal;
+    out float v_jacobian;
+    out vec2 v_xz;
+    void main() {
+      vec3 pos, nrm, tan, bin;
+      float jac;
+      gerstner(a_xz, pos, nrm, jac, tan, bin);
+      v_world = pos;
+      v_normal = nrm;
+      v_jacobian = jac;
+      v_xz = a_xz;
+      gl_Position = u_viewProj * vec4(pos, 1.0);
+    }`;
+
+  const oceanFS = `#version 300 es
+    precision highp float;
+    in vec3 v_world;
+    in vec3 v_normal;
+    in float v_jacobian;
+    in vec2 v_xz;
+    out vec4 fragColor;
+    uniform vec3 u_camPos;
+    uniform float u_clarity;
+    uniform float u_caustic;
+    uniform float u_underwater;
+    uniform float u_time;
+    uniform vec3 u_buoyPos;
+    ${NOISE_GLSL}
+    ${SKY_GLSL}
+    float schlickFresnel(float cosTheta) {
+      float F0 = 0.02;
+      return F0 + (1.0 - F0) * pow(1.0 - clamp(cosTheta, 0.0, 1.0), 5.0);
+    }
+    float seabedHeight(vec2 xz) {
+      float dunes = sin(xz.x * 0.045 + xz.y * 0.03) * 1.6 + fbm(xz * 0.035) * 2.4;
+      float ripples = sin(xz.x * 0.55 + fbm(xz * 0.2) * 4.0) * 0.18;
+      float rocks = smoothstep(0.58, 0.50, voronoi(xz * 0.07).x) * 1.8;
+      return -8.4 - dunes * 0.72 - ripples - rocks * 0.7;
+    }
+    float caustics(vec2 xz, float t) {
+      vec3 sd = sunDir();
+      vec2 refr = xz + sd.xz * 1.15;
+      float sunH = clamp(sd.y, 0.0, 1.0);
+      return causticNet(refr, t, u_caustic, u_clarity) * mix(0.25, 1.0, sunH);
+    }
+    vec3 beerAbsorb(float depth) {
+      vec3 sigma = mix(vec3(0.42, 0.12, 0.08), vec3(0.18, 0.07, 0.05), u_clarity);
+      sigma = mix(sigma, vec3(0.28, 0.16, 0.10), 1.0 - u_clarity);
+      return exp(-sigma * depth);
+    }
+    vec3 seabedAlbedo(vec3 p) {
+      float sand = fbm(p.xz * 0.35);
+      vec3 col = mix(vec3(0.62, 0.54, 0.38), vec3(0.40, 0.46, 0.36), sand);
+      float rock = smoothstep(0.56, 0.48, voronoi(p.xz * 0.07).x);
+      col = mix(col, vec3(0.18, 0.19, 0.20), rock);
+      float coral = smoothstep(0.72, 0.86, fbm(p.xz * 0.22 + 12.0)) * (1.0 - rock);
+      col = mix(col, vec3(0.72, 0.28, 0.32), coral * u_clarity * 0.65);
+      return col;
+    }
+    void main() {
+      vec3 V = normalize(u_camPos - v_world);
+      vec3 N = normalize(v_normal);
+      vec2 microUV = v_world.xz * 1.8 + vec2(u_time * 0.15, -u_time * 0.11);
+      vec3 micro = vec3(fbm(microUV) - 0.5, 0.0, fbm(microUV + 4.7) - 0.5) * 0.10;
+      N = normalize(N + micro);
+      vec3 sd = sunDir();
+      float foam = smoothstep(0.78, 0.28, v_jacobian);
+      foam *= 0.55 + 0.45 * fbm(v_world.xz * 1.6 + u_time * 0.2);
+      foam = clamp(foam + smoothstep(0.85, 1.85, v_world.y) * 0.42, 0.0, 1.0);
+      float buoyD = length(v_world.xz - u_buoyPos.xz);
+      foam = max(foam, (1.0 - smoothstep(1.15, 2.35, buoyD)) * 0.45);
+
+      if (u_underwater > 0.5) {
+        vec3 Ns = faceforward(N, -V, N);
+        // Snell window: water-to-air refraction with eta = 1.333, TIR outside the critical angle.
+        float eta = 1.333;
+        float cosI = clamp(dot(Ns, V), 0.0, 1.0);
+        float sinT2 = eta * eta * (1.0 - cosI * cosI);
+        vec3 T = refract(-V, Ns, eta);
+        float fres = schlickFresnel(cosI);
+        vec3 col;
+        if (sinT2 >= 1.0 || dot(T, T) < 1e-5) {
+          vec3 R = reflect(-V, Ns);
+          col = mix(vec3(0.015, 0.09, 0.13), vec3(0.03, 0.18, 0.22), u_clarity);
+          if (R.y < -0.02) {
+            float tb = (seabedHeight(v_world.xz) - v_world.y) / R.y;
+            vec3 bp = v_world + R * clamp(tb, 0.0, 40.0);
+            vec3 bed = seabedAlbedo(bp) + vec3(0.75, 0.9, 0.78) * caustics(bp.xz, u_time);
+            col = mix(col, bed * beerAbsorb(length(bp - u_camPos) * 0.12), 0.72);
+          }
+        } else {
+          col = skyColor(normalize(T)) * 1.28;
+          float window = smoothstep(-0.04, 0.18, T.y);
+          col = mix(vec3(0.04, 0.16, 0.22), col, window);
+          float rim = smoothstep(0.86, 1.0, sinT2);
+          col += vec3(0.65, 0.9, 1.0) * rim * 0.42;
+        }
+        col = mix(col, col + skyColor(reflect(-V, Ns)) * 0.08, fres * 0.5);
+        float depth = max(0.0, v_world.y - u_camPos.y);
+        col *= beerAbsorb(depth * 0.18 + 0.35);
+        fragColor = vec4(col, 1.0);
+        return;
+      }
+
+      float ndv = max(dot(N, V), 0.001);
+      float fres = schlickFresnel(ndv);
+      fres = clamp(fres + pow(1.0 - ndv, 3.0) * 0.18, 0.0, 1.0);
+      vec3 R = reflect(-V, N);
+      vec3 skyRefl = skyColor(R);
+      vec3 T = refract(-V, N, 1.0 / 1.333);
+      if (dot(T, T) < 1e-4) T = vec3(0.0, -1.0, 0.0);
+      float bedY = seabedHeight(v_xz);
+      float tBed = (bedY - v_world.y) / min(T.y, -0.05);
+      vec3 bedP = v_world + T * max(tBed, 0.0);
+      float waterDepth = max(0.4, v_world.y - bedY);
+      vec3 trans = beerAbsorb(waterDepth * mix(0.72, 0.28, u_clarity));
+      vec3 bed = seabedAlbedo(bedP);
+      bed += vec3(0.95, 0.98, 0.82) * caustics(bedP.xz, u_time) * 0.72;
+      vec3 scatter = mix(vec3(0.01, 0.10, 0.22), vec3(0.02, 0.28, 0.42), u_clarity);
+      scatter = mix(scatter, vec3(0.02, 0.16, 0.18), 1.0 - u_clarity);
+      vec3 waterBody = bed * trans + scatter * (1.0 - trans * 0.85);
+      vec3 col = mix(waterBody, skyRefl, fres);
+      float ndl = max(dot(N, sd), 0.0);
+      col *= 0.58 + 0.52 * ndl;
+      col *= 0.82 + 0.18 * clamp(v_world.y * 0.42 + 0.55, 0.0, 1.0);
+
+      vec3 H = normalize(sd + V);
+      float spec = pow(max(dot(N, H), 0.0), mix(220.0, 860.0, u_clarity));
+      float sparkle = pow(max(dot(normalize(N + micro * 1.8), H), 0.0), 90.0);
+      sparkle *= 0.35 + 0.65 * fbm(v_world.xz * 10.0 + vec2(u_time * 0.7, -u_time * 0.4));
+      vec3 sunCol = u_preset == 1 ? vec3(1.0, 0.7, 0.35) : vec3(1.0, 0.97, 0.9);
+      col += sunCol * (spec * 3.6 + sparkle * 0.85) * max(sd.y + 0.08, 0.05);
+
+      float sss = pow(max(dot(V, -sd), 0.0), 3.0) * pow(clamp(v_world.y * 0.45 + 0.35, 0.0, 1.0), 2.0);
+      sss *= max(dot(-N, sd) * 0.35 + 0.65, 0.0);
+      col += vec3(0.18, 0.85, 0.52) * sss * 0.55;
+
+      vec3 foamCol = vec3(0.90, 0.95, 0.97);
+      col = mix(col, foamCol, clamp(foam, 0.0, 0.92));
+      float distCam = length(v_world.xz - u_camPos.xz);
+      vec3 haze = skyColor(normalize(vec3(v_world.x - u_camPos.x, 0.04, v_world.z - u_camPos.z)));
+      col = mix(col, haze, smoothstep(90.0, 240.0, distCam));
+      fragColor = vec4(col, 1.0);
+    }`;
+
+  const seabedVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec2 a_xz;
+    uniform mat4 u_viewProj;
+    ${NOISE_GLSL}
+    out vec3 v_world;
+    out vec3 v_normal;
+    float seabedHeight(vec2 xz) {
+      float dunes = sin(xz.x * 0.045 + xz.y * 0.03) * 1.6 + fbm(xz * 0.035) * 2.4;
+      float ripples = sin(xz.x * 0.55 + fbm(xz * 0.2) * 4.0) * 0.18;
+      float rocks = smoothstep(0.58, 0.50, voronoi(xz * 0.07).x) * 1.8;
+      return -8.4 - dunes * 0.72 - ripples - rocks * 0.7;
+    }
+    void main() {
+      float h = seabedHeight(a_xz);
+      float e = 0.45;
+      float hx = seabedHeight(a_xz + vec2(e, 0.0)) - seabedHeight(a_xz - vec2(e, 0.0));
+      float hz = seabedHeight(a_xz + vec2(0.0, e)) - seabedHeight(a_xz - vec2(0.0, e));
+      v_normal = normalize(vec3(-hx, 2.0 * e, -hz));
+      v_world = vec3(a_xz.x, h, a_xz.y);
+      gl_Position = u_viewProj * vec4(v_world, 1.0);
+    }`;
+
+  const seabedFS = `#version 300 es
+    precision highp float;
+    in vec3 v_world;
+    in vec3 v_normal;
+    out vec4 fragColor;
+    uniform vec3 u_camPos;
+    uniform float u_clarity;
+    uniform float u_caustic;
+    uniform float u_underwater;
+    uniform float u_time;
+    ${NOISE_GLSL}
+    ${SKY_GLSL}
+    float caustics(vec2 xz, float t) {
+      vec3 sd = sunDir();
+      vec2 refr = xz + sd.xz * 1.15;
+      float sunH = clamp(sd.y, 0.0, 1.0);
+      return causticNet(refr, t, u_caustic, u_clarity) * mix(0.25, 1.0, sunH);
+    }
+    vec3 beerAbsorb(float depth) {
+      vec3 sigma = mix(vec3(0.42, 0.12, 0.08), vec3(0.18, 0.07, 0.05), u_clarity);
+      return exp(-sigma * depth);
+    }
+    void main() {
+      vec3 N = normalize(v_normal);
+      vec3 sd = sunDir();
+      float sand = fbm(v_world.xz * 0.35);
+      vec3 albedo = mix(vec3(0.62, 0.54, 0.38), vec3(0.40, 0.46, 0.36), sand);
+      float rock = smoothstep(0.56, 0.48, voronoi(v_world.xz * 0.07).x);
+      albedo = mix(albedo, vec3(0.18, 0.19, 0.20), rock);
+      float coral = smoothstep(0.72, 0.86, fbm(v_world.xz * 0.22 + 12.0)) * (1.0 - rock);
+      albedo = mix(albedo, vec3(0.72, 0.28, 0.32), coral * u_clarity * 0.65);
+      float ndl = max(dot(N, sd), 0.0);
+      vec3 col = albedo * (0.18 + 0.82 * ndl);
+      col += vec3(0.9, 0.97, 0.82) * caustics(v_world.xz, u_time) * (0.55 + 0.45 * ndl);
+      float depth = length(v_world - u_camPos);
+      vec3 absorb = beerAbsorb(depth * mix(0.09, 0.045, u_clarity) + 1.4);
+      vec3 waterTint = mix(vec3(0.02, 0.16, 0.24), vec3(0.04, 0.28, 0.32), u_clarity);
+      col = col * absorb + waterTint * (1.0 - absorb);
+      if (u_underwater > 0.5) {
+        float shafts = pow(max(dot(normalize(u_camPos - v_world), sd), 0.0), 6.0);
+        col += vec3(0.35, 0.55, 0.62) * shafts * 0.18;
+      }
+      float distCam = length(v_world.xz - u_camPos.xz);
+      col = mix(col, waterTint, smoothstep(70.0, 220.0, distCam) * 0.65);
+      fragColor = vec4(col, 1.0);
+    }`;
+
+  const buoyVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 a_pos;
+    layout(location=1) in vec3 a_nrm;
+    layout(location=2) in vec3 a_col;
+    uniform mat4 u_viewProj;
+    uniform mat4 u_model;
+    uniform mat3 u_nmat;
+    out vec3 v_world;
+    out vec3 v_normal;
+    out vec3 v_col;
+    void main() {
+      vec4 w = u_model * vec4(a_pos, 1.0);
+      v_world = w.xyz;
+      v_normal = normalize(u_nmat * a_nrm);
+      v_col = a_col;
+      gl_Position = u_viewProj * w;
+    }`;
+
+  const buoyFS = `#version 300 es
+    precision highp float;
+    in vec3 v_world;
+    in vec3 v_normal;
+    in vec3 v_col;
+    out vec4 fragColor;
+    uniform vec3 u_camPos;
+    uniform float u_time;
+    uniform float u_clarity;
+    uniform float u_caustic;
+    uniform float u_underwater;
+    uniform float u_lamp;
+    ${NOISE_GLSL}
+    ${SKY_GLSL}
+    float caustics(vec2 xz, float t) {
+      return causticNet(xz, t, u_caustic, u_clarity);
+    }
+    void main() {
+      vec3 N = normalize(v_normal);
+      vec3 V = normalize(u_camPos - v_world);
+      vec3 sd = sunDir();
+      float ndl = max(dot(N, sd), 0.0);
+      vec3 H = normalize(sd + V);
+      float spec = pow(max(dot(N, H), 0.0), 64.0);
+      vec3 col = v_col * (0.18 + 0.82 * ndl) + vec3(spec) * 0.35;
+      if (v_world.y < 0.15) {
+        col += vec3(0.7, 0.9, 0.8) * caustics(v_world.xz, u_time) * 0.55;
+        col *= mix(vec3(0.45, 0.7, 0.75), vec3(1.0), u_clarity);
+      }
+      if (v_col.r > 0.9 && v_col.g > 0.7 && v_col.b < 0.3) {
+        col += vec3(1.0, 0.85, 0.25) * u_lamp * 2.4;
+      }
+      if (u_underwater > 0.5) col *= vec3(0.55, 0.75, 0.82);
+      fragColor = vec4(col, 1.0);
+    }`;
+
+  const particleVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 a_pos;
+    uniform mat4 u_viewProj;
+    uniform float u_time;
+    uniform vec3 u_camPos;
+    out float v_alpha;
+    float hashDummy(vec2 p) { return fract(sin(dot(p, vec2(12.7, 78.3))) * 43758.5); }
+    void main() {
+      vec3 p = a_pos;
+      p.x += sin(u_time * 0.3 + a_pos.y) * 0.4;
+      p.y += sin(u_time * 0.5 + a_pos.x) * 0.25;
+      p.z += cos(u_time * 0.27 + a_pos.z) * 0.4;
+      vec4 clip = u_viewProj * vec4(p, 1.0);
+      gl_Position = clip;
+      gl_PointSize = clamp(18.0 / max(clip.w, 0.4), 1.5, 6.0);
+      v_alpha = 0.18 + 0.2 * hashDummy(a_pos.xy);
+    }
+  `;
+
+  const particleFS = `#version 300 es
+    precision highp float;
+    in float v_alpha;
+    out vec4 fragColor;
+    void main() {
+      vec2 p = gl_PointCoord * 2.0 - 1.0;
+      float d = dot(p, p);
+      if (d > 1.0) discard;
+      fragColor = vec4(0.75, 0.9, 1.0, v_alpha * (1.0 - d));
+    }`;
+
+  const postVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec2 a_pos;
+    out vec2 v_uv;
+    void main() {
+      v_uv = a_pos * 0.5 + 0.5;
+      gl_Position = vec4(a_pos, 0.0, 1.0);
+    }`;
+
+  const postFS = `#version 300 es
+    precision highp float;
+    in vec2 v_uv;
+    out vec4 fragColor;
+    uniform sampler2D u_scene;
+    uniform vec2 u_res;
+    uniform float u_underwater;
+    uniform float u_waterline;
+    uniform float u_time;
+    uniform float u_clarity;
+    uniform int u_preset;
+    void main() {
+      vec2 uv = v_uv;
+      float wl = u_waterline;
+      if (abs(wl) < 1.0) {
+        float line = 0.5 + wl * 0.08;
+        float meniscus = exp(-pow((uv.y - line) * 38.0, 2.0));
+        uv.x += sin(uv.y * 40.0 + u_time * 6.0) * 0.004 * meniscus;
+        uv.y += cos(uv.x * 36.0 - u_time * 5.0) * 0.003 * meniscus;
+        if (uv.y < line) {
+          uv += vec2(sin(u_time * 3.0 + uv.y * 20.0), cos(u_time * 2.4 + uv.x * 18.0)) * 0.0035;
+        }
+      } else if (u_underwater > 0.5) {
+        uv += vec2(sin(u_time * 1.7 + uv.y * 14.0), cos(u_time * 1.3 + uv.x * 12.0)) * 0.0028;
+      }
+      vec3 col = texture(u_scene, uv).rgb;
+      if (u_underwater > 0.5) {
+        vec3 tint = mix(vec3(0.05, 0.22, 0.28), vec3(0.04, 0.32, 0.36), u_clarity);
+        col = mix(col, col * vec3(0.62, 0.86, 0.94) + tint * 0.18, 0.38);
+        float vig = smoothstep(1.15, 0.35, length(uv - 0.5));
+        col *= mix(0.72, 1.0, vig);
+        vec2 sunUV = vec2(0.58, 0.82);
+        vec2 delta = uv - sunUV;
+        float shafts = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float t = float(i) / 7.0;
+          vec2 suv = mix(uv, sunUV, t * 0.55);
+          shafts += texture(u_scene, suv).g * (1.0 - t);
+        }
+        shafts *= 0.045 * u_clarity * smoothstep(0.15, 0.85, uv.y);
+        col += vec3(0.28, 0.52, 0.58) * shafts;
+        col += vec3(0.22, 0.42, 0.48) * pow(max(0.0, 1.0 - length(delta)), 3.0) * 0.10 * u_clarity;
+      }
+      if (abs(wl) < 1.0) {
+        float line = 0.5 + wl * 0.08;
+        float meniscus = exp(-pow((v_uv.y - line) * 42.0, 2.0));
+        col += vec3(0.75, 0.9, 1.0) * meniscus * 0.28;
+        col = mix(col, col * vec3(0.7, 0.88, 0.95), step(v_uv.y, line) * 0.35);
+      }
+      col = vec3(1.0) - exp(-col * 1.22);
+      col = pow(max(col, 0.0), vec3(1.0 / 2.2));
+      fragColor = vec4(col, 1.0);
+    }`;
+
+  let skyProg, oceanProg, seabedProg, buoyProg, particleProg, postProg;
+  try {
+    skyProg = createProgram(skyVS, skyFS);
+    oceanProg = createProgram(oceanVS, oceanFS);
+    seabedProg = createProgram(seabedVS, seabedFS);
+    buoyProg = createProgram(buoyVS, buoyFS);
+    particleProg = createProgram(particleVS, particleFS);
+    postProg = createProgram(postVS, postFS);
+  } catch (err) {
+    fail(String(err && err.message ? err.message : err));
+    return;
+  }
+
+  const skyLoc = locMap(skyProg, ['u_res', 'u_camPos', 'u_camTarget', 'u_fov', 'u_sunElev', 'u_preset', 'u_timeSky']);
+  const oceanLoc = locMap(oceanProg, [
+    'u_viewProj', 'u_time', 'u_wind', 'u_steep', 'u_waveA', 'u_waveB', 'u_ripples', 'u_rippleCount',
+    'u_buoyPos', 'u_camPos', 'u_clarity', 'u_caustic', 'u_underwater', 'u_sunElev', 'u_preset', 'u_timeSky'
+  ]);
+  const seabedLoc = locMap(seabedProg, [
+    'u_viewProj', 'u_camPos', 'u_clarity', 'u_caustic', 'u_underwater', 'u_time', 'u_sunElev', 'u_preset', 'u_timeSky'
+  ]);
+  const buoyLoc = locMap(buoyProg, [
+    'u_viewProj', 'u_model', 'u_nmat', 'u_camPos', 'u_time', 'u_clarity', 'u_caustic', 'u_underwater',
+    'u_lamp', 'u_sunElev', 'u_preset', 'u_timeSky'
+  ]);
+  const particleLoc = locMap(particleProg, ['u_viewProj', 'u_time', 'u_camPos']);
+  const postLoc = locMap(postProg, ['u_scene', 'u_res', 'u_underwater', 'u_waterline', 'u_time', 'u_clarity', 'u_preset']);
+
+  function makeGrid(n, extent) {
+    const verts = [];
+    const idx = [];
+    const half = extent * 0.5;
+    for (let z = 0; z <= n; z++) {
+      for (let x = 0; x <= n; x++) {
+        verts.push(-half + (x / n) * extent, -half + (z / n) * extent);
+      }
+    }
+    for (let z = 0; z < n; z++) {
+      for (let x = 0; x < n; x++) {
+        const i = z * (n + 1) + x;
+        idx.push(i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2);
+      }
+    }
+    return { verts: new Float32Array(verts), idx: new Uint32Array(idx) };
+  }
+
+  function createMesh(verts, idx, strideLoc) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const ebo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return { vao, count: idx.length };
+  }
+
+  function pushTri(pos, nrm, col, idx, a, b, c, color) {
+    const base = pos.length / 3;
+    [a, b, c].forEach((p) => {
+      pos.push(p[0], p[1], p[2]);
+      const nx = p[0], ny = 0, nz = p[2];
+      const len = Math.hypot(p[0], p[2]) || 1;
+      nrm.push(nx / len, 0.15, nz / len);
+      col.push(color[0], color[1], color[2]);
+    });
+    idx.push(base, base + 1, base + 2);
+  }
+
+  function buildBuoyMesh() {
+    const pos = [], nrm = [], col = [], idx = [];
+    const segs = 28;
+    function ring(y, r, color) {
+      const pts = [];
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        pts.push([Math.cos(a) * r, y, Math.sin(a) * r]);
+      }
+      return pts;
+    }
+    function band(y0, y1, r0, r1, color) {
+      const a = ring(y0, r0);
+      const b = ring(y1, r1);
+      for (let i = 0; i < segs; i++) {
+        const p00 = a[i], p01 = a[i + 1], p10 = b[i], p11 = b[i + 1];
+        const base = pos.length / 3;
+        [p00, p10, p01, p01, p10, p11].forEach((p) => {
+          pos.push(p[0], p[1], p[2]);
+          const len = Math.hypot(p[0], p[2]) || 1;
+          nrm.push(p[0] / len, (r0 - r1) * 0.4, p[2] / len);
+          col.push(color[0], color[1], color[2]);
+        });
+        idx.push(base, base + 1, base + 2, base + 3, base + 4, base + 5);
+      }
+    }
+    const red = [0.82, 0.12, 0.10];
+    const white = [0.93, 0.93, 0.90];
+    const metal = [0.55, 0.58, 0.62];
+    const lamp = [0.98, 0.82, 0.22];
+    band(-1.6, -0.7, 0.95, 1.05, red);
+    band(-0.7, 0.15, 1.05, 1.08, white);
+    band(0.15, 1.05, 1.08, 0.92, red);
+    band(1.05, 1.55, 0.92, 0.55, white);
+    band(1.55, 2.35, 0.18, 0.18, metal);
+    band(2.35, 2.55, 0.42, 0.42, metal);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const x = Math.cos(a) * 0.38, z = Math.sin(a) * 0.38;
+      band(2.35, 2.95, 0.035, 0.035, metal);
+      const base = pos.length / 3;
+      pos.push(x, 2.35, z, x, 2.95, z, x * 0.2, 2.95, z * 0.2);
+      nrm.push(Math.cos(a), 0, Math.sin(a), Math.cos(a), 0, Math.sin(a), 0, 1, 0);
+      col.push(0.55, 0.58, 0.62, 0.55, 0.58, 0.62, 0.55, 0.58, 0.62);
+      idx.push(base, base + 1, base + 2);
+    }
+    const stacks = 8, slices = 12;
+    for (let y = 0; y < stacks; y++) {
+      const v0 = y / stacks, v1 = (y + 1) / stacks;
+      const phi0 = v0 * Math.PI, phi1 = v1 * Math.PI;
+      for (let x = 0; x < slices; x++) {
+        const u0 = x / slices, u1 = (x + 1) / slices;
+        const th0 = u0 * Math.PI * 2, th1 = u1 * Math.PI * 2;
+        const p = (phi, th) => [
+          Math.sin(phi) * Math.cos(th) * 0.22,
+          3.12 + Math.cos(phi) * 0.22,
+          Math.sin(phi) * Math.sin(th) * 0.22
+        ];
+        const pts = [p(phi0, th0), p(phi1, th0), p(phi0, th1), p(phi0, th1), p(phi1, th0), p(phi1, th1)];
+        const base = pos.length / 3;
+        pts.forEach((pt) => {
+          pos.push(pt[0], pt[1], pt[2]);
+          const n = [pt[0], pt[1] - 3.12, pt[2]];
+          const l = Math.hypot(n[0], n[1], n[2]) || 1;
+          nrm.push(n[0] / l, n[1] / l, n[2] / l);
+          col.push(lamp[0], lamp[1], lamp[2]);
+        });
+        idx.push(base, base + 1, base + 2, base + 3, base + 4, base + 5);
+      }
+    }
+    return {
+      pos: new Float32Array(pos),
+      nrm: new Float32Array(nrm),
+      col: new Float32Array(col),
+      idx: new Uint16Array(idx)
+    };
+  }
+
+  const quad = gl.createVertexArray();
+  gl.bindVertexArray(quad);
+  const quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  const oceanGrid = makeGrid(256, 560);
+  const seabedGrid = makeGrid(128, 560);
+  const oceanMesh = createMesh(oceanGrid.verts, oceanGrid.idx);
+  const seabedMesh = createMesh(seabedGrid.verts, seabedGrid.idx);
+
+  const buoyMeshData = buildBuoyMesh();
+  const buoyVAO = gl.createVertexArray();
+  gl.bindVertexArray(buoyVAO);
+  function attr(loc, data, size) {
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+  attr(0, buoyMeshData.pos, 3);
+  attr(1, buoyMeshData.nrm, 3);
+  attr(2, buoyMeshData.col, 3);
+  const buoyEBO = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buoyEBO);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, buoyMeshData.idx, gl.STATIC_DRAW);
+  const buoyCount = buoyMeshData.idx.length;
+  gl.bindVertexArray(null);
+
+  const particles = new Float32Array(180 * 3);
+  for (let i = 0; i < 180; i++) {
+    particles[i * 3] = (Math.random() - 0.5) * 36;
+    particles[i * 3 + 1] = -1.5 - Math.random() * 9;
+    particles[i * 3 + 2] = (Math.random() - 0.5) * 36;
+  }
+  const partVAO = gl.createVertexArray();
+  gl.bindVertexArray(partVAO);
+  const partBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, partBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, particles, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  const waveA = new Float32Array(WAVE_COUNT * 4);
+  const waveB = new Float32Array(WAVE_COUNT * 4);
+  WAVES.forEach((w, i) => {
+    waveA[i * 4] = w.dx; waveA[i * 4 + 1] = w.dz; waveA[i * 4 + 2] = w.amp; waveA[i * 4 + 3] = w.len;
+    waveB[i * 4] = w.steep; waveB[i * 4 + 1] = w.spd;
+  });
+
+  let fbo = null, fboTex = null, fboDepth = null, fboW = 0, fboH = 0;
+  function ensureFBO(w, h) {
+    if (fbo && fboW === w && fboH === h) return;
+    if (fboTex) gl.deleteTexture(fboTex);
+    if (fboDepth) gl.deleteRenderbuffer(fboDepth);
+    if (fbo) gl.deleteFramebuffer(fbo);
+    fboTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, fboTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    fboDepth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, fboDepth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, fboDepth);
+    fboW = w; fboH = h;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  function mat4Identity() {
+    return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  }
+  function mat4Multiply(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+      }
+    }
+    return o;
+  }
+  function mat4Perspective(fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2);
+    const o = new Float32Array(16);
+    o[0] = f / aspect; o[5] = f; o[10] = (far + near) / (near - far); o[11] = -1;
+    o[14] = (2 * far * near) / (near - far);
+    return o;
+  }
+  function mat4LookAt(eye, target, up) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+    let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+    let xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    const o = mat4Identity();
+    o[0] = xx; o[1] = yx; o[2] = zx;
+    o[4] = xy; o[5] = yy; o[6] = zy;
+    o[8] = xz; o[9] = yz; o[10] = zz;
+    o[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+    o[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+    o[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+    return o;
+  }
+  function mat4FromTRS(tx, ty, tz, rx, ry, rz) {
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    const o = mat4Identity();
+    o[0] = cy * cz; o[1] = cx * sz + sx * sy * cz; o[2] = sx * sz - cx * sy * cz;
+    o[4] = -cy * sz; o[5] = cx * cz - sx * sy * sz; o[6] = sx * cz + cx * sy * sz;
+    o[8] = sy; o[9] = -sx * cy; o[10] = cx * cy;
+    o[12] = tx; o[13] = ty; o[14] = tz;
+    return o;
+  }
+  function mat3FromMat4(m) {
+    return new Float32Array([m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]);
+  }
+
+  function gerstnerCPU(x, z, t) {
+    let px = x, py = 0, pz = z;
+    let tx = 1, ty = 0, tz = 0, bx = 0, by = 0, bz = 1;
+    const aMul = 0.32 + (config.wind / 30) * 1.10;
+    const spdMul = 0.78 + (config.wind / 30) * 0.54;
+    for (let i = 0; i < WAVE_COUNT; i++) {
+      const w = WAVES[i];
+      const dl = Math.hypot(w.dx, w.dz) || 1;
+      const dx = w.dx / dl, dz = w.dz / dl;
+      const A = w.amp * aMul;
+      const Q = Math.min(1, w.steep * config.steepness);
+      const k = (2 * Math.PI) / w.len;
+      const omega = Math.sqrt(9.81 / k) * w.spd * spdMul;
+      const phase = k * (dx * x + dz * z) - omega * t;
+      const s = Math.sin(phase), c = Math.cos(phase);
+      px += Q * A * dx * c;
+      pz += Q * A * dz * c;
+      py += A * s;
+      const qa = Q * A * k;
+      tx += -qa * dx * dx * s;
+      ty += dx * k * A * c;
+      tz += -qa * dx * dz * s;
+      bx += -qa * dx * dz * s;
+      by += dz * k * A * c;
+      bz += -qa * dz * dz * s;
+    }
+    for (let i = 0; i < ripples.length; i++) {
+      const r = ripples[i];
+      if (!r) continue;
+      const age = t - r.t0;
+      if (age < 0 || age > 9.5) continue;
+      const dist = Math.hypot(x - r.x, z - r.z);
+      const ring = dist - age * 4.4;
+      const env = Math.exp(-age * 0.62) * Math.exp(-Math.abs(ring) * 0.92 / Math.max(r.rad, 0.25));
+      py += Math.sin(ring * 3.8) * 0.24 * env;
+    }
+    const nx = by * tz - bz * ty;
+    const ny = bz * tx - bx * tz;
+    const nz = bx * ty - by * tx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return { x: px, y: py, z: pz, nx: nx / len, ny: ny / len, nz: nz / len };
+  }
+
+  function updateBuoy(t) {
+    const samples = [[0, 0], [0.85, 0], [-0.85, 0], [0, 0.85], [0, -0.85]];
+    let y = 0, nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const s = gerstnerCPU(samples[i][0], samples[i][1], t);
+      y += s.y; nx += s.nx; ny += s.ny; nz += s.nz;
+    }
+    y /= samples.length;
+    nx /= samples.length; ny /= samples.length; nz /= samples.length;
+    const nlen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nlen; ny /= nlen; nz /= nlen;
+    buoy.x = 0;
+    buoy.z = 0;
+    buoy.y = y + 0.42;
+    buoy.pitch = Math.atan2(nz, ny) * 0.85;
+    buoy.roll = Math.atan2(-nx, ny) * 0.85;
+    buoy.yaw = 0.15 + Math.sin(t * 0.25) * 0.04;
+  }
+
+  function cameraTarget() {
+    if (config.followBuoy) return [buoy.x, buoy.y + 1.1, buoy.z];
+    const eyeY = camera.yOverride;
+    if (eyeY != null && eyeY < 0.0) return [0, 7.5, 0];
+    return [0, 1.15, 0];
+  }
+
+  function cameraEye() {
+    const tgt = cameraTarget();
+    const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
+    const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
+    const eye = [
+      tgt[0] + sy * cp * camera.dist,
+      tgt[1] + sp * camera.dist + 1.8,
+      tgt[2] + cy * cp * camera.dist
+    ];
+    if (camera.yOverride != null) eye[1] = camera.yOverride;
+    return eye;
+  }
+
+  function waterHeightAtCam() {
+    const e = cameraEye();
+    return gerstnerCPU(e[0], e[2], simTime).y;
+  }
+
+  function isUnderwater() {
+    const e = cameraEye();
+    return e[1] < gerstnerCPU(e[0], e[2], simTime).y - 0.08;
+  }
+
+  function presetIndex() {
+    return config.preset === 'sunset' ? 1 : config.preset === 'aurora' ? 2 : 0;
+  }
+
+  function packRipples() {
+    const arr = new Float32Array(MAX_RIPPLES * 4);
+    let n = 0;
+    for (let i = 0; i < ripples.length && n < MAX_RIPPLES; i++) {
+      const r = ripples[i];
+      if (!r || simTime - r.t0 > 9.5) continue;
+      arr[n * 4] = r.x;
+      arr[n * 4 + 1] = r.z;
+      arr[n * 4 + 2] = r.t0;
+      arr[n * 4 + 3] = r.rad;
+      n++;
+    }
+    return { arr, n };
+  }
+
+  function addRipple(x, z, rad) {
+    ripples.push({ x, z, t0: simTime, rad: rad || 1.1 });
+    while (ripples.length > MAX_RIPPLES) ripples.shift();
+  }
+
+  function dive(toUnder) {
+    const eye = cameraEye();
+    const wh = gerstnerCPU(eye[0], eye[2], simTime).y;
+    camera.anim = {
+      t0: performance.now(),
+      dur: 900,
+      fromY: eye[1],
+      toY: toUnder ? wh - 4.6 : wh + 7.2,
+      fromPitch: camera.pitch,
+      toPitch: toUnder ? -0.62 : 0.11,
+      fromDist: camera.dist,
+      toDist: toUnder ? 11 : 23
+    };
+  }
+
+  function resize() {
+    const scale = config.resolutionScale;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(320, Math.floor(canvas.clientWidth * scale * dpr));
+    const h = Math.max(240, Math.floor(canvas.clientHeight * scale * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ensureFBO(w, h);
+  }
+
+  function setWaveUniforms(loc) {
+    gl.uniform1f(loc.u_time, simTime);
+    if (loc.u_wind) gl.uniform1f(loc.u_wind, config.wind);
+    if (loc.u_steep) gl.uniform1f(loc.u_steep, config.steepness);
+    if (loc.u_waveA) gl.uniform4fv(loc.u_waveA, waveA);
+    if (loc.u_waveB) gl.uniform4fv(loc.u_waveB, waveB);
+  }
+
+  function render(now) {
+    const dtMs = now - lastNow;
+    lastNow = now;
+    if (!config.paused) {
+      const scale = config.slowMo ? 0.25 : 1;
+      simTime += Math.min(0.05, dtMs / 1000) * scale;
+    }
+    fpsEma = fpsEma * 0.9 + (1000 / Math.max(dtMs, 1)) * 0.1;
+
+    if (camera.anim) {
+      const a = camera.anim;
+      const u = Math.min(1, (now - a.t0) / a.dur);
+      const e = u * u * (3 - 2 * u);
+      camera.yOverride = a.fromY + (a.toY - a.fromY) * e;
+      camera.pitch = a.fromPitch + (a.toPitch - a.fromPitch) * e;
+      camera.dist = a.fromDist + (a.toDist - a.fromDist) * e;
+      if (u >= 1) {
+        camera.anim = null;
+        if (a.toY > 0) camera.yOverride = null;
+      }
+    }
+
+    updateBuoy(simTime);
+    resize();
+    const w = canvas.width, h = canvas.height;
+    const eye = cameraEye();
+    const tgt = cameraTarget();
+    const proj = mat4Perspective(Math.PI / 3.1, w / Math.max(h, 1), 0.08, 420);
+    const view = mat4LookAt(eye, tgt, [0, 1, 0]);
+    const viewProj = mat4Multiply(proj, view);
+    const underwater = eye[1] < gerstnerCPU(eye[0], eye[2], simTime).y - 0.08;
+    const waterline = eye[1] - gerstnerCPU(eye[0], eye[2], simTime).y;
+    const packed = packRipples();
+    const lamp = (config.preset === 'aurora' || config.sunElev < 4) ? (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(simTime * 4.2))) : 0.0;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, w, h);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.clearColor(0.02, 0.05, 0.09, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(skyProg);
+    gl.bindVertexArray(quad);
+    gl.uniform2f(skyLoc.u_res, w, h);
+    gl.uniform3f(skyLoc.u_camPos, eye[0], eye[1], eye[2]);
+    gl.uniform3f(skyLoc.u_camTarget, tgt[0], tgt[1], tgt[2]);
+    gl.uniform1f(skyLoc.u_fov, Math.tan(Math.PI / 6.2));
+    gl.uniform1f(skyLoc.u_sunElev, config.sunElev);
+    gl.uniform1i(skyLoc.u_preset, presetIndex());
+    gl.uniform1f(skyLoc.u_timeSky, simTime);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(seabedProg);
+    gl.bindVertexArray(seabedMesh.vao);
+    gl.uniformMatrix4fv(seabedLoc.u_viewProj, false, viewProj);
+    gl.uniform3f(seabedLoc.u_camPos, eye[0], eye[1], eye[2]);
+    gl.uniform1f(seabedLoc.u_clarity, config.clarity);
+    gl.uniform1f(seabedLoc.u_caustic, config.causticStrength);
+    gl.uniform1f(seabedLoc.u_underwater, underwater ? 1 : 0);
+    gl.uniform1f(seabedLoc.u_time, simTime);
+    gl.uniform1f(seabedLoc.u_sunElev, config.sunElev);
+    gl.uniform1i(seabedLoc.u_preset, presetIndex());
+    gl.uniform1f(seabedLoc.u_timeSky, simTime);
+    gl.drawElements(gl.TRIANGLES, seabedMesh.count, gl.UNSIGNED_INT, 0);
+
+    const model = mat4FromTRS(buoy.x, buoy.y, buoy.z, buoy.pitch, buoy.yaw, buoy.roll);
+    gl.useProgram(buoyProg);
+    gl.bindVertexArray(buoyVAO);
+    gl.uniformMatrix4fv(buoyLoc.u_viewProj, false, viewProj);
+    gl.uniformMatrix4fv(buoyLoc.u_model, false, model);
+    gl.uniformMatrix3fv(buoyLoc.u_nmat, false, mat3FromMat4(model));
+    gl.uniform3f(buoyLoc.u_camPos, eye[0], eye[1], eye[2]);
+    gl.uniform1f(buoyLoc.u_time, simTime);
+    gl.uniform1f(buoyLoc.u_clarity, config.clarity);
+    gl.uniform1f(buoyLoc.u_caustic, config.causticStrength);
+    gl.uniform1f(buoyLoc.u_underwater, underwater ? 1 : 0);
+    gl.uniform1f(buoyLoc.u_lamp, lamp);
+    gl.uniform1f(buoyLoc.u_sunElev, config.sunElev);
+    gl.uniform1i(buoyLoc.u_preset, presetIndex());
+    gl.uniform1f(buoyLoc.u_timeSky, simTime);
+    gl.drawElements(gl.TRIANGLES, buoyCount, gl.UNSIGNED_SHORT, 0);
+
+    gl.useProgram(oceanProg);
+    gl.bindVertexArray(oceanMesh.vao);
+    gl.uniformMatrix4fv(oceanLoc.u_viewProj, false, viewProj);
+    setWaveUniforms(oceanLoc);
+    gl.uniform4fv(oceanLoc.u_ripples, packed.arr);
+    gl.uniform1i(oceanLoc.u_rippleCount, packed.n);
+    gl.uniform3f(oceanLoc.u_buoyPos, buoy.x, buoy.y, buoy.z);
+    gl.uniform3f(oceanLoc.u_camPos, eye[0], eye[1], eye[2]);
+    gl.uniform1f(oceanLoc.u_clarity, config.clarity);
+    gl.uniform1f(oceanLoc.u_caustic, config.causticStrength);
+    gl.uniform1f(oceanLoc.u_underwater, underwater ? 1 : 0);
+    gl.uniform1f(oceanLoc.u_sunElev, config.sunElev);
+    gl.uniform1i(oceanLoc.u_preset, presetIndex());
+    gl.uniform1f(oceanLoc.u_timeSky, simTime);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawElements(gl.TRIANGLES, oceanMesh.count, gl.UNSIGNED_INT, 0);
+    gl.disable(gl.BLEND);
+
+    if (underwater) {
+      gl.useProgram(particleProg);
+      gl.bindVertexArray(partVAO);
+      gl.uniformMatrix4fv(particleLoc.u_viewProj, false, viewProj);
+      gl.uniform1f(particleLoc.u_time, simTime);
+      gl.uniform3f(particleLoc.u_camPos, eye[0], eye[1], eye[2]);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.depthMask(false);
+      gl.drawArrays(gl.POINTS, 0, 180);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(postProg);
+    gl.bindVertexArray(quad);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, fboTex);
+    gl.uniform1i(postLoc.u_scene, 0);
+    gl.uniform2f(postLoc.u_res, w, h);
+    gl.uniform1f(postLoc.u_underwater, underwater ? 1 : 0);
+    gl.uniform1f(postLoc.u_waterline, Math.abs(waterline) < 0.55 ? waterline : 9.0);
+    gl.uniform1f(postLoc.u_time, simTime);
+    gl.uniform1f(postLoc.u_clarity, config.clarity);
+    gl.uniform1i(postLoc.u_preset, presetIndex());
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const wh = gerstnerCPU(0, 0, simTime).y;
+    document.getElementById('stat-fps').textContent = String(Math.round(fpsEma));
+    document.getElementById('stat-mode').textContent = underwater ? '水下' : (Math.abs(waterline) < 0.55 ? '破水线' : '水上');
+    document.getElementById('stat-depth').textContent = Math.max(0, gerstnerCPU(eye[0], eye[2], simTime).y - eye[1]).toFixed(1) + ' m';
+    document.getElementById('stat-sun').textContent = config.sunElev.toFixed(0) + '°';
+    document.getElementById('stat-wave').textContent = Math.abs(wh).toFixed(2) + ' m';
+    document.getElementById('stat-wind').textContent = config.wind.toFixed(1);
+
+    requestAnimationFrame(render);
+  }
+
+  function sampleCanvas() {
+    gl.finish();
+    const w = canvas.width, h = canvas.height;
+    const px = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let sum = 0, maxL = 0, blue = 0, nonBlack = 0;
+    const n = w * h;
+    for (let i = 0; i < n; i++) {
+      const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+      const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      sum += l;
+      if (l > maxL) maxL = l;
+      if (l > 4) nonBlack++;
+      if (b > r && b > g) blue++;
+    }
+    return { meanLuma: sum / n, maxLuma: maxL, blueRatio: blue / n, nonBlackRatio: nonBlack / n };
+  }
+
+  function screenRay(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const u = (clientX - rect.left) / rect.width;
+    const v = 1 - (clientY - rect.top) / rect.height;
+    const eye = cameraEye();
+    const tgt = cameraTarget();
+    let fx = tgt[0] - eye[0], fy = tgt[1] - eye[1], fz = tgt[2] - eye[2];
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl; fy /= fl; fz /= fl;
+    let rx = fz, ry = 0, rz = -fx;
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    rx /= rl; rz /= rl;
+    const ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+    const aspect = canvas.clientWidth / Math.max(canvas.clientHeight, 1);
+    const fov = Math.tan(Math.PI / 6.2);
+    const ndcX = (u * 2 - 1) * aspect * fov;
+    const ndcY = (v * 2 - 1) * fov;
+    let dx = fx + rx * ndcX + ux * ndcY;
+    let dy = fy + ry * ndcX + uy * ndcY;
+    let dz = fz + rz * ndcX + uz * ndcY;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    return { ox: eye[0], oy: eye[1], oz: eye[2], dx: dx / dl, dy: dy / dl, dz: dz / dl };
+  }
+
+  function hitOcean(ray) {
+    if (Math.abs(ray.dy) < 1e-4) return null;
+    let t = -ray.oy / ray.dy;
+    if (t < 0) t = 8;
+    for (let i = 0; i < 6; i++) {
+      const x = ray.ox + ray.dx * t;
+      const z = ray.oz + ray.dz * t;
+      const y = gerstnerCPU(x, z, simTime).y;
+      const py = ray.oy + ray.dy * t;
+      t += (y - py) / (ray.dy || -0.2);
+    }
+    return { x: ray.ox + ray.dx * t, z: ray.oz + ray.dz * t };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    pointerMoved = 0;
+    lastX = e.clientX; lastY = e.clientY;
+    canvas.classList.add('dragging');
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    pointerMoved += Math.hypot(dx, dy);
+    lastX = e.clientX; lastY = e.clientY;
+    camera.yaw += dx * 0.005;
+      camera.pitch = Math.max(-1.25, Math.min(1.15, camera.pitch + dy * 0.004));
+    camera.yOverride = null;
+    camera.anim = null;
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    dragging = false;
+    canvas.classList.remove('dragging');
+    if (pointerMoved < 5) {
+      const ray = screenRay(e.clientX, e.clientY);
+      const hit = hitOcean(ray);
+      if (hit) addRipple(hit.x, hit.z, 1.25);
+    }
+  });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    camera.dist = Math.max(7, Math.min(58, camera.dist + e.deltaY * 0.02));
+  }, { passive: false });
+
+  document.getElementById('panel-toggle').addEventListener('click', () => {
+    const panel = document.getElementById('panel');
+    const collapsed = panel.classList.toggle('collapsed');
+    const btn = document.getElementById('panel-toggle');
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.textContent = collapsed ? '控制面板' : '收起面板';
+  });
+
+  function bindSlider(id, key, lbl, fmt) {
+    const el = document.getElementById(id);
+    const lab = document.getElementById(lbl);
+    const update = () => {
+      config[key] = parseFloat(el.value);
+      if (lab) lab.textContent = fmt(config[key]);
+    };
+    el.addEventListener('input', update);
+    update();
+  }
+  bindSlider('sun-slider', 'sunElev', 'lbl-sun', (v) => v.toFixed(0) + '°');
+  bindSlider('wind-slider', 'wind', 'lbl-wind', (v) => v.toFixed(1));
+  bindSlider('steep-slider', 'steepness', 'lbl-steep', (v) => v.toFixed(2));
+  bindSlider('clarity-slider', 'clarity', 'lbl-clarity', (v) => v.toFixed(2));
+  bindSlider('caustic-slider', 'causticStrength', 'lbl-caustic', (v) => v.toFixed(2));
+  bindSlider('scale-slider', 'resolutionScale', 'lbl-scale', (v) => v.toFixed(2));
+
+  document.querySelectorAll('#presets button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#presets button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      config.preset = btn.dataset.preset;
+      if (config.preset === 'sunset') config.sunElev = 11;
+      if (config.preset === 'noon') config.sunElev = 38;
+      if (config.preset === 'aurora') config.sunElev = -6;
+      document.getElementById('sun-slider').value = String(config.sunElev);
+      document.getElementById('lbl-sun').textContent = config.sunElev.toFixed(0) + '°';
+    });
+  });
+
+  document.getElementById('btn-dive').addEventListener('click', () => dive(true));
+  document.getElementById('btn-surface').addEventListener('click', () => dive(false));
+  document.getElementById('btn-pause').addEventListener('click', (e) => {
+    config.paused = !config.paused;
+    e.target.textContent = config.paused ? '继续' : '暂停';
+  });
+  document.getElementById('btn-slow').addEventListener('click', (e) => {
+    config.slowMo = !config.slowMo;
+    e.target.textContent = config.slowMo ? '常速' : '慢动作';
+  });
+  document.getElementById('btn-follow').addEventListener('click', (e) => {
+    config.followBuoy = !config.followBuoy;
+    e.target.textContent = config.followBuoy ? '自由视角' : '跟随浮标';
+  });
+
+  const api = {
+    ready: true,
+    config,
+    info: {
+      get waveCount() { return WAVE_COUNT; },
+      get hasFresnel() { return true; },
+      get hasFoam() { return true; },
+      get hasCaustics() { return true; },
+      get hasBuoy() { return true; },
+      get underwater() { return isUnderwater(); },
+      get rippleCount() { return packRipples().n; }
+    },
+    sampleCanvas,
+    addRipple,
+    dive: () => dive(true),
+    surface: () => dive(false),
+    gerstnerHeight: (x, z) => gerstnerCPU(x, z, simTime).y,
+    buoyState: () => ({ x: buoy.x, y: buoy.y, z: buoy.z, pitch: buoy.pitch, roll: buoy.roll })
+  };
+  Object.defineProperty(window, '__OCEAN_GL__', { value: api, writable: false });
+  window.OceanGL = api;
+
+  resize();
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>

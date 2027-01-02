@@ -1,0 +1,11 @@
+const fs = require("fs");
+const path = require("path");
+const htmlPath = path.join(__dirname, "index.html");
+const html = fs.readFileSync(htmlPath, "utf8");
+const start = html.indexOf("<script>");
+const end = html.lastIndexOf("</script>");
+if (start < 0 || end < 0) throw new Error("script not found");
+const js = html.slice(start + 8, end);
+const out = path.join(__dirname, "_check.js");
+fs.writeFileSync(out, js);
+console.log("extracted", js.length, "chars");

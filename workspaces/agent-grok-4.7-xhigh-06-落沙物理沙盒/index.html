@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>落沙元素沙盒</title>
+  <style>
+    :root {
+      --bg: #0b0d11;
+      --panel: #12161e;
+      --line: #2a3140;
+      --text: #e8edf5;
+      --muted: #8b95a8;
+      --accent: #d7b56d;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    #toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: center;
+      padding: 10px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+    #toolbar h1 {
+      margin: 0 8px 0 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+    }
+    .group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    button, .elem-btn {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: #1b2130;
+      color: var(--text);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover, .elem-btn:hover { border-color: #4a556c; }
+    .elem-btn.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent) inset;
+    }
+    .elem-btn .swatch {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    label.brush {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    input[type="range"] { width: 90px; }
+    #stats {
+      margin-left: auto;
+      display: flex;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    #stats strong { color: var(--text); font-weight: 600; }
+    #stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px;
+      min-height: 0;
+    }
+    canvas {
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: #080a0e;
+      border: 1px solid var(--line);
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="toolbar">
+      <h1>落沙元素沙盒</h1>
+      <div class="group" id="elements"></div>
+      <label class="brush">画笔
+        <input id="brush-size" type="range" min="1" max="16" value="3" />
+        <span id="brush-size-val">3</span>
+      </label>
+      <div class="group">
+        <button id="btn-pause" type="button">暂停</button>
+        <button id="btn-step" type="button">单步</button>
+        <button id="btn-clear" type="button">清空</button>
+      </div>
+      <div id="stats">
+        <span>粒子 <strong id="stat-particles">0</strong></span>
+        <span>FPS <strong id="stat-fps">0</strong></span>
+      </div>
+    </div>
+    <div id="stage">
+      <canvas id="view"></canvas>
+    </div>
+  </div>
+
+  <script id="sim-core">
+  (function (root) {
+    'use strict';
+
+    var E = {
+      EMPTY: 0,
+      SAND: 1,
+      WATER: 2,
+      STONE: 3,
+      WOOD: 4,
+      FIRE: 5,
+      STEAM: 6,
+      LAVA: 7,
+      ACID: 8,
+      GUNPOWDER: 9
+    };
+
+    var BASE_COLORS = {
+      0: [8, 10, 14],
+      1: [214, 176, 84],
+      2: [46, 118, 214],
+      3: [118, 124, 136],
+      4: [122, 78, 42],
+      5: [232, 96, 32],
+      6: [196, 206, 218],
+      7: [226, 74, 18],
+      8: [118, 214, 62],
+      9: [58, 58, 62]
+    };
+
+    function clamp(v, a, b) {
+      return v < a ? a : v > b ? b : v;
+    }
+
+    function FallingSandSim(opts) {
+      opts = opts || {};
+      this.WIDTH = opts.width || 480;
+      this.HEIGHT = opts.height || 300;
+      this.E = E;
+      this.usesImageData = true;
+      this.N = this.WIDTH * this.HEIGHT;
+      this.cells = new Uint8Array(this.N);
+      this.life = new Uint8Array(this.N);
+      this.shade = new Uint8Array(this.N);
+      this.moved = new Uint32Array(this.N);
+      this.frame = 1;
+      this.scanLeftToRight = true;
+      this.rngState = (opts.seed || 0x9e3779b9) >>> 0;
+      this.clear();
+    }
+
+    FallingSandSim.prototype.rand = function () {
+      var x = this.rngState;
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      this.rngState = x >>> 0;
+      return (this.rngState >>> 0) / 4294967296;
+    };
+
+    FallingSandSim.prototype.idx = function (x, y) {
+      return y * this.WIDTH + x;
+    };
+
+    FallingSandSim.prototype.inBounds = function (x, y) {
+      return x >= 0 && y >= 0 && x < this.WIDTH && y < this.HEIGHT;
+    };
+
+    FallingSandSim.prototype.clear = function () {
+      this.cells.fill(0);
+      this.life.fill(0);
+      this.shade.fill(0);
+      this.moved.fill(0);
+      this.frame = 1;
+      this.scanLeftToRight = true;
+      for (var i = 0; i < this.N; i++) this.shade[i] = (this.rand() * 256) | 0;
+    };
+
+    FallingSandSim.prototype.get = function (x, y) {
+      if (!this.inBounds(x, y)) return E.STONE;
+      return this.cells[this.idx(x, y)];
+    };
+
+    FallingSandSim.prototype.set = function (x, y, type) {
+      if (!this.inBounds(x, y)) return;
+      var i = this.idx(x, y);
+      this.cells[i] = type;
+      this.life[i] = this.defaultLife(type);
+      this.shade[i] = (this.rand() * 256) | 0;
+    };
+
+    FallingSandSim.prototype.defaultLife = function (type) {
+      if (type === E.FIRE) return 10 + ((this.rand() * 16) | 0);
+      if (type === E.STEAM) return 36 + ((this.rand() * 40) | 0);
+      if (type === E.WOOD) return 0;
+      if (type === E.LAVA) return 0;
+      return 0;
+    };
+
+    FallingSandSim.prototype.swap = function (x1, y1, x2, y2) {
+      var i = this.idx(x1, y1);
+      var j = this.idx(x2, y2);
+      var c = this.cells[i]; this.cells[i] = this.cells[j]; this.cells[j] = c;
+      var l = this.life[i]; this.life[i] = this.life[j]; this.life[j] = l;
+      var s = this.shade[i]; this.shade[i] = this.shade[j]; this.shade[j] = s;
+      this.moved[i] = this.frame;
+      this.moved[j] = this.frame;
+    };
+
+    FallingSandSim.prototype.isEmpty = function (x, y) {
+      return this.inBounds(x, y) && this.cells[this.idx(x, y)] === E.EMPTY;
+    };
+
+    FallingSandSim.prototype.tryMove = function (x, y, nx, ny) {
+      if (!this.isEmpty(nx, ny)) return false;
+      this.swap(x, y, nx, ny);
+      return true;
+    };
+
+    FallingSandSim.prototype.trySwapWith = function (x, y, nx, ny, a, b) {
+      if (!this.inBounds(nx, ny)) return false;
+      var t = this.cells[this.idx(nx, ny)];
+      if (t !== a && t !== b) return false;
+      this.swap(x, y, nx, ny);
+      return true;
+    };
+
+    FallingSandSim.prototype.forNeighbors = function (x, y, diag, fn) {
+      var dirs = diag
+        ? [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+        : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (var i = 0; i < dirs.length; i++) {
+        var nx = x + dirs[i][0];
+        var ny = y + dirs[i][1];
+        if (this.inBounds(nx, ny) && fn(nx, ny, this.cells[this.idx(nx, ny)])) return true;
+      }
+      return false;
+    };
+
+    FallingSandSim.prototype.hasNeighbor = function (x, y, type, diag) {
+      var found = false;
+      this.forNeighbors(x, y, diag, function (nx, ny, t) {
+        if (t === type) {
+          found = true;
+          return true;
+        }
+        return false;
+      });
+      return found;
+    };
+
+    FallingSandSim.prototype.updateSand = function (x, y) {
+      if (this.tryMove(x, y, x, y + 1)) return;
+      if (this.trySwapWith(x, y, x, y + 1, E.WATER, E.ACID)) return;
+      var dir = this.rand() < 0.5 ? -1 : 1;
+      if (this.tryMove(x, y, x + dir, y + 1)) return;
+      if (this.trySwapWith(x, y, x + dir, y + 1, E.WATER, E.ACID)) return;
+      if (this.tryMove(x, y, x - dir, y + 1)) return;
+      this.trySwapWith(x, y, x - dir, y + 1, E.WATER, E.ACID);
+    };
+
+    FallingSandSim.prototype.tryFlowSide = function (x, y, dir, maxDist) {
+      var last = 0;
+      for (var d = 1; d <= maxDist; d++) {
+        var nx = x + dir * d;
+        if (!this.isEmpty(nx, y)) break;
+        last = d;
+      }
+      if (last > 0) {
+        this.swap(x, y, x + dir * last, y);
+        return true;
+      }
+      return false;
+    };
+
+    FallingSandSim.prototype.updateLiquid = function (x, y, flow, viscous) {
+      if (viscous && this.rand() > 0.38) return;
+      if (this.tryMove(x, y, x, y + 1)) return;
+      var dir = this.rand() < 0.5 ? -1 : 1;
+      if (this.tryMove(x, y, x + dir, y + 1)) return;
+      if (this.tryMove(x, y, x - dir, y + 1)) return;
+      var prefer = this.scanLeftToRight ? -1 : 1;
+      if (this.rand() < 0.5) prefer = -prefer;
+      if (this.tryFlowSide(x, y, prefer, flow)) return;
+      this.tryFlowSide(x, y, -prefer, flow);
+    };
+
+    FallingSandSim.prototype.convert = function (x, y, type) {
+      if (!this.inBounds(x, y)) return;
+      var i = this.idx(x, y);
+      this.cells[i] = type;
+      this.life[i] = this.defaultLife(type);
+      this.shade[i] = (this.rand() * 256) | 0;
+      this.moved[i] = this.frame;
+    };
+
+    FallingSandSim.prototype.reactWaterFire = function (x, y) {
+      var self = this;
+      var hit = false;
+      this.forNeighbors(x, y, true, function (nx, ny, t) {
+        if (t === E.FIRE) {
+          self.convert(nx, ny, E.STEAM);
+          hit = true;
+        }
+        return false;
+      });
+      if (hit && this.rand() < 0.65) this.convert(x, y, E.STEAM);
+      return hit;
+    };
+
+    FallingSandSim.prototype.reactLavaWater = function (x, y) {
+      var self = this;
+      var hit = false;
+      this.forNeighbors(x, y, true, function (nx, ny, t) {
+        if (t === E.WATER) {
+          self.convert(nx, ny, E.STEAM);
+          hit = true;
+        } else if (t === E.EMPTY && self.rand() < 0.45) {
+          self.convert(nx, ny, E.STEAM);
+        }
+        return false;
+      });
+      if (hit) {
+        this.convert(x, y, E.STONE);
+        if (this.inBounds(x, y - 1) && this.isEmpty(x, y - 1)) this.convert(x, y - 1, E.STEAM);
+      }
+      return hit;
+    };
+
+    FallingSandSim.prototype.corrodeAround = function (x, y) {
+      var self = this;
+      var ate = false;
+      this.forNeighbors(x, y, false, function (nx, ny, t) {
+        if (t === E.STONE || t === E.EMPTY || t === E.ACID || t === E.WATER || t === E.STEAM || t === E.FIRE || t === E.LAVA) {
+          return false;
+        }
+        if (self.rand() < 0.28) {
+          self.convert(nx, ny, E.EMPTY);
+          ate = true;
+          return true;
+        }
+        return false;
+      });
+      if (ate) {
+        this.convert(x, y, E.EMPTY);
+        return true;
+      }
+      return false;
+    };
+
+    FallingSandSim.prototype.updateWater = function (x, y) {
+      if (this.reactWaterFire(x, y)) return;
+      this.updateLiquid(x, y, 4, false);
+    };
+
+    FallingSandSim.prototype.updateAcid = function (x, y) {
+      if (this.corrodeAround(x, y)) return;
+      this.updateLiquid(x, y, 3, false);
+    };
+
+    FallingSandSim.prototype.updateLava = function (x, y) {
+      if (this.reactLavaWater(x, y)) return;
+      var self = this;
+      this.forNeighbors(x, y, true, function (nx, ny, t) {
+        if (t === E.WOOD) {
+          var wi = self.idx(nx, ny);
+          self.life[wi] = Math.min(255, self.life[wi] + 3);
+        }
+        return false;
+      });
+      this.updateLiquid(x, y, 1, true);
+    };
+
+    FallingSandSim.prototype.updateWood = function (x, y) {
+      var burning = this.hasNeighbor(x, y, E.FIRE, true) || this.hasNeighbor(x, y, E.LAVA, true);
+      if (!burning) {
+        if (this.life[this.idx(x, y)] > 0 && this.rand() < 0.08) this.life[this.idx(x, y)]--;
+        return;
+      }
+      var i = this.idx(x, y);
+      this.life[i] = Math.min(255, this.life[i] + 1 + ((this.rand() * 2) | 0));
+      if (this.life[i] >= 8) {
+        this.convert(x, y, this.rand() < 0.72 ? E.FIRE : E.EMPTY);
+        if (this.inBounds(x, y - 1) && this.isEmpty(x, y - 1) && this.rand() < 0.55) {
+          this.convert(x, y - 1, E.FIRE);
+        }
+      } else if (this.rand() < 0.18 && this.inBounds(x, y - 1) && this.isEmpty(x, y - 1)) {
+        this.convert(x, y - 1, E.FIRE);
+      }
+    };
+
+    FallingSandSim.prototype.updateFire = function (x, y) {
+      if (this.hasNeighbor(x, y, E.WATER, true)) {
+        this.convert(x, y, E.STEAM);
+        return;
+      }
+      var i = this.idx(x, y);
+      if (this.life[i] > 0) this.life[i]--;
+      if (this.life[i] === 0) {
+        this.convert(x, y, this.rand() < 0.12 ? E.STEAM : E.EMPTY);
+        return;
+      }
+      var self = this;
+      this.forNeighbors(x, y, true, function (nx, ny, t) {
+        if (t === E.WOOD) {
+          var wi = self.idx(nx, ny);
+          self.life[wi] = Math.min(255, self.life[wi] + 2);
+        } else if (t === E.GUNPOWDER) {
+          self.explode(nx, ny);
+        }
+        return false;
+      });
+      if (this.cells[i] !== E.FIRE) return;
+      var dir = this.rand() < 0.5 ? -1 : 1;
+      var anchored = this.hasNeighbor(x, y, E.WOOD, true) || this.hasNeighbor(x, y, E.GUNPOWDER, true);
+      if (anchored && this.rand() < 0.72) return;
+      if (this.rand() < 0.38 && this.tryMove(x, y, x, y - 1)) return;
+      if (this.rand() < 0.45 && this.tryMove(x, y, x + dir, y - 1)) return;
+      if (this.rand() < 0.45 && this.tryMove(x, y, x - dir, y - 1)) return;
+      if (this.rand() < 0.22) this.tryMove(x, y, x + dir, y);
+    };
+
+    FallingSandSim.prototype.updateSteam = function (x, y) {
+      var i = this.idx(x, y);
+      if (this.life[i] > 0) this.life[i]--;
+      if (this.life[i] === 0) {
+        this.convert(x, y, this.rand() < 0.38 ? E.WATER : E.EMPTY);
+        return;
+      }
+      var dir = this.rand() < 0.5 ? -1 : 1;
+      if (this.tryMove(x, y, x, y - 1)) return;
+      if (this.tryMove(x, y, x + dir, y - 1)) return;
+      if (this.tryMove(x, y, x - dir, y - 1)) return;
+      if (this.rand() < 0.55) this.tryMove(x, y, x + dir, y);
+    };
+
+    FallingSandSim.prototype.explode = function (x, y) {
+      if (!this.inBounds(x, y) || this.cells[this.idx(x, y)] !== E.GUNPOWDER) return;
+      this.convert(x, y, E.FIRE);
+      var radius = 5;
+      var r2 = radius * radius;
+      for (var yy = y - radius; yy <= y + radius; yy++) {
+        for (var xx = x - radius; xx <= x + radius; xx++) {
+          if (!this.inBounds(xx, yy)) continue;
+          var dx = xx - x;
+          var dy = yy - y;
+          if (dx * dx + dy * dy > r2) continue;
+          var t = this.cells[this.idx(xx, yy)];
+          if (t === E.STONE) continue;
+          if (t === E.GUNPOWDER) {
+            this.convert(xx, yy, E.FIRE);
+            continue;
+          }
+          if (t === E.WATER) {
+            this.convert(xx, yy, E.STEAM);
+            continue;
+          }
+          if (t === E.EMPTY || t === E.WOOD || t === E.SAND || t === E.FIRE || t === E.STEAM) {
+            if (this.rand() < 0.72) this.convert(xx, yy, E.FIRE);
+            else if (t !== E.EMPTY && this.rand() < 0.35) this.convert(xx, yy, E.EMPTY);
+          }
+        }
+      }
+    };
+
+    FallingSandSim.prototype.updateGunpowder = function (x, y) {
+      if (this.hasNeighbor(x, y, E.FIRE, true) || this.hasNeighbor(x, y, E.LAVA, true)) {
+        this.explode(x, y);
+        return;
+      }
+      this.updateSand(x, y);
+    };
+
+    FallingSandSim.prototype.updateCell = function (x, y) {
+      var i = this.idx(x, y);
+      if (this.moved[i] === this.frame) return;
+      var t = this.cells[i];
+      if (t === E.EMPTY || t === E.STONE) return;
+      if (t === E.SAND) this.updateSand(x, y);
+      else if (t === E.WATER) this.updateWater(x, y);
+      else if (t === E.WOOD) this.updateWood(x, y);
+      else if (t === E.FIRE) this.updateFire(x, y);
+      else if (t === E.STEAM) this.updateSteam(x, y);
+      else if (t === E.LAVA) this.updateLava(x, y);
+      else if (t === E.ACID) this.updateAcid(x, y);
+      else if (t === E.GUNPOWDER) this.updateGunpowder(x, y);
+    };
+
+    FallingSandSim.prototype.step = function (n) {
+      n = n == null ? 1 : n;
+      for (var s = 0; s < n; s++) {
+        this.scanLeftToRight = !this.scanLeftToRight;
+        var y, x;
+        for (y = this.HEIGHT - 1; y >= 0; y--) {
+          if (this.scanLeftToRight) {
+            for (x = 0; x < this.WIDTH; x++) this.updateCell(x, y);
+          } else {
+            for (x = this.WIDTH - 1; x >= 0; x--) this.updateCell(x, y);
+          }
+        }
+        this.frame++;
+        if (this.frame === 0xffffffff) {
+          this.moved.fill(0);
+          this.frame = 1;
+        }
+      }
+    };
+
+    FallingSandSim.prototype.colorOf = function (type, shade, life) {
+      if (type === E.EMPTY) return [8, 10, 14];
+      var base = BASE_COLORS[type] || BASE_COLORS[0];
+      var n = (shade - 128) / 128;
+      var r = base[0] + n * 18;
+      var g = base[1] + n * 14;
+      var b = base[2] + n * 12;
+      var h = ((shade * 13) % 17) - 8;
+      if (type === E.SAND) {
+        r += n * 16 + h;
+        g += n * 10 - h * 0.4;
+        b += n * 4;
+      } else if (type === E.WATER) {
+        r += h * 0.3;
+        b += n * 18;
+        g += n * 10 + h * 0.5;
+      } else if (type === E.FIRE) {
+        var heat = life / 26;
+        r = 255;
+        g = 80 + heat * 140 + n * 20;
+        b = 20 + heat * 40;
+      } else if (type === E.LAVA) {
+        r = 220 + n * 20;
+        g = 60 + ((shade >> 3) & 31);
+        b = 12;
+      } else if (type === E.STEAM) {
+        r = 180 + n * 20;
+        g = 190 + n * 18;
+        b = 205 + n * 16;
+      }
+      return [clamp(r, 0, 255) | 0, clamp(g, 0, 255) | 0, clamp(b, 0, 255) | 0];
+    };
+
+    FallingSandSim.prototype.createImageBuffer = function () {
+      return {
+        width: this.WIDTH,
+        height: this.HEIGHT,
+        data: new Uint8ClampedArray(this.N * 4)
+      };
+    };
+
+    FallingSandSim.prototype.render = function (img) {
+      var data = img.data;
+      for (var i = 0; i < this.N; i++) {
+        var c = this.colorOf(this.cells[i], this.shade[i], this.life[i]);
+        var p = i * 4;
+        data[p] = c[0];
+        data[p + 1] = c[1];
+        data[p + 2] = c[2];
+        data[p + 3] = 255;
+      }
+    };
+
+    FallingSandSim.prototype.countType = function (type) {
+      var n = 0;
+      for (var i = 0; i < this.N; i++) if (this.cells[i] === type) n++;
+      return n;
+    };
+
+    FallingSandSim.prototype.countNonEmpty = function () {
+      var n = 0;
+      for (var i = 0; i < this.N; i++) if (this.cells[i] !== E.EMPTY) n++;
+      return n;
+    };
+
+    FallingSandSim.prototype.findFirst = function (type) {
+      for (var y = 0; y < this.HEIGHT; y++) {
+        for (var x = 0; x < this.WIDTH; x++) {
+          if (this.cells[this.idx(x, y)] === type) return { x: x, y: y };
+        }
+      }
+      return null;
+    };
+
+    FallingSandSim.prototype.getScanLeftToRight = function () {
+      return this.scanLeftToRight;
+    };
+
+    FallingSandSim.prototype.paintDisk = function (cx, cy, radius, type) {
+      var r = Math.max(1, radius | 0);
+      var r2 = r * r;
+      for (var y = cy - r; y <= cy + r; y++) {
+        for (var x = cx - r; x <= cx + r; x++) {
+          var dx = x - cx;
+          var dy = y - cy;
+          if (dx * dx + dy * dy <= r2) this.set(x, y, type);
+        }
+      }
+    };
+
+    FallingSandSim.prototype.paintLine = function (x0, y0, x1, y1, radius, type) {
+      x0 |= 0; y0 |= 0; x1 |= 0; y1 |= 0;
+      var dx = Math.abs(x1 - x0);
+      var dy = Math.abs(y1 - y0);
+      var sx = x0 < x1 ? 1 : -1;
+      var sy = y0 < y1 ? 1 : -1;
+      var err = dx - dy;
+      while (true) {
+        this.paintDisk(x0, y0, radius, type);
+        if (x0 === x1 && y0 === y1) break;
+        var e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx) { err += dx; y0 += sy; }
+      }
+    };
+
+    function create(opts) {
+      return new FallingSandSim(opts);
+    }
+
+    root.FallingSand = {
+      E: E,
+      create: create
+    };
+  })(typeof window !== 'undefined' ? window : globalThis);
+  </script>
+
+  <script id="sim-ui">
+  (function () {
+    'use strict';
+
+    var canvas = document.getElementById('view');
+    var ctx = canvas.getContext('2d', { alpha: false });
+    var sim = window.FallingSand.create();
+    canvas.width = sim.WIDTH;
+    canvas.height = sim.HEIGHT;
+    var image = ctx.createImageData(sim.WIDTH, sim.HEIGHT);
+
+    function fitCanvas() {
+      var stage = document.getElementById('stage');
+      var sw = Math.max(1, stage.clientWidth - 16);
+      var sh = Math.max(1, stage.clientHeight - 16);
+      var scale = Math.min(sw / sim.WIDTH, sh / sim.HEIGHT);
+      canvas.style.width = Math.floor(sim.WIDTH * scale) + 'px';
+      canvas.style.height = Math.floor(sim.HEIGHT * scale) + 'px';
+    }
+    window.addEventListener('resize', fitCanvas);
+    fitCanvas();
+
+    var selected = sim.E.SAND;
+    var brush = 3;
+    var paused = false;
+    var drawing = false;
+    var lastX = 0;
+    var lastY = 0;
+    var frames = 0;
+    var fps = 0;
+    var lastFpsTs = performance.now();
+
+    var palette = [
+      { id: sim.E.SAND, name: '沙子', color: '#d6b054' },
+      { id: sim.E.WATER, name: '水', color: '#2e76d6' },
+      { id: sim.E.STONE, name: '石头', color: '#767c88' },
+      { id: sim.E.WOOD, name: '木头', color: '#7a4e2a' },
+      { id: sim.E.FIRE, name: '火', color: '#e86020' },
+      { id: sim.E.STEAM, name: '蒸汽', color: '#c4ceda' },
+      { id: sim.E.LAVA, name: '岩浆', color: '#e24a12' },
+      { id: sim.E.ACID, name: '酸液', color: '#76d63e' },
+      { id: sim.E.GUNPOWDER, name: '火药', color: '#3a3a3e' },
+      { id: sim.E.EMPTY, name: '橡皮擦', color: '#0b0d11' }
+    ];
+
+    var elementsEl = document.getElementById('elements');
+    palette.forEach(function (item) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'elem-btn' + (item.id === selected ? ' active' : '');
+      btn.dataset.type = String(item.id);
+      btn.innerHTML = '<span class="swatch" style="background:' + item.color + '"></span>' + item.name;
+      btn.addEventListener('click', function () {
+        selected = item.id;
+        Array.prototype.forEach.call(elementsEl.children, function (el) {
+          el.classList.toggle('active', el === btn);
+        });
+      });
+      elementsEl.appendChild(btn);
+    });
+
+    var brushInput = document.getElementById('brush-size');
+    var brushVal = document.getElementById('brush-size-val');
+    brushInput.addEventListener('input', function () {
+      brush = Number(brushInput.value) || 1;
+      brushVal.textContent = String(brush);
+    });
+
+    document.getElementById('btn-pause').addEventListener('click', function () {
+      paused = !paused;
+      this.textContent = paused ? '继续' : '暂停';
+    });
+    document.getElementById('btn-step').addEventListener('click', function () {
+      paused = true;
+      document.getElementById('btn-pause').textContent = '继续';
+      sim.step(1);
+      draw();
+    });
+    document.getElementById('btn-clear').addEventListener('click', function () {
+      sim.clear();
+      draw();
+    });
+
+    function eventToCell(ev) {
+      var rect = canvas.getBoundingClientRect();
+      var src = ev.touches && ev.touches[0] ? ev.touches[0] : ev;
+      var x = ((src.clientX - rect.left) / rect.width) * sim.WIDTH;
+      var y = ((src.clientY - rect.top) / rect.height) * sim.HEIGHT;
+      return { x: x | 0, y: y | 0 };
+    }
+
+    function paintAt(x, y, interpolate) {
+      if (interpolate) sim.paintLine(lastX, lastY, x, y, brush, selected);
+      else sim.paintDisk(x, y, brush, selected);
+      lastX = x;
+      lastY = y;
+    }
+
+    function onDown(ev) {
+      if (ev.button != null && ev.button !== 0) return;
+      ev.preventDefault();
+      drawing = true;
+      var p = eventToCell(ev);
+      paintAt(p.x, p.y, false);
+      draw();
+    }
+    function onMove(ev) {
+      if (!drawing) return;
+      ev.preventDefault();
+      var p = eventToCell(ev);
+      paintAt(p.x, p.y, true);
+      draw();
+    }
+    function onUp() { drawing = false; }
+
+    canvas.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    canvas.addEventListener('touchstart', onDown, { passive: false });
+    canvas.addEventListener('touchmove', onMove, { passive: false });
+    canvas.addEventListener('touchend', onUp);
+
+    function draw() {
+      sim.render(image);
+      ctx.putImageData(image, 0, 0);
+      document.getElementById('stat-particles').textContent = String(sim.countNonEmpty());
+      document.getElementById('stat-fps').textContent = String(fps);
+    }
+
+    function loop(ts) {
+      if (!paused) sim.step(1);
+      frames++;
+      if (ts - lastFpsTs >= 400) {
+        fps = Math.round((frames * 1000) / (ts - lastFpsTs));
+        frames = 0;
+        lastFpsTs = ts;
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    window.__SIM_TEST__ = {
+      WIDTH: sim.WIDTH,
+      HEIGHT: sim.HEIGHT,
+      E: sim.E,
+      usesImageData: true,
+      reset: function () { sim.clear(); },
+      clear: function () { sim.clear(); },
+      set: function (x, y, t) { sim.set(x, y, t); },
+      get: function (x, y) { return sim.get(x, y); },
+      step: function (n) { sim.step(n); },
+      countType: function (t) { return sim.countType(t); },
+      countNonEmpty: function () { return sim.countNonEmpty(); },
+      findFirst: function (t) { return sim.findFirst(t); },
+      pause: function () { paused = true; },
+      resume: function () { paused = false; },
+      singleStep: function () { sim.step(1); draw(); },
+      paintLine: function (x0, y0, x1, y1, r, t) { sim.paintLine(x0, y0, x1, y1, r, t); },
+      getScanLeftToRight: function () { return sim.getScanLeftToRight(); }
+    };
+
+    draw();
+    requestAnimationFrame(loop);
+  })();
+  </script>
+</body>
+</html>
