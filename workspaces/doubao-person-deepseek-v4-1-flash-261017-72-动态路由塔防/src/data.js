@@ -1,0 +1,263 @@
+// 《网络安全攻防战》核心数据定义 —— 地图、塔、敌人、道具、波次与图鉴
+// 所有尺寸中的“格”均指地图逻辑格；渲染与判定统一使用 TILE 换算到世界坐标。
+
+export const TILE = 1.6;
+export const GRID_COST_OLD = 1.65; // 旧协议链路在寻路中的权重（实际移速见 OLD_SPEED_FACTOR）
+export const OLD_SPEED_FACTOR = 0.62;
+export const NODE_RECLAIM_CD = 12; // 节点恢复直通后再次隔离的冷却（秒）
+
+export const ENTRANCE_ORDER = ['A', 'B', 'C'];
+export const ROUTE_COLORS = {
+  A: '#3fe3ff',
+  B: '#ffb454',
+  C: '#ff67cf',
+};
+
+export const PALETTES = {
+  1: {
+    key: 'enterprise',
+    name: '企业内网',
+    bgTop: '#030b16',
+    bgBottom: '#07182a',
+    fog: '#071726',
+    accent: '#39dcff',
+    accent2: '#3dffb5',
+    warn: '#ffb347',
+    enemy: '#ff5277',
+    link: '#16405a',
+    linkGlow: '#33d8ff',
+    platform: '#0f5261',
+    platformTop: '#177383',
+    node: '#35e7d1',
+    oldLink: '#a7793b',
+    oldGlow: '#ffc466',
+    keyLight: [0.78, 0.9, 1.0],
+    pointA: [0.2, 0.85, 1.0],
+    pointB: [0.2, 0.95, 0.65],
+    sun: [-0.42, 0.82, 0.38],
+  },
+  2: {
+    key: 'backbone',
+    name: '跨网骨干',
+    bgTop: '#0b0618',
+    bgBottom: '#170b2b',
+    fog: '#130a25',
+    accent: '#ff8a4c',
+    accent2: '#a985ff',
+    warn: '#ffd166',
+    enemy: '#ff4c8a',
+    link: '#33234f',
+    linkGlow: '#ff975a',
+    platform: '#47306b',
+    platformTop: '#634391',
+    node: '#ffc066',
+    oldLink: '#9d5b3b',
+    oldGlow: '#ffbd6b',
+    keyLight: [1.0, 0.86, 0.74],
+    pointA: [1.0, 0.48, 0.24],
+    pointB: [0.62, 0.42, 1.0],
+    sun: [0.36, 0.8, 0.46],
+  },
+  3: {
+    key: 'airgap',
+    name: '工控气隙',
+    bgTop: '#0d0b06',
+    bgBottom: '#1b1409',
+    fog: '#171106',
+    accent: '#ffc14d',
+    accent2: '#ff6b3d',
+    warn: '#ff5a36',
+    enemy: '#ff445e',
+    link: '#453b28',
+    linkGlow: '#ffc04f',
+    platform: '#5b4a29',
+    platformTop: '#7d6638',
+    node: '#ffd166',
+    oldLink: '#8f5f2f',
+    oldGlow: '#ffb357',
+    keyLight: [1.0, 0.86, 0.62],
+    pointA: [1.0, 0.67, 0.24],
+    pointB: [1.0, 0.34, 0.18],
+    sun: [-0.3, 0.84, -0.36],
+  },
+};
+
+// ---------------------------------------------------------------------------
+// 地图：15 x 9 字符网格
+// '#' 障碍  '.' 设备平台  '-' 链路  'o' 旧链路
+// 'A' 'B' 'C' 入口  'X' 'Y' 出口  '1'-'6' 交换节点
+// ---------------------------------------------------------------------------
+export const MAP_DEFS = [
+  {
+    id: 'map-1',
+    index: 1,
+    name: '分段内网',
+    shortName: '分段内网',
+    network: '企业内网',
+    tagline: 'DMZ 互联 · 旧系统网段 · 灾备环',
+    description:
+      '门户网站与邮件网关接入 DMZ，核心数据库位于南端。办公网段、旧系统网段与灾备环交织成多条可改道通路。',
+    briefing:
+      '隔离西边界节点，A 入口会折向 DMZ 互联，与 B 汇流；隔离核心前节点，流量会被推向两侧外环。',
+    difficulty: '入门',
+    difficultyValue: 1,
+    waves: 14,
+    theme: 1,
+    startCompute: 300,
+    startIntel: 70,
+    layout: [
+      '---------------',
+      'A--1###-##-3--B',
+      '###-###2----###',
+      '#..-...-...-..#',
+      '#..-...-----..#',
+      '#.-4---5-----.#',
+      '#.-....-...--.#',
+      '#.-----6-----.#',
+      '#.oooooX-----.#',
+    ],
+    nodeNames: {
+      1: '西边界节点',
+      2: 'DMZ 互联节点',
+      3: '办公汇聚节点',
+      4: '旧系统网段节点',
+      5: '灾备环节点',
+      6: '核心前节点',
+    },
+    entranceNames: { A: '门户网站', B: '邮件网关' },
+    exitNames: { X: '核心数据库' },
+    boss: 'wanKui',
+    ambient: '园区机房风道与低频服务器嗡鸣',
+    demoRun: 'demo-1',
+  },
+  {
+    id: 'map-2',
+    index: 2,
+    name: '骨干流域',
+    shortName: '骨干流域',
+    network: '跨网专线与双活数据中心',
+    tagline: '公网横贯 · 专线隧道 · 双活数据中心',
+    description:
+      '互联网、分支专线与云端互联分别从三侧接入，X、Y 两座数据中心互为备份。分支与云端流量平时经旧专线汇流至 Y。',
+    briefing:
+      '隔离旧专线汇聚节点，B、C 流量会被导向数据中心 X；隔离双活分流节点也会让两路流量改投 X，改变与 A 的交战分布。',
+    difficulty: '进阶',
+    difficultyValue: 2,
+    waves: 15,
+    theme: 2,
+    startCompute: 330,
+    startIntel: 80,
+    layout: [
+      '---------------',
+      'A-1-.-C..--5--B',
+      '#..-.-3#.-....#',
+      '#..-.--4--....#',
+      '#..2.-#o#.....#',
+      '#..-.-#o#.....#',
+      '#..-.-#6Y.....#',
+      '#..---........#',
+      '#..X..........#',
+    ],
+    nodeNames: {
+      1: '互联网入口节点',
+      2: '公网横贯节点',
+      3: '分支专线节点',
+      4: '旧专线汇聚节点',
+      5: '云端接入节点',
+      6: '双活分流节点',
+    },
+    entranceNames: { A: '互联网', B: '云端互联', C: '分支专线' },
+    exitNames: { X: '数据中心 X', Y: '数据中心 Y' },
+    boss: 'mirage',
+    ambient: '骨干河道一般的低频脉冲与光纤啸鸣',
+    demoRun: 'demo-2',
+  },
+  {
+    id: 'map-3',
+    index: 3,
+    name: '气隙深层',
+    shortName: '气隙深层',
+    network: '工控网络',
+    tagline: '中央气隙 · 运维环 · 老工控总线',
+    description:
+      '运维跳板机、办公网下行与供应商远程维护围绕中央气隙接入。过程控制核心 X 与安全联锁核心 Y 分居两侧，靠狭窄通道与老总线相连。',
+    briefing:
+      '隔离气隙南桥节点会同时改变 B 与 A 的路线，把流量推向两侧狭窄通道；气隙北桥则牵动办公下行与东侧运维环。',
+    difficulty: '高危',
+    difficultyValue: 3,
+    waves: 16,
+    theme: 3,
+    startCompute: 350,
+    startIntel: 85,
+    layout: [
+      '----oooB#......',
+      'A---1o#-o#3---C',
+      '#...-##5oo-...-',
+      '#...-##o##-...o',
+      '#...-##o##4...-',
+      '#...-##6##---o-',
+      '#...2------....',
+      '#..--.....---.#',
+      '#..X........Y.#',
+    ],
+    nodeNames: {
+      1: '运维环西节点',
+      2: '运维环南节点',
+      3: '运维环东节点',
+      4: '东通道闸节点',
+      5: '气隙北桥节点',
+      6: '气隙南桥节点',
+    },
+    entranceNames: { A: '运维跳板机', B: '办公网下行', C: '供应商远程维护' },
+    exitNames: { X: '过程控制核心', Y: '安全联锁核心' },
+    boss: 'zheYing',
+    ambient: '工控机柜散热、气隙放电与机械臂低鸣',
+    demoRun: 'demo-3',
+  },
+];
+
+// 地形与节点展示说明
+export const TERRAIN_DEFS = {
+  link: {
+    name: '链路',
+    icon: 'link',
+    deploy: '防火墙、蜜罐',
+    description: '恶意程序与正常业务流量经过的道路。防火墙和蜜罐部署在链路上时阻挡/诱敌，但不截断道路本身。',
+  },
+  platform: {
+    name: '设备平台',
+    icon: 'platform',
+    deploy: '拦截器、沙箱、修复进程',
+    description: '高于链路表面的设备平台，与链路有高低差；敌人不可通行，也不能在其上放置阻挡类设备。',
+  },
+  obstacle: {
+    name: '障碍',
+    icon: 'obstacle',
+    deploy: '不可部署',
+    description: '数据设施、公网流、气隙等不可通行的环境设施，敌人与设备都无法进入。',
+  },
+  node: {
+    name: '交换节点',
+    icon: 'node',
+    deploy: '防火墙、网闸、应急隔离器',
+    description: '链路交汇处的交换设备。部署防火墙/网闸或投放应急隔离器会隔离节点，使其暂时不可通行；解除或设备被毁后旁路直通。',
+  },
+  old: {
+    name: '旧链路',
+    icon: 'old',
+    deploy: '防火墙、蜜罐',
+    description: '保留旧协议的链路。地面敌人经过时减速，伪装的木马会在此显形；寻路也会因速度较慢而倾向于绕开。',
+  },
+  entrance: {
+    name: '入口',
+    icon: 'entrance',
+    deploy: '不可部署',
+    description: '恶意流量的接入点。不同入口的路线在场上用不同颜色标记。',
+  },
+  exit: {
+    name: '出口 / 核心',
+    icon: 'exit',
+    deploy: '不可部署',
+    description: '敌人到达出口会削减中枢完整度。任何改道都必须保证所有入口与场上地面敌人仍有路可走。',
+  },
+};

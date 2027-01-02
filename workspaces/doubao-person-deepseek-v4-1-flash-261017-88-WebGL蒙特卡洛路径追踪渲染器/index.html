@@ -1,0 +1,3575 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#08090b">
+<meta name="description" content="基于原生 WebGL2/WebGL1 的实时蒙特卡洛全局光照路径追踪渲染器：Cornell Box、物理材质、薄透镜景深与 ACES 电影级色调映射。">
+<title>康奈尔盒 · 蒙特卡洛路径追踪渲染器</title>
+<style>
+/* ============================================================
+   设计令牌与基础重置
+   ============================================================ */
+:root {
+  color-scheme: dark;
+  --bg: #08090b;
+  --bg-elev: #0d0f13;
+  --panel: #101216;
+  --panel-soft: #14171c;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --text: #f2efe9;
+  --text-dim: #a7a8ad;
+  --text-muted: #6e7179;
+  --amber: #ffb45e;
+  --amber-strong: #ff9845;
+  --amber-soft: rgba(255, 180, 94, 0.14);
+  --red: #ff5b4a;
+  --green: #59d79a;
+  --cyan: #7bd7ff;
+  --console-w: 376px;
+  --radius-lg: 20px;
+  --radius-md: 12px;
+  --radius-sm: 8px;
+  --font-ui: "Inter", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Code", "Consolas", "Liberation Mono", monospace;
+  --ease: cubic-bezier(0.22, 0.8, 0.26, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+}
+
+button, input, output { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+[hidden] { display: none !important; }
+::selection { background: rgba(255, 180, 94, 0.28); color: #fff; }
+
+/* ============================================================
+   应用骨架：渲染舞台 + 可折叠控制台
+   ============================================================ */
+.app {
+  display: flex;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  background:
+    radial-gradient(1100px 760px at 24% 18%, rgba(89, 60, 42, 0.16), transparent 65%),
+    radial-gradient(900px 700px at 88% 92%, rgba(32, 62, 58, 0.15), transparent 64%),
+    var(--bg);
+  position: relative;
+  isolation: isolate;
+}
+
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px;
+  display: flex;
+}
+
+.viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: #050607;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 34px 80px -30px rgba(0, 0, 0, 0.95),
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas-wrap {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 46%, #161412 0%, #0a0b0d 58%, #050607 100%);
+}
+
+#glCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+}
+#glCanvas.is-dragging { cursor: grabbing; }
+
+.viewport-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(4, 5, 6, 0.68) 0%, rgba(4, 5, 6, 0.16) 17%, transparent 34%, transparent 70%, rgba(4, 5, 6, 0.56) 100%),
+    radial-gradient(115% 105% at 50% 48%, transparent 56%, rgba(3, 4, 5, 0.52) 100%);
+  z-index: 2;
+}
+
+.viewfinder-corners {
+  position: absolute;
+  inset: 14px;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0.68;
+}
+.viewfinder-corners i {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: rgba(255, 255, 255, 0.42);
+  border-style: solid;
+  border-width: 0;
+}
+.viewfinder-corners i:nth-child(1) { top: 0; left: 0; border-top-width: 1px; border-left-width: 1px; border-top-left-radius: 4px; }
+.viewfinder-corners i:nth-child(2) { top: 0; right: 0; border-top-width: 1px; border-right-width: 1px; border-top-right-radius: 4px; }
+.viewfinder-corners i:nth-child(3) { bottom: 0; left: 0; border-bottom-width: 1px; border-left-width: 1px; border-bottom-left-radius: 4px; }
+.viewfinder-corners i:nth-child(4) { bottom: 0; right: 0; border-bottom-width: 1px; border-right-width: 1px; border-bottom-right-radius: 4px; }
+
+/* ============================================================
+   舞台叠层：品牌、实时统计、状态与提示
+   ============================================================ */
+.topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 26px 28px 0;
+  pointer-events: none;
+}
+
+.brand {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  position: relative;
+  flex: 0 0 auto;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.02)),
+    #131518;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 26px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+.brand-mark::before {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: conic-gradient(from 210deg, var(--red) 0 25%, #f4e8d8 0 50%, var(--green) 0 75%, #1b1e24 0);
+  box-shadow: inset 0 0 0 2px rgba(7, 8, 10, 0.72);
+  filter: saturate(1.05);
+}
+.brand-mark::after {
+  content: "";
+  position: absolute;
+  inset: 13px;
+  border-radius: 50%;
+  background: #0b0c0e;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24), 0 0 12px rgba(255, 180, 94, 0.42);
+}
+.brand-copy { min-width: 0; }
+.brand-title-row { display: flex; align-items: center; gap: 9px; }
+.brand h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.19em;
+  line-height: 1.15;
+  white-space: nowrap;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.55);
+}
+.brand h1 em { font-style: normal; color: var(--amber); font-weight: 600; }
+.version-chip {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 2px 6px;
+  background: rgba(10, 11, 13, 0.4);
+}
+.brand-sub {
+  margin: 5px 0 0;
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  color: rgba(239, 235, 227, 0.66);
+  white-space: nowrap;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.65);
+}
+.engine-pill {
+  margin-top: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(8, 9, 11, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: rgba(242, 239, 233, 0.8);
+}
+.engine-pill.is-warn { border-color: rgba(255, 180, 94, 0.4); color: #ffd9ae; }
+.engine-pill.is-error { border-color: rgba(255, 91, 74, 0.45); color: #ffb3a9; }
+.engine-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px rgba(255, 180, 94, 0.14), 0 0 10px rgba(255, 180, 94, 0.65);
+  flex: 0 0 auto;
+  animation: ledPulse 2.4s ease-in-out infinite;
+}
+.engine-pill.is-ok .engine-led { background: var(--green); box-shadow: 0 0 0 3px rgba(89, 215, 154, 0.13), 0 0 10px rgba(89, 215, 154, 0.6); }
+.engine-pill.is-warn .engine-led { background: var(--amber); }
+.engine-pill.is-error .engine-led { background: var(--red); box-shadow: 0 0 0 3px rgba(255, 91, 74, 0.14); animation: none; }
+@keyframes ledPulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+
+.hud {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  pointer-events: auto;
+  flex: 0 0 auto;
+}
+.stat {
+  min-width: 88px;
+  padding: 9px 12px 8px;
+  border-radius: 11px;
+  background: rgba(9, 10, 12, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.105);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.stat-k {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  color: rgba(242, 239, 233, 0.5);
+  margin-bottom: 3px;
+}
+.stat-v { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.stat-v strong {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.stat-v .unit { font-family: var(--font-mono); font-size: 8.5px; color: var(--text-muted); letter-spacing: 0.04em; }
+.stat-spp strong { color: var(--amber); }
+.stat-res strong { font-size: 14px; letter-spacing: -0.01em; color: #f4f0e8; }
+.stat-fps strong { color: #f4f0e8; }
+
+.stage-bottom {
+  position: absolute;
+  left: 28px;
+  right: 28px;
+  bottom: 24px;
+  z-index: 5;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  pointer-events: none;
+}
+
+.render-status {
+  width: min(300px, 46vw);
+  padding: 12px 14px 11px;
+  border-radius: 12px;
+  background: rgba(8, 9, 11, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.25);
+  pointer-events: auto;
+}
+.status-head { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: #f2efe9; }
+.status-head #statusMeta { margin-left: auto; font-family: var(--font-mono); font-size: 9.5px; color: rgba(242, 239, 233, 0.55); white-space: nowrap; }
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 4px rgba(89, 215, 154, 0.12), 0 0 11px rgba(89, 215, 154, 0.65);
+  animation: livePulse 1.6s ease-in-out infinite;
+  flex: 0 0 auto;
+}
+.is-paused .live-dot { background: var(--amber); box-shadow: 0 0 0 4px rgba(255, 180, 94, 0.12); animation: none; }
+.is-done .live-dot { background: var(--cyan); box-shadow: 0 0 0 4px rgba(123, 215, 255, 0.12); animation: none; }
+@keyframes livePulse { 0%, 100% { opacity: 0.55; transform: scale(0.88); } 50% { opacity: 1; transform: scale(1); } }
+.progress {
+  height: 3px;
+  margin-top: 10px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.progress i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--red) 0%, var(--amber) 48%, var(--green) 100%);
+  box-shadow: 0 0 12px rgba(255, 180, 94, 0.5);
+  transition: width 0.24s linear;
+}
+.progress-foot {
+  margin-top: 6px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  color: rgba(242, 239, 233, 0.42);
+}
+
+.gesture-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 56%;
+}
+.gesture-hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(8, 9, 11, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 10px;
+  color: rgba(242, 239, 233, 0.68);
+  white-space: nowrap;
+}
+.gesture-hint svg { width: 12px; height: 12px; opacity: 0.75; }
+.gesture-hint kbd {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(242, 239, 233, 0.82);
+}
+
+.panel-expand {
+  position: absolute;
+  top: 50%;
+  right: 18px;
+  z-index: 14;
+  transform: translate(12px, -50%);
+  opacity: 0;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  color: #f4f0e8;
+  background: rgba(12, 14, 18, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  transition: opacity 0.25s ease, transform 0.25s var(--ease), background 0.2s ease;
+}
+.panel-expand:hover { background: rgba(22, 25, 31, 0.94); transform: translate(0, -50%); }
+.panel-expand svg { width: 15px; height: 15px; color: var(--amber); }
+.app.panel-collapsed .panel-expand { opacity: 1; pointer-events: auto; transform: translate(0, -50%); }
+
+/* 启动与错误覆盖层 */
+.boot-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 13px;
+  background:
+    radial-gradient(circle at 50% 44%, rgba(255, 172, 90, 0.09), transparent 40%),
+    #060708;
+  color: var(--text);
+  text-align: center;
+  padding: 24px;
+}
+.boot-screen.is-hidden { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 0.45s ease, visibility 0s linear 0.45s; }
+.boot-orbit {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  position: relative;
+}
+.boot-orbit::before, .boot-orbit::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  border-top-color: var(--amber);
+  animation: orbit 1.15s linear infinite;
+}
+.boot-orbit::after { inset: 7px; border-top-color: var(--green); animation-duration: 0.8s; animation-direction: reverse; }
+@keyframes orbit { to { transform: rotate(360deg); } }
+.boot-screen strong { font-size: 12.5px; font-weight: 550; letter-spacing: 0.08em; }
+.boot-screen span { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.08em; color: var(--text-muted); }
+
+.error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(5, 6, 8, 0.78);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.error-card {
+  width: min(470px, 100%);
+  padding: 26px 26px 22px;
+  border-radius: 18px;
+  background: #111318;
+  border: 1px solid rgba(255, 91, 74, 0.28);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
+}
+.error-icon {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: rgba(255, 91, 74, 0.13);
+  border: 1px solid rgba(255, 91, 74, 0.3);
+  color: #ff8b7e;
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+.eyebrow {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.18em;
+  color: var(--text-muted);
+}
+.error-card h2 { margin: 8px 0 8px; font-size: 19px; letter-spacing: -0.01em; }
+.error-card p { margin: 0; color: var(--text-dim); font-size: 12.5px; line-height: 1.7; }
+.error-card details { margin-top: 14px; padding: 10px 12px; border-radius: 9px; background: #0a0c0f; border: 1px solid var(--line); }
+.error-card summary { cursor: pointer; font-size: 11px; color: var(--text-dim); }
+.error-card pre { margin: 8px 0 0; max-height: 130px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: 10px; color: #d6a49c; }
+.error-card .btn { margin-top: 18px; width: 100%; }
+
+.toast {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  z-index: 20;
+  transform: translate(-50%, -10px);
+  opacity: 0;
+  pointer-events: none;
+  padding: 9px 15px;
+  border-radius: 999px;
+  background: rgba(18, 20, 25, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  font-size: 11.5px;
+  color: #f6f2ea;
+  transition: opacity 0.25s ease, transform 0.25s var(--ease);
+  white-space: nowrap;
+  max-width: calc(100% - 40px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+
+/* ============================================================
+   右侧渲染控制台
+   ============================================================ */
+.console {
+  position: relative;
+  z-index: 10;
+  flex: 0 0 auto;
+  width: var(--console-w);
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  background:
+    radial-gradient(420px 340px at 100% 0%, rgba(255, 180, 94, 0.07), transparent 70%),
+    linear-gradient(180deg, #111318 0%, #0d0f13 100%);
+  border-left: 1px solid var(--line);
+  transition: width 0.34s var(--ease), border-color 0.34s ease;
+}
+.app.panel-collapsed .console { width: 0; border-left-color: transparent; }
+
+.console-inner {
+  width: var(--console-w);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.console-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 23px 22px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.console-head h2 {
+  margin: 5px 0 0;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+.icon-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); border-color: var(--line-strong); }
+.icon-btn svg { width: 16px; height: 16px; }
+
+.console-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 22px 18px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.console-scroll::-webkit-scrollbar { width: 6px; }
+.console-scroll::-webkit-scrollbar-track { background: transparent; }
+.console-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 99px; }
+
+.compat-banner {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(255, 180, 94, 0.075);
+  border: 1px solid rgba(255, 180, 94, 0.22);
+  color: #e8cba5;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.compat-banner svg { width: 15px; height: 15px; flex: 0 0 auto; margin-top: 1px; color: var(--amber); }
+.compat-banner strong { display: block; color: #ffddb4; font-size: 11px; font-weight: 600; margin-bottom: 1px; }
+
+.panel-section {
+  padding: 17px 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.panel-section:last-child { border-bottom: 0; }
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 13px;
+}
+.section-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #f3efe7;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.section-head h3::before {
+  content: "";
+  width: 3px;
+  height: 11px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, var(--amber), var(--amber-strong));
+  box-shadow: 0 0 10px rgba(255, 180, 94, 0.35);
+}
+.section-index {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+}
+
+/* 场景预设 */
+.presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.preset {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 7px 7px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.022);
+  text-align: left;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+.preset:hover { background: rgba(255, 255, 255, 0.05); border-color: var(--line-strong); transform: translateY(-1px); }
+.preset.is-active {
+  border-color: rgba(255, 180, 94, 0.62);
+  background: linear-gradient(180deg, rgba(255, 180, 94, 0.12), rgba(255, 180, 94, 0.035));
+  box-shadow: 0 8px 22px -12px rgba(255, 180, 94, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.preset.is-active::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(255, 180, 94, 0.9);
+}
+.preset-swatch {
+  position: relative;
+  display: block;
+  height: 46px;
+  border-radius: 7px;
+  overflow: hidden;
+  margin-bottom: 7px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+}
+.swatch-classic {
+  background:
+    linear-gradient(90deg, #a92a23 0%, #cd4631 18%, #e7d9c5 38%, #f3e9d7 50%, #e3d5c0 62%, #1f8750 82%, #17673d 100%);
+}
+.swatch-classic::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 7px;
+  width: 22px;
+  height: 22px;
+  transform: translateX(-50%) rotate(-14deg);
+  border-radius: 4px 4px 2px 2px;
+  background: linear-gradient(135deg, #fffdf7, #bdb5a8);
+  box-shadow: 8px 4px 0 -4px #b9bcc1, 14px 5px 10px rgba(255, 255, 255, 0.5);
+}
+.swatch-classic::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 5px;
+  width: 26px;
+  height: 6px;
+  transform: translateX(-50%);
+  border-radius: 99px;
+  background: #fff6df;
+  box-shadow: 0 0 14px 3px rgba(255, 234, 193, 0.9);
+}
+.swatch-mirror {
+  background:
+    radial-gradient(circle at 24% 62%, #f8fbff 0 9%, #7fa9db 10% 13%, transparent 14%),
+    radial-gradient(circle at 74% 36%, #ffe3a9 0 11%, #a77535 12% 16%, transparent 17%),
+    radial-gradient(circle at 52% 66%, #e8eef5 0 8%, #66758f 9% 12%, transparent 13%),
+    linear-gradient(125deg, #243a6b 0%, #51387d 46%, #1e2741 100%);
+}
+.swatch-mirror::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.28) 46%, transparent 55%);
+}
+.swatch-sunset {
+  background:
+    radial-gradient(circle at 58% 18%, #fff0b8 0 8%, rgba(255, 200, 106, 0.55) 11% 24%, transparent 40%),
+    linear-gradient(180deg, #e59a3f 0%, #b94c2d 48%, #461e1d 100%);
+}
+.swatch-sunset::before {
+  content: "";
+  position: absolute;
+  left: 26%;
+  bottom: 7px;
+  width: 20px;
+  height: 20px;
+  transform: rotate(12deg);
+  border-radius: 4px;
+  background: linear-gradient(135deg, #ffd997, #b97b40);
+  box-shadow: 18px 4px 0 -4px #ffce7d, 16px 2px 12px rgba(255, 196, 96, 0.45);
+}
+.swatch-sunset::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(208, 73, 46, 0.55), transparent 42%, rgba(255, 182, 86, 0.3));
+}
+.preset-name { font-size: 11px; font-weight: 600; line-height: 1.35; color: #f2eee6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.preset-en { margin-top: 2px; font-family: var(--font-mono); font-size: 7.5px; letter-spacing: 0.11em; color: var(--text-muted); }
+.preset.is-active .preset-en { color: rgba(255, 202, 143, 0.8); }
+
+/* 控制项 */
+.control { padding: 2px 0; }
+.control + .control { margin-top: 15px; }
+.control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.control-head label, .control-head .label-static {
+  font-size: 12px;
+  font-weight: 500;
+  color: #dedbd5;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+.control-head .hint {
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.control-head output, .mini-value {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.01em;
+  color: #ffe4c3;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(255, 180, 94, 0.075);
+  border: 1px solid rgba(255, 180, 94, 0.15);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.control-note {
+  margin: 7px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+input[type="range"] {
+  --pct: 50%;
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--amber) 0%, var(--amber-strong) var(--pct), rgba(255, 255, 255, 0.115) var(--pct), rgba(255, 255, 255, 0.115) 100%);
+}
+input[type="range"]::-moz-range-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.115);
+}
+input[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--amber), var(--amber-strong));
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #fff9f0;
+  border: 3px solid var(--amber-strong);
+  box-shadow: 0 0 0 4px rgba(255, 180, 94, 0.12), 0 4px 10px rgba(0, 0, 0, 0.45);
+  transition: box-shadow 0.16s ease, transform 0.16s ease;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #fff9f0;
+  border: 3px solid var(--amber-strong);
+  box-shadow: 0 0 0 4px rgba(255, 180, 94, 0.12), 0 4px 10px rgba(0, 0, 0, 0.45);
+}
+input[type="range"]:hover::-webkit-slider-thumb { box-shadow: 0 0 0 6px rgba(255, 180, 94, 0.16), 0 4px 12px rgba(0, 0, 0, 0.5); }
+input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.08); box-shadow: 0 0 0 7px rgba(255, 180, 94, 0.18), 0 4px 12px rgba(0, 0, 0, 0.5); }
+
+input[type="range"].range-spectrum::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, #ff9650 0%, #ffd198 26%, #fff5e8 48%, #d7e7ff 70%, #8eb4ff 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+input[type="range"].range-spectrum::-moz-range-track {
+  background: linear-gradient(90deg, #ff9650 0%, #ffd198 26%, #fff5e8 48%, #d7e7ff 70%, #8eb4ff 100%);
+}
+input[type="range"].range-spectrum::-moz-range-progress { background: transparent; }
+input[type="range"].range-spectrum::-webkit-slider-thumb {
+  background: #16181d;
+  border-color: #fff5e8;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12), 0 4px 10px rgba(0, 0, 0, 0.5);
+}
+
+.range-scale {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2px;
+  padding: 0 1px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  color: rgba(242, 239, 233, 0.34);
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+}
+.segmented button {
+  padding: 6px 4px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+.segmented button:hover { color: var(--text); }
+.segmented button.is-active {
+  color: #1a130b;
+  font-weight: 700;
+  background: linear-gradient(180deg, #ffd196, var(--amber));
+  box-shadow: 0 5px 14px -5px rgba(255, 180, 94, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+.material-badge-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 11px; }
+.material-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 7px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid var(--line);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+.material-badge i { width: 7px; height: 7px; border-radius: 50%; background: #ded9cf; box-shadow: 0 0 7px rgba(255, 255, 255, 0.2); }
+.material-badge.b-glass i { background: linear-gradient(135deg, #dff7ff, #6cc7f1); box-shadow: 0 0 8px rgba(123, 215, 255, 0.55); }
+.material-badge.b-metal i { background: linear-gradient(135deg, #fff2cb, #b48b52); box-shadow: 0 0 8px rgba(255, 201, 126, 0.35); }
+.material-badge.b-mat i { background: #e7e1d5; }
+
+.compact-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.compact-controls .control + .control { margin-top: 0; }
+.compact-controls .control-head { margin-bottom: 6px; }
+.compact-controls .control-head label { font-size: 11px; }
+.compact-controls output { font-size: 9.5px; padding: 2px 6px; }
+
+/* 控制台底部操作区 */
+.console-footer {
+  flex: 0 0 auto;
+  padding: 14px 22px 17px;
+  border-top: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(13, 15, 19, 0.4), rgba(13, 15, 19, 0.96) 35%);
+}
+.action-row { display: flex; gap: 8px; }
+.btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  color: #ece8e1;
+  background: rgba(255, 255, 255, 0.035);
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, color 0.18s ease;
+}
+.btn:hover { background: rgba(255, 255, 255, 0.075); border-color: rgba(255, 255, 255, 0.22); }
+.btn:active { transform: translateY(1px); }
+.btn svg { width: 14px; height: 14px; flex: 0 0 auto; }
+.btn-ghost { flex: 1 1 0; min-height: 38px; padding: 0 10px; font-size: 11.5px; font-weight: 550; }
+.btn-ghost.btn-sm { flex: 0 0 auto; padding: 0 11px; color: var(--text-dim); }
+.btn-ghost kbd {
+  margin-left: 2px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.btn-ghost[aria-pressed="true"] {
+  color: #ffd7a3;
+  border-color: rgba(255, 180, 94, 0.42);
+  background: rgba(255, 180, 94, 0.095);
+}
+.btn-primary {
+  width: 100%;
+  margin-top: 8px;
+  min-height: 50px;
+  padding: 8px 14px;
+  flex-direction: column;
+  gap: 2px;
+  color: #1a1208;
+  border-color: rgba(255, 224, 184, 0.62);
+  background: linear-gradient(135deg, #ffd08d 0%, #ffb45e 45%, #ff9748 100%);
+  box-shadow: 0 14px 30px -14px rgba(255, 155, 72, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  overflow: hidden;
+}
+.btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 28%, rgba(255, 255, 255, 0.34) 44%, transparent 56%);
+  transform: translateX(-110%);
+  transition: transform 0.65s var(--ease);
+  pointer-events: none;
+}
+.btn-primary:hover { color: #120c05; background: linear-gradient(135deg, #ffdbab 0%, #ffc174 45%, #ffa35c 100%); border-color: rgba(255, 236, 210, 0.85); }
+.btn-primary:hover::before { transform: translateX(110%); }
+.btn-primary.is-busy::before { animation: exportSweep 0.85s linear infinite; }
+@keyframes exportSweep { from { transform: translateX(-110%); } to { transform: translateX(110%); } }
+.btn-primary .btn-main { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.02em; }
+.btn-primary .btn-main svg { width: 15px; height: 15px; stroke-width: 2.2; }
+.btn-primary .btn-sub { font-family: var(--font-mono); font-size: 8px; letter-spacing: 0.08em; opacity: 0.66; }
+.btn[disabled] { opacity: 0.55; cursor: wait; transform: none; }
+.footer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.05em;
+  color: rgba(242, 239, 233, 0.35);
+}
+.footer-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.footer-meta b { font-weight: 500; color: inherit; }
+.footer-meta i { width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, 0.28); }
+
+/* ============================================================
+   响应式适配
+   ============================================================ */
+@media (max-width: 1190px) {
+  :root { --console-w: 348px; }
+  .topbar { padding: 22px 22px 0; }
+  .stage-bottom { left: 22px; right: 22px; bottom: 20px; }
+  .stat { min-width: 78px; padding: 8px 10px 7px; }
+  .stat-v strong { font-size: 15px; }
+  .stat-res strong { font-size: 12.5px; }
+  .console-head { padding: 20px 18px 14px; }
+  .console-scroll { padding-left: 18px; padding-right: 18px; }
+  .console-footer { padding-left: 18px; padding-right: 18px; }
+  .gesture-hint span:nth-child(3) { display: none; }
+}
+
+@media (max-width: 920px) {
+  .stage { padding: 10px; }
+  .console {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: min(88vw, 376px);
+    border-left: 1px solid var(--line-strong);
+    box-shadow: -28px 0 70px rgba(0, 0, 0, 0.55);
+    transform: translateX(0);
+    transition: transform 0.34s var(--ease);
+  }
+  .app.panel-collapsed .console { width: min(88vw, 376px); transform: translateX(104%); border-left-color: var(--line-strong); }
+  .console-inner { width: 100%; }
+  .topbar { padding: 21px 21px 0; }
+  .hud .stat-res { display: none; }
+  .gesture-hint { display: none; }
+  .stage-bottom { left: 21px; right: 21px; bottom: 19px; }
+  .render-status { width: min(300px, 72vw); }
+  .panel-expand { right: 16px; }
+}
+
+@media (max-width: 640px) {
+  .stage { padding: 7px; }
+  .viewport { border-radius: 16px; }
+  .topbar { padding: 18px 16px 0; gap: 8px; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+  .brand h1 { font-size: 13px; letter-spacing: 0.14em; }
+  .version-chip, .brand-sub { display: none; }
+  .engine-pill { margin-top: 6px; font-size: 8px; padding: 4px 7px; }
+  .hud { gap: 5px; }
+  .stat { min-width: 62px; padding: 6px 8px 5px; border-radius: 9px; }
+  .stat-k { font-size: 7px; margin-bottom: 1px; }
+  .stat-v strong { font-size: 14px; }
+  .stat-v .unit { display: none; }
+  .stage-bottom { left: 16px; right: 16px; bottom: 15px; }
+  .render-status { width: min(270px, 82vw); padding: 10px 12px 9px; }
+  .viewfinder-corners { inset: 10px; }
+  .console-head { padding-top: 18px; }
+}
+
+@media (max-height: 760px) and (min-width: 921px) {
+  .console-head { padding-top: 16px; padding-bottom: 11px; }
+  .panel-section { padding: 13px 0 14px; }
+  .console-footer { padding-top: 11px; padding-bottom: 12px; }
+  .btn-primary { min-height: 44px; }
+  .preset-swatch { height: 38px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
+  .console, .panel-expand, .toast { transition-duration: 0.001ms !important; }
+}
+</style>
+</head>
+<body>
+<!-- ===== 视图：渲染工作台 ===== -->
+<div class="app" id="app">
+  <main class="stage" aria-label="渲染舞台">
+    <div class="viewport" id="viewport">
+
+      <!-- 画布 -->
+      <div class="canvas-wrap" id="canvasWrap">
+        <canvas id="glCanvas" width="1280" height="800" role="img" aria-label="Cornell Box 蒙特卡洛路径追踪实时光线渲染画布" tabindex="0"></canvas>
+      </div>
+      <div class="viewport-vignette" aria-hidden="true"></div>
+      <div class="viewfinder-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+
+      <!-- 顶部品牌与实时数据 -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"></div>
+          <div class="brand-copy">
+            <div class="brand-title-row">
+              <h1>CORNELL <em>LAB</em></h1>
+              <span class="version-chip">PT·01</span>
+            </div>
+            <p class="brand-sub">蒙特卡洛全局光照 · 实时 GPU 渲染</p>
+            <div class="engine-pill" id="enginePill">
+              <span class="engine-led" aria-hidden="true"></span>
+              <span id="engineBadge">正在检测渲染设备…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud" aria-label="实时渲染统计">
+          <div class="stat stat-spp" title="当前累计每像素采样数">
+            <span class="stat-k">SPP</span>
+            <div class="stat-v"><strong id="statSpp" data-testid="spp">0</strong><span class="unit">spp</span></div>
+          </div>
+          <div class="stat stat-res" title="累积缓冲渲染分辨率">
+            <span class="stat-k">RESOLUTION</span>
+            <div class="stat-v"><strong id="statRes" data-testid="resolution">—</strong></div>
+          </div>
+          <div class="stat stat-fps" title="实时帧率">
+            <span class="stat-k">FPS</span>
+            <div class="stat-v"><strong id="statFps" data-testid="fps">—</strong><span class="unit">fps</span></div>
+          </div>
+        </div>
+      </header>
+
+      <!-- 底部状态 -->
+      <div class="stage-bottom">
+        <div class="render-status" id="renderStatus">
+          <div class="status-head">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="statusText" data-testid="status-text">实时累积中</span>
+            <span id="statusMeta">等待 GPU 管线</span>
+          </div>
+          <div class="progress" aria-hidden="true"><i id="progressBar"></i></div>
+          <div class="progress-foot"><span id="progressSpp">0 SPP</span><span>收敛参考 256 SPP</span></div>
+        </div>
+
+        <div class="gesture-hint" aria-label="画布操作提示">
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 7v4"/></svg>左键拖拽环绕</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v3"/></svg>滚轮缩放</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="5.5"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg>双击对焦</span>
+          <span><kbd>Space</kbd>暂停累积</span>
+        </div>
+      </div>
+
+      <button class="panel-expand" id="panelExpand" type="button" aria-label="展开渲染控制台" data-testid="panel-expand">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+        渲染控制台
+      </button>
+
+      <!-- 启动加载态 -->
+      <div class="boot-screen" id="bootScreen">
+        <div class="boot-orbit" aria-hidden="true"></div>
+        <strong>正在唤醒 GPU 路径追踪管线</strong>
+        <span>DETECTING FLOAT RENDER TARGETS &amp; COMPILING SHADERS</span>
+      </div>
+
+      <!-- 不可恢复错误提示 -->
+      <div class="error-overlay" id="errorOverlay" hidden role="alert">
+        <div class="error-card">
+          <div class="error-icon" aria-hidden="true">!</div>
+          <p class="eyebrow">RENDERER OFFLINE</p>
+          <h2 id="errorTitle">无法启动 GPU 渲染管线</h2>
+          <p id="errorMessage"></p>
+          <details id="errorDetailsWrap"><summary>查看技术详情</summary><pre id="errorDetails"></pre></details>
+          <button class="btn btn-primary" id="retryBtn" type="button"><span class="btn-main">重新检测并加载</span></button>
+        </div>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </div>
+  </main>
+
+  <!-- ===== 右侧渲染控制台 ===== -->
+  <aside class="console" id="console" aria-label="渲染控制台">
+    <div class="console-inner">
+      <header class="console-head">
+        <div>
+          <p class="eyebrow">RENDER CONSOLE</p>
+          <h2>光影实验室</h2>
+        </div>
+        <button class="icon-btn" id="panelCollapse" type="button" aria-label="收起渲染控制台" title="收起控制台 (C)" data-testid="panel-collapse">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </header>
+
+      <div class="console-scroll">
+        <div class="compat-banner" id="compatBanner" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9.5 17h-19L12 3z"/><path d="M12 9v5M12 17.2v.2"/></svg>
+          <div><strong id="compatTitle">兼容回退已启用</strong><span id="compatText"></span></div>
+        </div>
+
+        <!-- 01 场景预设 -->
+        <section class="panel-section" aria-labelledby="secPreset">
+          <div class="section-head"><h3 id="secPreset">场景预设</h3><span class="section-index">01 / SCENE</span></div>
+          <div class="presets" role="group" aria-label="选择场景预设">
+            <button class="preset is-active" type="button" data-preset="classic" aria-pressed="true">
+              <span class="preset-swatch swatch-classic" aria-hidden="true"></span>
+              <span class="preset-name">经典康奈尔盒</span>
+              <span class="preset-en">CLASSIC BOX</span>
+            </button>
+            <button class="preset" type="button" data-preset="mirror" aria-pressed="false">
+              <span class="preset-swatch swatch-mirror" aria-hidden="true"></span>
+              <span class="preset-name">镜面万花球</span>
+              <span class="preset-en">MIRROR ORBS</span>
+            </button>
+            <button class="preset" type="button" data-preset="sunset" aria-pressed="false">
+              <span class="preset-swatch swatch-sunset" aria-hidden="true"></span>
+              <span class="preset-name">日落金辉</span>
+              <span class="preset-en">GOLDEN HOUR</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 02 采样与性能 -->
+        <section class="panel-section" aria-labelledby="secSampling">
+          <div class="section-head"><h3 id="secSampling">采样与性能</h3><span class="section-index">02 / SAMPLING</span></div>
+          <div class="control">
+            <div class="control-head">
+              <label for="bounces">最大弹射次数 <span class="hint">MAX BOUNCES</span></label>
+              <output id="bouncesVal" for="bounces">6</output>
+            </div>
+            <input id="bounces" type="range" min="2" max="8" step="1" value="6" data-param="bounces" aria-label="最大光线弹射次数">
+            <div class="range-scale" aria-hidden="true"><span>2</span><span>4</span><span>6</span><span>8</span></div>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <span class="label-static">累积分辨率倍率 <span class="hint">ACCUM SCALE</span></span>
+              <span class="mini-value" id="scaleVal">75%</span>
+            </div>
+            <div class="segmented" id="scaleGroup" role="group" aria-label="累积分辨率倍率">
+              <button type="button" data-scale="0.5" aria-pressed="false">50%</button>
+              <button type="button" data-scale="0.75" aria-pressed="true" class="is-active">75%</button>
+              <button type="button" data-scale="1" aria-pressed="false">100%</button>
+            </div>
+            <p class="control-note">降低倍率可换取更高实时帧率；切换倍率将立即重建浮点累积缓冲并重新收敛。</p>
+          </div>
+        </section>
+
+        <!-- 03 面光源 -->
+        <section class="panel-section" aria-labelledby="secLight">
+          <div class="section-head"><h3 id="secLight">面光源与色温</h3><span class="section-index">03 / LIGHT</span></div>
+          <div class="control">
+            <div class="control-head">
+              <label for="lightIntensity">面光源亮度 <span class="hint">RADIANCE</span></label>
+              <output id="lightIntensityVal" for="lightIntensity">1.00×</output>
+            </div>
+            <input id="lightIntensity" type="range" min="0.2" max="3" step="0.05" value="1" data-param="lightIntensity" aria-label="面光源亮度">
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="colorTemp">光源色温 <span class="hint">KELVIN</span></label>
+              <output id="colorTempVal" for="colorTemp">4500 K</output>
+            </div>
+            <input id="colorTemp" class="range-spectrum" type="range" min="2200" max="9000" step="100" value="4500" data-param="colorTemp" aria-label="光源色温">
+            <div class="range-scale" aria-hidden="true"><span>2200K 暖烛</span><span>5600K 日光</span><span>9000K 冷调</span></div>
+          </div>
+        </section>
+
+        <!-- 04 材质与物体 -->
+        <section class="panel-section" aria-labelledby="secMaterial">
+          <div class="section-head"><h3 id="secMaterial">物理材质与物体</h3><span class="section-index">04 / MATERIAL</span></div>
+          <div class="material-badge-row" aria-hidden="true">
+            <span class="material-badge b-mat"><i></i>磨砂白立方体</span>
+            <span class="material-badge b-metal"><i></i>导体金属球</span>
+            <span class="material-badge b-glass"><i></i>介质玻璃球</span>
+          </div>
+          <div class="control" style="margin-top:14px">
+            <div class="control-head">
+              <label for="glassIor">玻璃折射率 <span class="hint">IOR</span></label>
+              <output id="glassIorVal" for="glassIor">1.50</output>
+            </div>
+            <input id="glassIor" type="range" min="1" max="2.4" step="0.01" value="1.5" data-param="glassIor" aria-label="玻璃折射率">
+            <div class="range-scale" aria-hidden="true"><span>1.00 空气</span><span>1.50 玻璃</span><span>2.40 钻石</span></div>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="metalRoughness">金属粗糙度 <span class="hint">GGX ROUGHNESS</span></label>
+              <output id="metalRoughnessVal" for="metalRoughness">0.08</output>
+            </div>
+            <input id="metalRoughness" type="range" min="0.02" max="0.65" step="0.01" value="0.08" data-param="metalRoughness" aria-label="金属粗糙度">
+            <div class="range-scale" aria-hidden="true"><span>0.02 镜面</span><span>0.30 缎面</span><span>0.65 哑光</span></div>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="sphereX">主玻璃球位置 <span class="hint">SPHERE X</span></label>
+              <output id="sphereXVal" for="sphereX">+0.16 m</output>
+            </div>
+            <input id="sphereX" type="range" min="-0.32" max="0.32" step="0.005" value="0.16" data-param="sphereX" aria-label="主玻璃球水平位置">
+            <div class="range-scale" aria-hidden="true"><span>−0.32 左移</span><span>0.00 居中</span><span>+0.32 右移</span></div>
+          </div>
+        </section>
+
+        <!-- 05 镜头与景深 -->
+        <section class="panel-section" aria-labelledby="secLens">
+          <div class="section-head"><h3 id="secLens">薄透镜与景深</h3><span class="section-index">05 / LENS</span></div>
+          <div class="control">
+            <div class="control-head">
+              <label for="aperture">光圈大小 <span class="hint">APERTURE</span></label>
+              <output id="apertureVal" for="aperture">0.055</output>
+            </div>
+            <input id="aperture" type="range" min="0" max="0.42" step="0.005" value="0.055" data-param="aperture" aria-label="薄透镜光圈大小">
+            <div class="range-scale" aria-hidden="true"><span>0.000 针孔</span><span>0.210 中景深</span><span>0.420 强虚化</span></div>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="focusDistance">对焦距离 <span class="hint">FOCUS DISTANCE</span></label>
+              <output id="focusDistanceVal" for="focusDistance">4.05 m</output>
+            </div>
+            <input id="focusDistance" type="range" min="2.2" max="5.6" step="0.01" value="4.05" data-param="focusDistance" aria-label="对焦距离">
+            <div class="range-scale" aria-hidden="true"><span>2.2 m 近景</span><span>3.9 m</span><span>5.6 m 远景</span></div>
+            <p class="control-note">拖拽滚轮改变机位后，对焦距离保持不变；可在此微调焦平面，观察前景与后墙的焦外虚化。</p>
+          </div>
+        </section>
+      </div>
+
+      <footer class="console-footer">
+        <div class="action-row">
+          <button class="btn btn-ghost" id="pauseBtn" type="button" aria-pressed="false" title="暂停或继续累积 (Space)">
+            <svg id="pauseIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="5" width="3.4" height="14" rx="1"/><rect x="13.6" y="5" width="3.4" height="14" rx="1"/></svg>
+            <span id="pauseLabel">暂停累积</span>
+            <kbd>Space</kbd>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="resetViewBtn" type="button" title="重置机位与对焦 (R)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.6h4.6"/></svg>
+            <span>重置视角</span>
+          </button>
+        </div>
+        <button class="btn btn-primary" id="exportBtn" type="button" title="以 2× 超采样导出 ACES 色调映射后的高清 PNG">
+          <span class="btn-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 19.5h15"/></svg>
+            <span id="exportLabel">导出高清渲染 PNG</span>
+          </span>
+          <span class="btn-sub" id="exportSub">2× SUPERSAMPLING · ACES FILMIC</span>
+        </button>
+        <div class="footer-meta">
+          <span id="sampleCap"><i></i><b id="sampleCapText">RGBA32F · 4096 SPP 上限</b></span>
+          <span>拖拽 360° · 滚轮变焦 · 双击对焦 · R 复位</span>
+        </div>
+      </footer>
+    </div>
+  </aside>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ============================================================
+     配置与状态
+     ============================================================ */
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const CONVERGENCE_REF = 256;
+
+  const CONTROL_META = {
+    bounces:         { input: 'bounces',         format: v => `${Math.round(v)}` },
+    lightIntensity:  { input: 'lightIntensity',  format: v => `${Number(v).toFixed(2)}×` },
+    colorTemp:       { input: 'colorTemp',       format: v => `${Math.round(v)} K` },
+    metalRoughness:  { input: 'metalRoughness',  format: v => Number(v).toFixed(2) },
+    glassIor:        { input: 'glassIor',        format: v => Number(v).toFixed(2) },
+    sphereX:         { input: 'sphereX',         format: v => `${v >= 0 ? '+' : '−'}${Math.abs(Number(v)).toFixed(2)} m` },
+    aperture:        { input: 'aperture',        format: v => Number(v).toFixed(3) },
+    focusDistance:   { input: 'focusDistance',   format: v => `${Number(v).toFixed(2)} m` },
+  };
+
+  const PRESETS = {
+    classic: {
+      label: '经典康奈尔盒',
+      params: { lightIntensity: 1.0, colorTemp: 4500, glassIor: 1.50, metalRoughness: 0.08, aperture: 0.055, sphereX: 0.16 },
+      camera: { yaw: -0.055, pitch: 0.075, distance: 4.05 },
+    },
+    mirror: {
+      label: '镜面万花球',
+      params: { lightIntensity: 1.05, colorTemp: 5900, glassIor: 1.52, metalRoughness: 0.025, aperture: 0.065, sphereX: 0.02 },
+      camera: { yaw: -0.10, pitch: 0.135, distance: 4.12 },
+    },
+    sunset: {
+      label: '日落金辉',
+      params: { lightIntensity: 1.0, colorTemp: 3000, glassIor: 1.62, metalRoughness: 0.16, aperture: 0.075, sphereX: 0.16 },
+      camera: { yaw: 0.035, pitch: 0.07, distance: 4.02 },
+    },
+  };
+
+  const state = {
+    preset: 'classic',
+    params: {
+      bounces: 6,
+      lightIntensity: 1.0,
+      colorTemp: 4500,
+      glassIor: 1.50,
+      metalRoughness: 0.08,
+      aperture: 0.055,
+      focusDistance: 4.05,
+      sphereX: 0.16,
+      scale: 0.75,
+    },
+    camera: {
+      yaw: PRESETS.classic.camera.yaw,
+      pitch: PRESETS.classic.camera.pitch,
+      distance: PRESETS.classic.camera.distance,
+      target: [0, 0.98, 0],
+    },
+    paused: false,
+    panelCollapsed: false,
+    engineReady: false,
+    engineMode: 'pending',
+  };
+
+  let engine = null;
+  let toastTimer = 0;
+  let exportInFlight = false;
+
+  /* ============================================================
+     UI 同步与基础交互
+     ============================================================ */
+  function setPct(input, value, min, max) {
+    const pct = clamp((Number(value) - min) / (max - min), 0, 1) * 100;
+    input.style.setProperty('--pct', `${pct.toFixed(2)}%`);
+  }
+
+  function syncControls() {
+    Object.entries(CONTROL_META).forEach(([key, meta]) => {
+      const input = document.getElementById(meta.input);
+      const output = document.getElementById(`${meta.input}Val`);
+      if (!input) return;
+      const value = state.params[key];
+      if (document.activeElement !== input || Number(input.value) !== Number(value)) input.value = value;
+      setPct(input, input.value, Number(input.min), Number(input.max));
+      if (output) output.textContent = meta.format(value);
+    });
+
+    $$('#scaleGroup button').forEach(btn => {
+      const active = Math.abs(Number(btn.dataset.scale) - state.params.scale) < 1e-6;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    const scaleVal = $('#scaleVal');
+    if (scaleVal) scaleVal.textContent = `${Math.round(state.params.scale * 100)}%`;
+
+    $$('.preset').forEach(btn => {
+      const active = btn.dataset.preset === state.preset;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+
+    syncPauseUI();
+  }
+
+  function syncPauseUI() {
+    const btn = $('#pauseBtn');
+    const label = $('#pauseLabel');
+    const icon = $('#pauseIcon');
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(state.paused));
+    label.textContent = state.paused ? '继续累积' : '暂停累积';
+    icon.innerHTML = state.paused
+      ? '<path d="M8 5.2l10.5 6.8L8 18.8V5.2z"/>'
+      : '<rect x="7" y="5" width="3.4" height="14" rx="1"/><rect x="13.6" y="5" width="3.4" height="14" rx="1"/>';
+    $('#renderStatus').classList.toggle('is-paused', state.paused);
+  }
+
+  function setEngineBadge(text, tone = '') {
+    const pill = $('#enginePill');
+    pill.classList.remove('is-ok', 'is-warn', 'is-error');
+    if (tone) pill.classList.add(`is-${tone}`);
+    $('#engineBadge').textContent = text;
+  }
+
+  function showCompatNotice(title, text) {
+    $('#compatTitle').textContent = title;
+    $('#compatText').textContent = text;
+    $('#compatBanner').hidden = false;
+  }
+
+  function hideCompatNotice() {
+    $('#compatBanner').hidden = true;
+  }
+
+  function showFatalError(title, message, details = '') {
+    state.engineReady = false;
+    state.paused = true;
+    const overlay = $('#errorOverlay');
+    $('#errorTitle').textContent = title;
+    $('#errorMessage').textContent = message;
+    const detailsEl = $('#errorDetails');
+    detailsEl.textContent = details || '';
+    $('#errorDetailsWrap').hidden = !details;
+    overlay.hidden = false;
+    $('#bootScreen').classList.add('is-hidden');
+    const status = $('#renderStatus');
+    status.classList.remove('is-paused', 'is-done');
+    $('#statusText').textContent = '渲染管线离线';
+    $('#statusMeta').textContent = '查看错误详情';
+    $('#statFps').textContent = '—';
+    const pauseBtn = $('#pauseBtn');
+    pauseBtn.setAttribute('aria-pressed', 'false');
+    pauseBtn.disabled = true;
+    $('#pauseLabel').textContent = '管线离线';
+  }
+
+  function syncStatsUI(info) {
+    if (!info) return;
+    const spp = Math.max(0, info.spp | 0);
+    $('#statSpp').textContent = String(spp).padStart(3, '0');
+    $('#statRes').textContent = info.width ? `${info.width} × ${info.height}` : '—';
+    $('#statFps').textContent = info.fps > 0 ? String(Math.round(info.fps)) : '—';
+
+    const ratio = clamp(spp / CONVERGENCE_REF, 0, 1);
+    $('#progressBar').style.width = `${(ratio * 100).toFixed(1)}%`;
+    $('#progressSpp').textContent = `${spp} SPP`;
+
+    const status = $('#renderStatus');
+    const statusText = $('#statusText');
+    const statusMeta = $('#statusMeta');
+    status.classList.remove('is-paused', 'is-done');
+
+    if (info.error) {
+      statusText.textContent = '渲染管线离线';
+      statusMeta.textContent = '查看错误详情';
+      $('#statFps').textContent = '—';
+      return;
+    }
+    if (info.done) {
+      status.classList.add('is-done');
+      statusText.textContent = '已达采样上限';
+      statusMeta.textContent = `${spp} SPP · 可继续重新累积`;
+    } else if (state.paused) {
+      status.classList.add('is-paused');
+      statusText.textContent = '累积已暂停';
+      statusMeta.textContent = `${spp} SPP · 按空格继续`;
+    } else {
+      statusText.textContent = '实时累积中';
+      const modeShort = info.format === 'float32' ? 'FP32' : info.format === 'float16' ? 'FP16' : 'RGBA8';
+      statusMeta.textContent = `${info.bounces} BOUNCES · ${modeShort}`;
+    }
+  }
+
+  function showToast(message, duration = 2400) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.add('is-visible');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => el.classList.remove('is-visible'), duration);
+  }
+
+  function resetAccumulation(reason = 'change') {
+    if (engine && typeof engine.resetAccumulation === 'function') engine.resetAccumulation(reason);
+  }
+
+  function setParam(key, rawValue, options = {}) {
+    if (!(key in state.params)) return false;
+    let value = Number(rawValue);
+    if (!Number.isFinite(value)) return false;
+
+    if (key === 'bounces') value = clamp(Math.round(value), 2, 8);
+    else if (key === 'scale') {
+      value = [0.5, 0.75, 1].reduce((best, s) => Math.abs(s - value) < Math.abs(best - value) ? s : best, 0.75);
+      if (value === state.params.scale) return false;
+      state.params.scale = value;
+      syncControls();
+      if (!options.silent) {
+        if (engine && typeof engine.setScale === 'function') engine.setScale(value);
+        else resetAccumulation('scale');
+      }
+      return true;
+    } else if (key === 'glassIor') value = clamp(value, 1, 2.4);
+    else if (key === 'lightIntensity') value = clamp(value, 0.2, 3);
+    else if (key === 'colorTemp') value = clamp(value, 2200, 9000);
+    else if (key === 'metalRoughness') value = clamp(value, 0.02, 0.65);
+    else if (key === 'aperture') value = clamp(value, 0, 0.42);
+    else if (key === 'focusDistance') value = clamp(value, 2.2, 5.6);
+    else if (key === 'sphereX') value = clamp(value, -0.32, 0.32);
+
+    if (state.params[key] === value && !options.force) return false;
+    state.params[key] = value;
+    if (!options.silent) syncControls();
+    if (engine && typeof engine.applyParams === 'function') engine.applyParams(state.params, key);
+    if (!options.noReset) resetAccumulation(key);
+    return true;
+  }
+
+  function setPreset(name, options = {}) {
+    const preset = PRESETS[name];
+    if (!preset) return false;
+    state.preset = name;
+    Object.assign(state.params, preset.params);
+    state.camera.yaw = preset.camera.yaw;
+    state.camera.pitch = preset.camera.pitch;
+    state.camera.distance = preset.camera.distance;
+    state.params.focusDistance = clamp(preset.camera.distance, 2.2, 5.6);
+    syncControls();
+    if (engine && typeof engine.applyPreset === 'function') engine.applyPreset(name, state);
+    else resetAccumulation('preset');
+    if (!options.silent) showToast(`场景预设 · ${preset.label}`);
+    return true;
+  }
+
+  function resetView(options = {}) {
+    const preset = PRESETS[state.preset];
+    state.camera.yaw = preset.camera.yaw;
+    state.camera.pitch = preset.camera.pitch;
+    state.camera.distance = preset.camera.distance;
+    state.params.focusDistance = clamp(preset.camera.distance, 2.2, 5.6);
+    syncControls();
+    if (engine && typeof engine.resetCamera === 'function') engine.resetCamera(state);
+    else resetAccumulation('camera');
+    if (!options.silent) showToast('机位与对焦已复位');
+  }
+
+  function setPaused(paused) {
+    state.paused = Boolean(paused);
+    syncPauseUI();
+    if (engine && typeof engine.setPaused === 'function') engine.setPaused(state.paused);
+    if (!state.engineReady) return;
+    if (state.paused) showToast('累积已暂停 · 按空格或点击按钮继续');
+  }
+
+  function setPanelCollapsed(collapsed, options = {}) {
+    state.panelCollapsed = Boolean(collapsed);
+    $('#app').classList.toggle('panel-collapsed', state.panelCollapsed);
+    $('#panelExpand').setAttribute('aria-expanded', String(!state.panelCollapsed));
+    if (!options.silent && state.panelCollapsed) showToast('控制台已收起 · 点击右侧按钮展开', 1800);
+  }
+
+  /* ---------- 相机 360° 环绕、滚轮变焦与双击对焦 ---------- */
+  const CAMERA_LIMITS = { minPitch: -0.18, maxPitch: 1.08, minDistance: 2.7, maxDistance: 5.4 };
+  const ORBIT_SENSITIVITY = 0.0052;
+  const cameraPointers = new Map();
+  const cameraDrag = { mode: 'none', lastX: 0, lastY: 0, pinchGap: 1, pinchDistance: 0 };
+
+  function updateCamera(next = {}, options = {}) {
+    const c = state.camera;
+    const yaw = Number.isFinite(next.yaw) ? next.yaw : c.yaw;
+    const pitch = clamp(Number.isFinite(next.pitch) ? next.pitch : c.pitch, CAMERA_LIMITS.minPitch, CAMERA_LIMITS.maxPitch);
+    const distance = clamp(Number.isFinite(next.distance) ? next.distance : c.distance, CAMERA_LIMITS.minDistance, CAMERA_LIMITS.maxDistance);
+    if (Math.abs(yaw - c.yaw) < 1e-6 && Math.abs(pitch - c.pitch) < 1e-6 && Math.abs(distance - c.distance) < 1e-6) return false;
+    c.yaw = yaw;
+    c.pitch = pitch;
+    c.distance = distance;
+    // 任何相机移动都立即清空累积计数，下一帧从 frame = 0 重新累积
+    resetAccumulation('camera');
+    return true;
+  }
+
+  function cameraPairGap() {
+    if (cameraPointers.size < 2) return 1;
+    const pts = Array.from(cameraPointers.values());
+    return Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+  }
+
+  // 双击画布：在主射线命中的表面深度处对焦（与片元着色器一致的盒壁剖切、立方体 OBB 与球体几何）
+  function pickFocusDepth(clientX, clientY) {
+    const canvas = $('#glCanvas');
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const cam = computeCameraBasis();
+    const aspect = rect.width / rect.height;
+    const sx = ndcX * aspect * cam.tanHalfFov;
+    const sy = ndcY * cam.tanHalfFov;
+    let dx = cam.fwd[0] + cam.right[0] * sx + cam.up[0] * sy;
+    let dy = cam.fwd[1] + cam.right[1] * sx + cam.up[1] * sy;
+    let dz = cam.fwd[2] + cam.right[2] * sx + cam.up[2] * sy;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl; dy /= dl; dz /= dl;
+    const ox = cam.pos[0], oy = cam.pos[1], oz = cam.pos[2];
+    let best = Infinity;
+    const consider = t => { if (t > 1e-4 && t < best) best = t; };
+    const inX = x => x >= -1.0005 && x <= 1.0005;
+    const inY = y => y >= -0.0005 && y <= 2.0005;
+    const inZ = z => z >= -1.0005 && z <= 1.0005;
+
+    if (Math.abs(dx) > 1e-7) {
+      if (ox > -1.0001) { const t = (-1 - ox) / dx; if (inY(oy + t * dy) && inZ(oz + t * dz)) consider(t); }
+      if (ox < 1.0001) { const t = (1 - ox) / dx; if (inY(oy + t * dy) && inZ(oz + t * dz)) consider(t); }
+    }
+    if (Math.abs(dy) > 1e-7) {
+      if (oy > 0.0001) { const t = (-oy) / dy; if (inX(ox + t * dx) && inZ(oz + t * dz)) consider(t); }
+      if (oy < 1.9999) { const t = (2 - oy) / dy; if (inX(ox + t * dx) && inZ(oz + t * dz)) consider(t); }
+    }
+    if (Math.abs(dz) > 1e-7) {
+      if (oz > -1.0001) { const t = (-1 - oz) / dz; if (inX(ox + t * dx) && inY(oy + t * dy)) consider(t); }
+      if (oz < 1.0001) { const t = (1 - oz) / dz; if (inX(ox + t * dx) && inY(oy + t * dy)) consider(t); }
+    }
+    if (Math.abs(dy) > 1e-7) {
+      const t = (1.992 - oy) / dy;
+      const px = ox + t * dx, pz = oz + t * dz;
+      if (t > 1e-4 && Math.abs(px) <= LIGHT_HALF_X_PICK && Math.abs(pz + 0.02) <= LIGHT_HALF_Z_PICK) consider(t);
+    }
+
+    // 旋转立方体 OBB
+    {
+      const cosY = Math.cos(-0.42), sinY = Math.sin(-0.42);
+      const rx = ox + 0.50, ry = oy - 0.298, rz = oz + 0.34;
+      const lox = cosY * rx - sinY * rz, loy = ry, loz = sinY * rx + cosY * rz;
+      const ldx = cosY * dx - sinY * dz, ldy = dy, ldz = sinY * dx + cosY * dz;
+      const half = 0.30;
+      let tNear = -Infinity, tFar = Infinity, ok = true;
+      const slab = (o, d) => {
+        if (Math.abs(d) < 1e-8) { if (Math.abs(o) > half) ok = false; return; }
+        let ta = (-half - o) / d, tb = (half - o) / d;
+        if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+        if (ta > tNear) tNear = ta;
+        if (tb < tFar) tFar = tb;
+      };
+      slab(lox, ldx); slab(loy, ldy); slab(loz, ldz);
+      if (ok && tNear <= tFar && tNear > 1e-4) consider(tNear);
+    }
+
+    const spheres = [
+      [0.40, 0.368, -0.32, 0.37],
+      [state.params.sphereX, 0.318, 0.46, 0.32],
+    ];
+    if (state.preset === 'mirror') {
+      spheres.push([0.0, 0.128, -0.65, 0.13], [-0.74, 0.128, 0.26, 0.13], [0.77, 0.108, 0.33, 0.11]);
+    }
+    for (const [cx, cy, cz, r] of spheres) {
+      const ocx = ox - cx, ocy = oy - cy, ocz = oz - cz;
+      const b = ocx * dx + ocy * dy + ocz * dz;
+      const c2 = ocx * ocx + ocy * ocy + ocz * ocz - r * r;
+      const disc = b * b - c2;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        let t = -b - sq;
+        if (t <= 1e-4) t = -b + sq;
+        consider(t);
+      }
+    }
+
+    if (!Number.isFinite(best)) return null;
+    const px = ox + best * dx, py = oy + best * dy, pz = oz + best * dz;
+    const planeDepth = (px - ox) * cam.fwd[0] + (py - oy) * cam.fwd[1] + (pz - oz) * cam.fwd[2];
+    return clamp(planeDepth, 2.2, 5.6);
+  }
+  const LIGHT_HALF_X_PICK = 0.32;
+  const LIGHT_HALF_Z_PICK = 0.27;
+
+  function focusAtPoint(clientX, clientY, options = {}) {
+    const depth = pickFocusDepth(clientX, clientY);
+    if (depth === null) return false;
+    const changed = setParam('focusDistance', depth);
+    if (!options.silent) showToast(`对焦距离 · ${depth.toFixed(2)} m`);
+    return changed;
+  }
+
+  function releaseCameraPointers() {
+    cameraPointers.clear();
+    cameraDrag.mode = 'none';
+    $('#glCanvas').classList.remove('is-dragging');
+  }
+
+  function bindCameraInteractions() {
+    const canvas = $('#glCanvas');
+
+    canvas.addEventListener('pointerdown', event => {
+      if (!state.engineReady) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      cameraPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+      if (cameraPointers.size === 1) {
+        cameraDrag.mode = 'orbit';
+        cameraDrag.lastX = event.clientX;
+        cameraDrag.lastY = event.clientY;
+        canvas.classList.add('is-dragging');
+      } else {
+        cameraDrag.mode = 'pinch';
+        cameraDrag.pinchGap = cameraPairGap();
+        cameraDrag.pinchDistance = state.camera.distance;
+      }
+      event.preventDefault();
+    });
+
+    canvas.addEventListener('pointermove', event => {
+      if (!cameraPointers.has(event.pointerId)) return;
+      cameraPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (cameraDrag.mode === 'pinch' && cameraPointers.size >= 2) {
+        const gap = cameraPairGap();
+        updateCamera({ distance: cameraDrag.pinchDistance * (cameraDrag.pinchGap / gap) });
+      } else if (cameraDrag.mode === 'orbit') {
+        const dx = event.clientX - cameraDrag.lastX;
+        const dy = event.clientY - cameraDrag.lastY;
+        cameraDrag.lastX = event.clientX;
+        cameraDrag.lastY = event.clientY;
+        if (dx !== 0 || dy !== 0) {
+          updateCamera({
+            yaw: state.camera.yaw - dx * ORBIT_SENSITIVITY,
+            pitch: state.camera.pitch + dy * ORBIT_SENSITIVITY,
+          });
+        }
+      }
+      event.preventDefault();
+    });
+
+    const onPointerEnd = event => {
+      if (!cameraPointers.has(event.pointerId)) return;
+      cameraPointers.delete(event.pointerId);
+      try { canvas.releasePointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+      if (cameraPointers.size === 1) {
+        const only = cameraPointers.values().next().value;
+        cameraDrag.mode = 'orbit';
+        cameraDrag.lastX = only.x;
+        cameraDrag.lastY = only.y;
+      } else if (cameraPointers.size === 0) {
+        cameraDrag.mode = 'none';
+        canvas.classList.remove('is-dragging');
+      } else {
+        cameraDrag.mode = 'pinch';
+        cameraDrag.pinchGap = cameraPairGap();
+        cameraDrag.pinchDistance = state.camera.distance;
+      }
+    };
+    canvas.addEventListener('pointerup', onPointerEnd);
+    canvas.addEventListener('pointercancel', onPointerEnd);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('blur', releaseCameraPointers);
+
+    canvas.addEventListener('wheel', event => {
+      if (!state.engineReady) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+      const delta = clamp(event.deltaY * unit, -300, 300);
+      if (delta === 0) return;
+      updateCamera({ distance: state.camera.distance * Math.exp(delta * 0.00125) });
+    }, { passive: false });
+
+    canvas.addEventListener('dblclick', event => {
+      if (!state.engineReady) return;
+      event.preventDefault();
+      focusAtPoint(event.clientX, event.clientY);
+    });
+  }
+
+  async function handleExportClick() {
+    if (exportInFlight) return;
+    if (!engine || typeof engine.exportPNG !== 'function') {
+      showToast('渲染管线尚未就绪，无法导出');
+      return;
+    }
+    exportInFlight = true;
+    const btn = $('#exportBtn');
+    const label = $('#exportLabel');
+    const sub = $('#exportSub');
+    const prevSub = sub ? sub.textContent : '';
+    btn.disabled = true;
+    btn.classList.add('is-busy');
+    if (label) label.textContent = '正在编码高清 PNG…';
+    if (sub) sub.textContent = 'OFFSCREEN · 2× SUPERSAMPLING';
+    try {
+      const info = await engine.exportPNG();
+      const scaleText = Math.abs(info.scale - 2) < 0.005 ? '2× 超采样' : `${info.scale.toFixed(2)}× 超采样`;
+      showToast(`已导出高清 PNG · ${info.width} × ${info.height} · ${scaleText}`, 3200);
+      if (sub) sub.textContent = `${info.width} × ${info.height} · ACES FILMIC`;
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : '未知错误';
+      showToast(`导出失败 · ${msg}`, 3200);
+      if (sub) sub.textContent = prevSub;
+    } finally {
+      exportInFlight = false;
+      btn.disabled = false;
+      btn.classList.remove('is-busy');
+      if (label) label.textContent = '导出高清渲染 PNG';
+    }
+  }
+
+  function bindStaticUI() {
+    // 滑杆
+    $$('input[type="range"][data-param]').forEach(input => {
+      input.addEventListener('input', () => {
+        setParam(input.dataset.param, input.value);
+      });
+    });
+
+    // 预设
+    $$('.preset').forEach(btn => {
+      btn.addEventListener('click', () => setPreset(btn.dataset.preset));
+    });
+
+    // 分辨率倍率
+    $$('#scaleGroup button').forEach(btn => {
+      btn.addEventListener('click', () => setParam('scale', btn.dataset.scale));
+    });
+
+    // 暂停 / 重置 / 导出
+    $('#pauseBtn').addEventListener('click', () => setPaused(!state.paused));
+    $('#resetViewBtn').addEventListener('click', () => resetView());
+    $('#exportBtn').addEventListener('click', () => { handleExportClick(); });
+    $('#retryBtn').addEventListener('click', () => window.location.reload());
+
+    // 画布交互：360° 环绕、滚轮/双指缩放、双击对焦
+    bindCameraInteractions();
+
+    // 控制台折叠
+    $('#panelCollapse').addEventListener('click', () => setPanelCollapsed(true));
+    $('#panelExpand').addEventListener('click', () => setPanelCollapsed(false));
+
+    // 键盘快捷键
+    window.addEventListener('keydown', event => {
+      const errOverlay = $('#errorOverlay');
+      if (errOverlay && !errOverlay.hidden) return;
+      const tag = event.target && event.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.code === 'Space') {
+        event.preventDefault();
+        setPaused(!state.paused);
+      } else if (event.key === 'r' || event.key === 'R') {
+        resetView();
+      } else if (event.key === 'c' || event.key === 'C') {
+        setPanelCollapsed(!state.panelCollapsed);
+      } else if (event.key === '1') {
+        setPreset('classic');
+      } else if (event.key === '2') {
+        setPreset('mirror');
+      } else if (event.key === '3') {
+        setPreset('sunset');
+      }
+    });
+
+    // 移动端默认收起控制台，避免遮挡画面
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      setPanelCollapsed(true, { silent: true });
+    } else {
+      $('#panelExpand').setAttribute('aria-expanded', 'true');
+    }
+  }
+
+  /* ============================================================
+     对外只读调试接口（供自动化验收与二次集成）
+     ============================================================ */
+  window.CornellLab = {
+    getState() {
+      const engineInfo = engine && typeof engine.getInfo === 'function' ? engine.getInfo() : null;
+      return {
+        preset: state.preset,
+        params: { ...state.params },
+        camera: { ...state.camera, target: state.camera.target.slice() },
+        paused: state.paused,
+        panelCollapsed: state.panelCollapsed,
+        engineReady: state.engineReady,
+        engine: engineInfo,
+      };
+    },
+    setPreset,
+    setParam,
+    resetView,
+    setPaused,
+    setPanelCollapsed,
+    exportPNG(options) {
+      if (engine && typeof engine.exportPNG === 'function') return engine.exportPNG(options);
+      return Promise.reject(new Error('engine not ready'));
+    },
+  };
+
+  /* ============================================================
+     WebGL 渲染引擎：设备探测 → 浮动/回退累积目标 → 着色器管线
+     ============================================================ */
+  const GL_CONTEXT_OPTIONS = {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+    powerPreference: 'high-performance',
+    failIfMajorPerformanceCaveat: false,
+    desynchronized: false,
+  };
+  const EXPOSURE = 0.92;
+  const MAX_FLOAT_SAMPLES = 4096;
+  const MAX_RGBA8_SAMPLES = 255;
+
+  function kelvinToLinearRGB(kelvin) {
+    const t = clamp(Number(kelvin) || 4500, 1000, 12000) / 100;
+    let r, g, b;
+    if (t <= 66) {
+      r = 255;
+      g = 99.4708025861 * Math.log(t) - 161.1195681661;
+      b = t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+    } else {
+      r = 329.698727446 * Math.pow(t - 60, -0.1332047592);
+      g = 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+      b = 255;
+    }
+    const raw = [r, g, b].map(v => Math.pow(clamp(v / 255, 0, 1), 2.2));
+    // 模拟显示端白平衡适应：保留约六成色温色偏，其余向白光收敛。
+    const chroma = 0.55;
+    const mixed = raw.map(v => v * chroma + (1 - chroma));
+    // 按亮度归一化：色温只改变冷暖色偏，不额外改变整体曝光强度。
+    const lum = 0.2126 * mixed[0] + 0.7152 * mixed[1] + 0.0722 * mixed[2];
+    return mixed.map(v => v / Math.max(lum, 1e-4));
+  }
+
+  function computeCameraBasis() {
+    const c = state.camera;
+    const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
+    const sy = Math.sin(c.yaw), cy = Math.cos(c.yaw);
+    const pos = [
+      c.target[0] + c.distance * sy * cp,
+      c.target[1] + c.distance * sp,
+      c.target[2] + c.distance * cy * cp,
+    ];
+    const f = [c.target[0] - pos[0], c.target[1] - pos[1], c.target[2] - pos[2]];
+    const fLen = Math.hypot(f[0], f[1], f[2]) || 1;
+    f[0] /= fLen; f[1] /= fLen; f[2] /= fLen;
+    // right = normalize(cross(forward, worldUp))
+    let right = [f[1] * 0 - f[2] * 1, f[2] * 0 - f[0] * 0, f[0] * 1 - f[1] * 0];
+    const rLen = Math.hypot(right[0], right[1], right[2]) || 1;
+    right = right.map(v => v / rLen);
+    // up = cross(right, forward)
+    const up = [
+      right[1] * f[2] - right[2] * f[1],
+      right[2] * f[0] - right[0] * f[2],
+      right[0] * f[1] - right[1] * f[0],
+    ];
+    return { pos, fwd: f, right, up, tanHalfFov: Math.tan((38.5 * Math.PI / 180) / 2) };
+  }
+
+  /* ---------- GLSL 源码构造（WebGL2 用 ES 3.00，WebGL1 用 ES 1.00） ---------- */
+  function vertexSource(api) {
+    if (api === 'es3') {
+      return `#version 300 es
+precision highp float;
+in vec2 aPosition;
+out vec2 vUv;
+void main() {
+  vUv = aPosition * 0.5 + 0.5;
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}`;
+    }
+    return `precision highp float;
+attribute vec2 aPosition;
+varying vec2 vUv;
+void main() {
+  vUv = aPosition * 0.5 + 0.5;
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}`;
+  }
+
+  const DISPLAY_FRAGMENT_BODY = `
+uniform sampler2D uAccum;
+uniform vec2 uTexSize;
+uniform int uRGBA8;
+uniform float uExposure;
+#define SAMPLE_TEX(s, uv) CP_TEXTURE(s, uv)
+#define FRAG_OUT CP_FRAG_OUT
+
+vec3 decodeAccum(vec4 c) {
+  if (uRGBA8 == 1) return (c.rgb * c.rgb) * 8.0;
+  return max(c.rgb, 0.0);
+}
+
+// 手工双线性采样：不依赖浮点纹理线性过滤扩展，同时保证 2x 导出平滑。
+vec3 sampleAccum(vec2 uv) {
+  vec2 tc = uv * uTexSize - 0.5;
+  vec2 base = floor(tc);
+  vec2 f = clamp(tc - base, 0.0, 1.0);
+  vec2 hiCoord = uTexSize - 1.0;
+  vec2 p00 = (clamp(base, vec2(0.0), hiCoord) + 0.5) / uTexSize;
+  vec2 p10 = (clamp(base + vec2(1.0, 0.0), vec2(0.0), hiCoord) + 0.5) / uTexSize;
+  vec2 p01 = (clamp(base + vec2(0.0, 1.0), vec2(0.0), hiCoord) + 0.5) / uTexSize;
+  vec2 p11 = (clamp(base + vec2(1.0, 1.0), vec2(0.0), hiCoord) + 0.5) / uTexSize;
+  vec3 c00 = decodeAccum(SAMPLE_TEX(uAccum, p00));
+  vec3 c10 = decodeAccum(SAMPLE_TEX(uAccum, p10));
+  vec3 c01 = decodeAccum(SAMPLE_TEX(uAccum, p01));
+  vec3 c11 = decodeAccum(SAMPLE_TEX(uAccum, p11));
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+// ACES Filmic：Stephen Hill 拟合的 RRT + ODT 曲线（列主序矩阵）
+vec3 acesFilmic(vec3 color) {
+  const mat3 ACES_INPUT = mat3(
+    vec3(0.59719, 0.07600, 0.02840),
+    vec3(0.35458, 0.90834, 0.13383),
+    vec3(0.04823, 0.13383, 0.83777)
+  );
+  const mat3 ACES_OUTPUT = mat3(
+    vec3(1.60475, -0.10208, -0.00327),
+    vec3(-0.53108, 1.10813, -0.07276),
+    vec3(-0.07367, -0.00605, 1.07602)
+  );
+  color = ACES_INPUT * max(color, 0.0);
+  vec3 a = color * (color + 0.0245786) - 0.000090537;
+  vec3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
+  return ACES_OUTPUT * (a / b);
+}
+
+float displayDither(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+  vec3 linearColor = sampleAccum(vUv) * uExposure;
+  vec3 toneMapped = acesFilmic(linearColor / 0.6);
+  toneMapped = clamp(toneMapped, 0.0, 1.0);
+  // 严格 sRGB Gamma 2.2，保留高光滚降，避免单通道硬截断。
+  vec3 displayColor = pow(toneMapped, vec3(1.0 / 2.2));
+  float dither = (displayDither(gl_FragCoord.xy) - 0.5) / 255.0;
+  FRAG_OUT = vec4(clamp(displayColor + dither, 0.0, 1.0), 1.0);
+}`;
+
+  function displayFragmentSource(api) {
+    if (api === 'es3') {
+      const head = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vUv;
+out vec4 fragColor;
+#define CP_TEXTURE(s, uv) texture(s, uv)
+#define CP_FRAG_OUT fragColor
+`;
+      return head + DISPLAY_FRAGMENT_BODY;
+    }
+    const head = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+precision highp int;
+#else
+precision mediump float;
+precision mediump int;
+#endif
+varying vec2 vUv;
+#define CP_TEXTURE(s, uv) texture2D(s, uv)
+#define CP_FRAG_OUT gl_FragColor
+`;
+    return head + DISPLAY_FRAGMENT_BODY;
+  }
+
+  const RNG_PCG_BLOCK = `#define RNG_TYPE uint
+uint pcgHash(uint value) {
+  uint state = value * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+RNG_TYPE rngInit(vec2 pixel, int frame) {
+  uint pixelIndex = uint(pixel.x) + uint(pixel.y) * 8192u;
+  uint seed = pixelIndex * 1664525u + uint(frame) * 1013904223u + 0x9E3779B9u;
+  uint s = pcgHash(seed);
+  return s == 0u ? 0x6D2B79F5u : s;
+}
+float rngNext(inout RNG_TYPE s) {
+  s = s * 747796405u + 2891336453u;
+  uint word = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  word = (word >> 22u) ^ word;
+  return float(word) * (1.0 / 4294967296.0);
+}
+`;
+
+  const RNG_HASH_BLOCK = `#define RNG_TYPE vec3
+RNG_TYPE rngInit(vec2 pixel, int frame) {
+  return vec3(pixel.x + 3.0, pixel.y + 7.0, float(frame) * 0.6180339887 + 1.0);
+}
+float rngNext(inout RNG_TYPE s) {
+  s.z += 1.0;
+  vec3 p3 = fract(vec3(s.x, s.y, s.z) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yxz + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+`;
+
+  const PATH_UNIFORMS = `uniform sampler2D uPrev;
+uniform vec2 uResolution;
+uniform int uFrame;
+uniform int uMaxBounces;
+uniform int uRGBA8;
+uniform float uLightIntensity;
+uniform vec3 uLightColor;
+uniform float uGlassIor;
+uniform float uMetalRoughness;
+uniform float uAperture;
+uniform float uFocusDistance;
+uniform float uSphereX;
+uniform int uPreset;
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uCamForward;
+uniform float uTanHalfFov;
+#define SAMPLE_HISTORY(s, uv) CP_TEXTURE(s, uv)
+#define FRAG_OUT CP_FRAG_OUT
+`;
+
+  const PATH_FRAGMENT_BODY = `
+const float PI = 3.14159265359;
+const float INF = 1e9;
+const float EPS = 1e-4;
+const float SAMPLE_CLAMP = 24.0;
+const float LIGHT_RADIANCE = 16.0;
+const float LIGHT_Y = 1.992;
+const vec3 LIGHT_CENTER = vec3(0.0, 1.992, -0.02);
+const vec2 LIGHT_HALF = vec2(0.32, 0.27);
+const float LIGHT_AREA = 0.3456;
+const vec3 METAL_CENTER = vec3(0.40, 0.368, -0.32);
+const float METAL_RADIUS = 0.37;
+const vec3 CUBE_CENTER = vec3(-0.50, 0.298, -0.34);
+const float CUBE_HALF = 0.30;
+const float CUBE_COS = 0.913089;
+const float CUBE_SIN = -0.407760;
+const float GLASS_Y = 0.318;
+const float GLASS_Z = 0.46;
+const float GLASS_RADIUS = 0.32;
+
+// 0 = 经典康奈尔盒 / 1 = 镜面万花球 / 2 = 日落金辉
+vec3 paletteLeft() {
+  if (uPreset == 1) return vec3(0.10, 0.20, 0.58);
+  if (uPreset == 2) return vec3(0.55, 0.055, 0.035);
+  return vec3(0.60, 0.068, 0.045);
+}
+vec3 paletteRight() {
+  if (uPreset == 1) return vec3(0.64, 0.30, 0.06);
+  if (uPreset == 2) return vec3(0.60, 0.36, 0.06);
+  return vec3(0.075, 0.44, 0.165);
+}
+vec3 paletteFloor() {
+  if (uPreset == 1) return vec3(0.62, 0.66, 0.72);
+  if (uPreset == 2) return vec3(0.70, 0.64, 0.55);
+  return vec3(0.72, 0.69, 0.64);
+}
+vec3 paletteCeil() {
+  if (uPreset == 1) return vec3(0.68, 0.72, 0.78);
+  if (uPreset == 2) return vec3(0.76, 0.72, 0.63);
+  return vec3(0.78, 0.76, 0.72);
+}
+vec3 paletteBack() {
+  if (uPreset == 1) return vec3(0.64, 0.68, 0.74);
+  if (uPreset == 2) return vec3(0.75, 0.70, 0.61);
+  return vec3(0.75, 0.73, 0.69);
+}
+vec3 paletteFront() {
+  if (uPreset == 1) return vec3(0.62, 0.66, 0.72);
+  if (uPreset == 2) return vec3(0.72, 0.67, 0.58);
+  return vec3(0.74, 0.72, 0.68);
+}
+vec3 paletteCube() {
+  if (uPreset == 2) return vec3(0.88, 0.84, 0.75);
+  return vec3(0.85, 0.82, 0.76);
+}
+vec3 paletteMetalF0() {
+  if (uPreset == 1) return vec3(0.94, 0.96, 1.0);
+  if (uPreset == 2) return vec3(1.0, 0.76, 0.34);
+  return vec3(0.94, 0.83, 0.63);
+}
+vec3 paletteCubeF0() {
+  if (uPreset == 1) return vec3(0.86, 0.90, 0.96);
+  if (uPreset == 2) return vec3(1.0, 0.72, 0.30);
+  return vec3(0.94, 0.83, 0.63);
+}
+vec3 paletteGlassAbsorb() {
+  if (uPreset == 1) return vec3(0.018, 0.028, 0.040);
+  if (uPreset == 2) return vec3(0.16, 0.070, 0.018);
+  return vec3(0.035, 0.012, 0.018);
+}
+
+struct Ray {
+  vec3 o;
+  vec3 d;
+};
+
+// material: 0 = miss, 1 = diffuse, 2 = conductor GGX, 3 = dielectric glass, 4 = area light
+struct Surface {
+  float t;
+  vec3 p;
+  vec3 n;
+  int material;
+  vec3 albedo;
+  vec3 f0;
+  float rough;
+};
+
+Surface emptySurface() {
+  Surface s;
+  s.t = INF;
+  s.p = vec3(0.0);
+  s.n = vec3(0.0, 1.0, 0.0);
+  s.material = 0;
+  s.albedo = vec3(0.0);
+  s.f0 = vec3(0.0);
+  s.rough = 1.0;
+  return s;
+}
+
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float misWeight(float pA, float pB) { return pA / max(pA + pB, 1e-7); }
+
+void buildBasis(vec3 n, out vec3 t, out vec3 b) {
+  vec3 helper = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  t = normalize(cross(helper, n));
+  b = cross(n, t);
+}
+
+vec3 cosineHemisphere(vec3 n, inout RNG_TYPE rng) {
+  float u1 = rngNext(rng);
+  float u2 = rngNext(rng);
+  float r = sqrt(u1);
+  float phi = 2.0 * PI * u2;
+  float x = r * cos(phi);
+  float y = r * sin(phi);
+  float z = sqrt(max(0.0, 1.0 - u1));
+  vec3 t, b;
+  buildBasis(n, t, b);
+  return normalize(t * x + b * y + n * z);
+}
+
+float ggxD(float nDotH, float alpha) {
+  float a2 = alpha * alpha;
+  float d = nDotH * nDotH * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * d * d, 1e-7);
+}
+
+float smithG1(float nDotV, float alpha) {
+  float a2 = alpha * alpha;
+  return (2.0 * nDotV) / max(nDotV + sqrt(a2 + (1.0 - a2) * nDotV * nDotV), 1e-5);
+}
+
+vec3 fresnelSchlick(vec3 f0, float cosTheta) {
+  float m = clamp(1.0 - cosTheta, 0.0, 1.0);
+  float m2 = m * m;
+  return f0 + (vec3(1.0) - f0) * (m2 * m2 * m);
+}
+
+vec3 sampleGGXNormal(vec3 n, float alpha, inout RNG_TYPE rng) {
+  float u1 = rngNext(rng);
+  float u2 = rngNext(rng);
+  float a2 = alpha * alpha;
+  float cosTheta = sqrt((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1e-6));
+  float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+  float phi = 2.0 * PI * u2;
+  vec3 t, b;
+  buildBasis(n, t, b);
+  return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + n * cosTheta);
+}
+
+vec3 sampleLightPoint(inout RNG_TYPE rng) {
+  float u1 = rngNext(rng);
+  float u2 = rngNext(rng);
+  return vec3(
+    LIGHT_CENTER.x + (u1 * 2.0 - 1.0) * LIGHT_HALF.x,
+    LIGHT_CENTER.y - 0.002,
+    LIGHT_CENTER.z + (u2 * 2.0 - 1.0) * LIGHT_HALF.y
+  );
+}
+
+void tryWall(Ray r, float t, vec3 n, vec3 albedo, inout Surface best) {
+  if (t <= EPS) return;
+  vec3 p = r.o + t * r.d;
+  if (p.x < -1.0005 || p.x > 1.0005) return;
+  if (p.y < -0.0005 || p.y > 2.0005) return;
+  if (p.z < -1.0005 || p.z > 1.0005) return;
+  if (t < best.t) {
+    best.t = t;
+    best.p = p;
+    best.n = n;
+    best.material = 1;
+    best.albedo = albedo;
+    best.f0 = vec3(0.0);
+    best.rough = 1.0;
+  }
+}
+
+bool intersectCube(Ray r, out float tHit, out vec3 nHit) {
+  tHit = INF;
+  nHit = vec3(0.0, 1.0, 0.0);
+  vec3 oc = r.o - CUBE_CENTER;
+  vec3 lo = vec3(CUBE_COS * oc.x - CUBE_SIN * oc.z, oc.y, CUBE_SIN * oc.x + CUBE_COS * oc.z);
+  vec3 ld = vec3(CUBE_COS * r.d.x - CUBE_SIN * r.d.z, r.d.y, CUBE_SIN * r.d.x + CUBE_COS * r.d.z);
+  float tNear = -INF;
+  float tFar = INF;
+  int axis = -1;
+
+  if (abs(ld.x) < 1e-8) {
+    if (abs(lo.x) > CUBE_HALF) return false;
+  } else {
+    float inv = 1.0 / ld.x;
+    float ta = (-CUBE_HALF - lo.x) * inv;
+    float tb = (CUBE_HALF - lo.x) * inv;
+    if (ta > tb) { float tmp = ta; ta = tb; tb = tmp; }
+    if (ta > tNear) { tNear = ta; axis = 0; }
+    if (tb < tFar) tFar = tb;
+  }
+  if (abs(ld.y) < 1e-8) {
+    if (abs(lo.y) > CUBE_HALF) return false;
+  } else {
+    float inv = 1.0 / ld.y;
+    float ta = (-CUBE_HALF - lo.y) * inv;
+    float tb = (CUBE_HALF - lo.y) * inv;
+    if (ta > tb) { float tmp = ta; ta = tb; tb = tmp; }
+    if (ta > tNear) { tNear = ta; axis = 1; }
+    if (tb < tFar) tFar = tb;
+  }
+  if (abs(ld.z) < 1e-8) {
+    if (abs(lo.z) > CUBE_HALF) return false;
+  } else {
+    float inv = 1.0 / ld.z;
+    float ta = (-CUBE_HALF - lo.z) * inv;
+    float tb = (CUBE_HALF - lo.z) * inv;
+    if (ta > tb) { float tmp = ta; ta = tb; tb = tmp; }
+    if (ta > tNear) { tNear = ta; axis = 2; }
+    if (tb < tFar) tFar = tb;
+  }
+
+  if (axis < 0 || tNear > tFar || tNear <= EPS) return false;
+
+  vec3 nl = vec3(0.0);
+  if (axis == 0) nl.x = ld.x > 0.0 ? -1.0 : 1.0;
+  else if (axis == 1) nl.y = ld.y > 0.0 ? -1.0 : 1.0;
+  else nl.z = ld.z > 0.0 ? -1.0 : 1.0;
+
+  tHit = tNear;
+  nHit = normalize(vec3(CUBE_COS * nl.x + CUBE_SIN * nl.z, nl.y, -CUBE_SIN * nl.x + CUBE_COS * nl.z));
+  return true;
+}
+
+bool intersectSphere(Ray r, vec3 center, float radius, out float tHit, out vec3 nHit) {
+  tHit = INF;
+  nHit = vec3(0.0, 1.0, 0.0);
+  vec3 oc = r.o - center;
+  float b = dot(oc, r.d);
+  float c = dot(oc, oc) - radius * radius;
+  float disc = b * b - c;
+  if (disc < 0.0) return false;
+  float sq = sqrt(disc);
+  float t = -b - sq;
+  if (t <= EPS) {
+    t = -b + sq;
+    if (t <= EPS) return false;
+  }
+  tHit = t;
+  nHit = normalize(r.o + t * r.d - center);
+  return true;
+}
+
+void trySphere(Ray r, vec3 center, float radius, int mat, vec3 albedo, vec3 f0, float rough, inout Surface best) {
+  float t;
+  vec3 n;
+  if (intersectSphere(r, center, radius, t, n) && t < best.t) {
+    best.t = t;
+    best.p = r.o + t * r.d;
+    best.n = n;
+    best.material = mat;
+    best.albedo = albedo;
+    best.f0 = f0;
+    best.rough = rough;
+  }
+}
+
+float intersectLightPlane(Ray r) {
+  if (abs(r.d.y) < 1e-7) return INF;
+  float t = (LIGHT_CENTER.y - r.o.y) / r.d.y;
+  if (t <= EPS) return INF;
+  vec3 p = r.o + t * r.d;
+  if (abs(p.x - LIGHT_CENTER.x) > LIGHT_HALF.x || abs(p.z - LIGHT_CENTER.z) > LIGHT_HALF.y) return INF;
+  return t;
+}
+
+Surface intersectScene(Ray r, bool primary) {
+  Surface best = emptySurface();
+
+  // 封闭盒用于所有弹射与阴影光线；仅主射线对相机所在外侧的盒壁做“建筑剖切”剔除，
+  // 这样相机可以 360° 环绕盒体观察内部而不会被前墙遮挡。
+  if (abs(r.d.x) > 1e-7) {
+    if (!primary || uCamPos.x > -1.0001) {
+      tryWall(r, (-1.0 - r.o.x) / r.d.x, vec3(1.0, 0.0, 0.0), paletteLeft(), best);
+    }
+    if (!primary || uCamPos.x < 1.0001) {
+      tryWall(r, ( 1.0 - r.o.x) / r.d.x, vec3(-1.0, 0.0, 0.0), paletteRight(), best);
+    }
+  }
+  if (abs(r.d.y) > 1e-7) {
+    if (!primary || uCamPos.y > 0.0001) {
+      tryWall(r, (0.0 - r.o.y) / r.d.y, vec3(0.0, 1.0, 0.0), paletteFloor(), best);
+    }
+    if (!primary || uCamPos.y < 1.9999) {
+      tryWall(r, (2.0 - r.o.y) / r.d.y, vec3(0.0, -1.0, 0.0), paletteCeil(), best);
+    }
+  }
+  if (abs(r.d.z) > 1e-7) {
+    if (!primary || uCamPos.z > -1.0001) {
+      tryWall(r, (-1.0 - r.o.z) / r.d.z, vec3(0.0, 0.0, 1.0), paletteBack(), best);
+    }
+    if (!primary || uCamPos.z < 1.0001) {
+      tryWall(r, (1.0 - r.o.z) / r.d.z, vec3(0.0, 0.0, -1.0), paletteFront(), best);
+    }
+  }
+
+  float tLight = intersectLightPlane(r);
+  if (tLight < best.t) {
+    best.t = tLight;
+    best.p = r.o + tLight * r.d;
+    best.n = vec3(0.0, -1.0, 0.0);
+    best.material = 4;
+    best.albedo = vec3(1.0);
+    best.f0 = vec3(0.0);
+    best.rough = 1.0;
+  }
+
+  // 旋转磨砂白立方体（镜面预设下改为抛光金属）
+  float tCube;
+  vec3 nCube;
+  if (intersectCube(r, tCube, nCube) && tCube < best.t) {
+    best.t = tCube;
+    best.p = r.o + tCube * r.d;
+    best.n = nCube;
+    best.albedo = paletteCube();
+    best.f0 = paletteCubeF0();
+    best.rough = uMetalRoughness;
+    best.material = (uPreset == 1) ? 2 : 1;
+  }
+
+  // 可调粗糙度导体金属球
+  trySphere(r, METAL_CENTER, METAL_RADIUS, 2, vec3(0.0), paletteMetalF0(), uMetalRoughness, best);
+
+  // 主玻璃球（斯涅尔 + Schlick 菲涅尔 + 全反射）
+  trySphere(r, vec3(uSphereX, GLASS_Y, GLASS_Z), GLASS_RADIUS, 3, vec3(1.0), vec3(0.0), 0.0, best);
+
+  // 镜面万花球预设的卫星镜面球
+  if (uPreset == 1) {
+    trySphere(r, vec3(0.0, 0.128, -0.65), 0.13, 2, vec3(0.0), vec3(1.0, 0.72, 0.30), uMetalRoughness, best);
+    trySphere(r, vec3(-0.74, 0.128, 0.26), 0.13, 2, vec3(0.0), vec3(0.96, 0.48, 0.28), uMetalRoughness, best);
+    trySphere(r, vec3(0.77, 0.108, 0.33), 0.11, 2, vec3(0.0), vec3(0.90, 0.94, 1.0), uMetalRoughness, best);
+  }
+
+  return best;
+}
+
+bool occluded(Ray r, float maxDist) {
+  Surface s = intersectScene(r, false);
+  return s.material != 0 && s.t < maxDist - 0.003;
+}
+
+bool russianRoulette(inout vec3 throughput, int depth, int startDepth, inout RNG_TYPE rng) {
+  if (depth < startDepth) return true;
+  float survival = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.08, 0.95);
+  if (rngNext(rng) > survival) return false;
+  throughput /= survival;
+  return true;
+}
+
+vec3 tracePath(Ray startRay, inout RNG_TYPE rng) {
+  vec3 radiance = vec3(0.0);
+  vec3 throughput = vec3(1.0);
+  vec3 lightRadiance = uLightColor * (LIGHT_RADIANCE * uLightIntensity);
+  vec3 glassCenter = vec3(uSphereX, GLASS_Y, GLASS_Z);
+  Ray ray = startRay;
+  vec3 prevPos = startRay.o;
+  float prevPdf = 1.0;
+  int prevBsdf = 0; // 0 = 镜面/直接，1 = 漫反射，2 = 金属 GGX
+
+  for (int depth = 0; depth < 8; depth++) {
+    if (depth >= uMaxBounces) break;
+    bool primary = depth == 0;
+    Surface s = intersectScene(ray, primary);
+    if (s.material == 0) {
+      radiance += throughput * vec3(0.004, 0.005, 0.007);
+      break;
+    }
+
+    // 面光源：直接可见时全量计入；经漫反射/金属 BSDF 命中时按 MIS 权重计入。
+    // 非相机直接可见的命中做单样本亮度上限，抑制玻璃焦散与锐利金属高光带来的萤火虫噪声。
+    if (s.material == 4) {
+      if (depth == 0) {
+        radiance += throughput * lightRadiance;
+      } else {
+        vec3 lightEmission;
+        if (prevBsdf == 0) {
+          lightEmission = throughput * lightRadiance;
+        } else {
+          vec3 toHit = s.p - prevPos;
+          float d2 = dot(toHit, toHit);
+          float dist = sqrt(max(d2, 1e-8));
+          float cosL = max(toHit.y / dist, 1e-4);
+          float pL = d2 / max(LIGHT_AREA * cosL, 1e-6);
+          lightEmission = throughput * lightRadiance * misWeight(prevPdf, pL);
+        }
+        radiance += min(lightEmission, vec3(2.8));
+      }
+      break;
+    }
+
+    if (s.material == 1) {
+      // 漫反射：余弦加权 BSDF + NEE/MIS
+      vec3 wo = -ray.d;
+      vec3 n = s.n;
+      if (dot(n, wo) < 0.0) n = -n;
+
+      vec3 lp = sampleLightPoint(rng);
+      vec3 toL = lp - s.p;
+      float d2 = dot(toL, toL);
+      float dist = sqrt(max(d2, 1e-8));
+      vec3 wi = toL / dist;
+      float cosS = dot(n, wi);
+      float cosL = wi.y;
+      if (cosS > 0.0 && cosL > 0.0) {
+        Ray shadowRay;
+        shadowRay.o = s.p + n * 0.0025;
+        shadowRay.d = wi;
+        if (!occluded(shadowRay, dist - 0.004)) {
+          float pL = d2 / max(LIGHT_AREA * cosL, 1e-6);
+          float pB = cosS / PI;
+          float wL = misWeight(pL, pB);
+          vec3 nee = throughput * (s.albedo / PI) * lightRadiance * (cosS * LIGHT_AREA * cosL / d2) * wL;
+          radiance += min(nee, vec3(2.5));
+        }
+      }
+
+      vec3 wiS = cosineHemisphere(n, rng);
+      float cosNew = dot(n, wiS);
+      if (cosNew <= 0.0) break;
+      throughput *= s.albedo;
+      if (!russianRoulette(throughput, depth, 2, rng)) break;
+      prevPos = s.p;
+      prevPdf = cosNew / PI;
+      prevBsdf = 1;
+      ray.o = s.p + n * 0.0025;
+      ray.d = normalize(wiS);
+    } else if (s.material == 2) {
+      // 导体金属：GGX 法线分布 + Smith 遮蔽 + Schlick 菲涅尔，NEE/MIS
+      vec3 wo = -ray.d;
+      vec3 n = s.n;
+      if (dot(n, wo) < 0.0) n = -n;
+      float alpha = max(0.035, uMetalRoughness);
+      float nDotWo = max(dot(n, wo), 1e-4);
+
+      vec3 lp = sampleLightPoint(rng);
+      vec3 toL = lp - s.p;
+      float d2 = dot(toL, toL);
+      float dist = sqrt(max(d2, 1e-8));
+      vec3 wi = toL / dist;
+      float cosS = dot(n, wi);
+      float cosL = wi.y;
+      if (cosS > 0.0 && cosL > 0.0) {
+        vec3 h = normalize(wo + wi);
+        float woDotH = dot(wo, h);
+        float nDotH = dot(n, h);
+        if (woDotH > 0.0 && nDotH > 0.0) {
+          Ray shadowRay;
+          shadowRay.o = s.p + n * 0.0025;
+          shadowRay.d = wi;
+          if (!occluded(shadowRay, dist - 0.004)) {
+            float D = ggxD(nDotH, alpha);
+            float G = smithG1(nDotWo, alpha) * smithG1(cosS, alpha);
+            vec3 F = fresnelSchlick(s.f0, clamp(woDotH, 0.0, 1.0));
+            vec3 f = F * D * G / max(4.0 * nDotWo * cosS, 1e-5);
+            float pB = D * nDotH / max(4.0 * woDotH, 1e-5);
+            float pL = d2 / max(LIGHT_AREA * cosL, 1e-6);
+            float wL = misWeight(pL, pB);
+            vec3 nee = throughput * f * lightRadiance * (cosS * LIGHT_AREA * cosL / d2) * wL;
+            radiance += min(nee, vec3(2.5));
+          }
+        }
+      }
+
+      vec3 h = sampleGGXNormal(n, alpha, rng);
+      vec3 wiS = reflect(-wo, h);
+      float cosNew = dot(n, wiS);
+      float woDotH = dot(wo, h);
+      float nDotH = dot(n, h);
+      if (cosNew <= 0.0 || woDotH <= 0.0 || nDotH <= 0.0) break;
+      float D = ggxD(nDotH, alpha);
+      float G = smithG1(nDotWo, alpha) * smithG1(max(cosNew, 0.0), alpha);
+      vec3 F = fresnelSchlick(s.f0, clamp(woDotH, 0.0, 1.0));
+      vec3 w = F * (G * woDotH / max(nDotWo * nDotH, 1e-4));
+      w = min(w, vec3(3.0));
+      throughput *= w;
+      if (!russianRoulette(throughput, depth, 2, rng)) break;
+      float pdfB = D * nDotH / max(4.0 * woDotH, 1e-5);
+      prevPos = s.p;
+      prevPdf = pdfB;
+      prevBsdf = 2;
+      ray.o = s.p + n * 0.0025;
+      ray.d = normalize(wiS);
+    } else {
+      // 电介质玻璃：斯涅尔定律 + Schlick 菲涅尔 + 内外全反射；仅透射进入时按弦长吸收着色
+      vec3 outward = s.n;
+      vec3 rd = ray.d;
+      bool entering = dot(rd, outward) < 0.0;
+      vec3 n = entering ? outward : -outward;
+      float ior = max(uGlassIor, 1.0);
+      float eta = entering ? (1.0 / ior) : ior;
+      float cosI = clamp(-dot(rd, n), 0.0, 1.0);
+      float f0g = (ior - 1.0) / (ior + 1.0);
+      f0g *= f0g;
+      float fresnel = f0g + (1.0 - f0g) * pow(1.0 - cosI, 5.0);
+      fresnel = clamp(fresnel, 0.0, 1.0);
+      float sinT2 = eta * eta * (1.0 - cosI * cosI);
+      bool tir = sinT2 > 1.0;
+      prevBsdf = 0;
+      prevPos = s.p;
+      prevPdf = 1.0;
+
+      if (tir || rngNext(rng) < fresnel) {
+        vec3 refl = reflect(rd, n);
+        if (dot(refl, n) <= 0.0) break;
+        ray.o = s.p + n * 0.003;
+        ray.d = normalize(refl);
+      } else {
+        vec3 refr = refract(rd, n, eta);
+        if (dot(refr, refr) < 1e-8) {
+          ray.o = s.p + n * 0.003;
+          ray.d = normalize(reflect(rd, n));
+        } else {
+          if (entering) {
+            float chord = max(0.0, -2.0 * dot(s.p - glassCenter, refr));
+            float absorbScale = clamp((ior - 1.0) * 4.0, 0.0, 1.0);
+            throughput *= exp(-paletteGlassAbsorb() * (chord * absorbScale));
+          }
+          ray.o = s.p - n * 0.003;
+          ray.d = normalize(refr);
+        }
+      }
+      if (!russianRoulette(throughput, depth, 4, rng)) break;
+    }
+  }
+  return radiance;
+}
+
+void main() {
+  vec2 pixel = floor(gl_FragCoord.xy);
+  RNG_TYPE rng = rngInit(pixel, uFrame);
+
+  // R2 低差异亚像素抖动 + 像素独立 PCG 相位，兼顾抗锯齿与无条纹收敛。
+  float phaseA = rngNext(rng);
+  float phaseB = rngNext(rng);
+  vec2 jitter = fract(vec2(float(uFrame) * 0.7548776662, float(uFrame) * 0.5698402910) + vec2(phaseA, phaseB));
+  vec2 uv = (pixel + jitter) / uResolution;
+  vec2 ndc = uv * 2.0 - 1.0;
+  float aspect = uResolution.x / max(uResolution.y, 1.0);
+
+  vec3 camDir = normalize(
+    uCamForward +
+    uCamRight * (ndc.x * aspect * uTanHalfFov) +
+    uCamUp * (ndc.y * uTanHalfFov)
+  );
+  float focusScale = uFocusDistance / max(dot(camDir, uCamForward), 0.05);
+  vec3 focusPoint = uCamPos + camDir * focusScale;
+
+  float lensRadius = sqrt(rngNext(rng)) * uAperture;
+  float lensAngle = 2.0 * PI * rngNext(rng);
+  vec3 lensOffset = (uCamRight * cos(lensAngle) + uCamUp * sin(lensAngle)) * lensRadius;
+
+  Ray primaryRay;
+  primaryRay.o = uCamPos + lensOffset;
+  primaryRay.d = normalize(focusPoint - primaryRay.o);
+
+  vec3 current = tracePath(primaryRay, rng);
+  current = clamp(current, vec3(0.0), vec3(SAMPLE_CLAMP));
+
+  vec3 prev = vec3(0.0);
+  if (uFrame > 0) {
+    vec4 history = SAMPLE_HISTORY(uPrev, vUv);
+    if (uRGBA8 == 1) prev = history.rgb * history.rgb * 8.0;
+    else prev = max(history.rgb, 0.0);
+  }
+  float weight = 1.0 / float(uFrame + 1);
+  vec3 averaged = mix(prev, current, weight);
+
+  if (uRGBA8 == 1) {
+    // RGBA8 近似累积：压缩存储平方根动态范围，显示端解码；避免低位直接截断。
+    vec3 compressed = sqrt(clamp(averaged, vec3(0.0), vec3(8.0)) / 8.0);
+    FRAG_OUT = vec4(compressed, 1.0);
+  } else {
+    FRAG_OUT = vec4(averaged, 1.0);
+  }
+}`;
+
+  function pathFragmentSource(api) {
+    if (api === 'es3') {
+      return `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vUv;
+out vec4 fragColor;
+#define CP_TEXTURE(s, uv) texture(s, uv)
+#define CP_FRAG_OUT fragColor
+` + PATH_UNIFORMS + RNG_PCG_BLOCK + PATH_FRAGMENT_BODY;
+    }
+    return `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+precision highp int;
+#else
+precision mediump float;
+precision mediump int;
+#endif
+varying vec2 vUv;
+#define CP_TEXTURE(s, uv) texture2D(s, uv)
+#define CP_FRAG_OUT gl_FragColor
+` + PATH_UNIFORMS + RNG_HASH_BLOCK + PATH_FRAGMENT_BODY;
+  }
+
+  /* ---------- 设备探测与格式选择 ---------- */
+  function readGpuInfo(gl) {
+    let gpu = 'Unknown GPU';
+    let vendor = 'Unknown';
+    try {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || gpu);
+        vendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || vendor);
+      } else {
+        gpu = String(gl.getParameter(gl.RENDERER) || gpu);
+        vendor = String(gl.getParameter(gl.VENDOR) || vendor);
+      }
+    } catch (_) { /* 使用默认值 */ }
+    return { gpu, vendor, software: /swiftshader|llvmpipe|software|basic render|microsoft basic/i.test(gpu) };
+  }
+
+  function testRenderable(gl, isGL2, format) {
+    const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    let tex = null, fbo = null, ok = false;
+    try {
+      while (gl.getError() !== gl.NO_ERROR) { /* clear stale errors */ }
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (isGL2) {
+        if (format === 'float32') gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, 4, 0, gl.RGBA, gl.FLOAT, null);
+        else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 4, 4, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      } else if (format === 'float32') {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.FLOAT, null);
+      } else {
+        const extHalf = gl.getExtension('OES_texture_half_float');
+        if (!extHalf) return false;
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, extHalf.HALF_FLOAT_OES, null);
+      }
+      fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE && gl.getError() === gl.NO_ERROR;
+    } catch (_) {
+      ok = false;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex);
+      if (fbo) gl.deleteFramebuffer(fbo);
+      if (tex) gl.deleteTexture(tex);
+    }
+    return ok;
+  }
+
+  function releaseProbe(probe) {
+    if (!probe || !probe.gl) return;
+    try {
+      const lose = probe.gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch (_) { /* noop */ }
+  }
+
+  function detectWebGL() {
+    const selection = { kind: null, format: null, fallback: false, reason: null, gpuInfo: null };
+    const makeProbe = kind => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 4; canvas.height = 4;
+      let gl = null;
+      try { gl = canvas.getContext(kind, GL_CONTEXT_OPTIONS); } catch (_) { gl = null; }
+      if (!gl) return null;
+      return { canvas, gl, kind, gpuInfo: readGpuInfo(gl) };
+    };
+
+    const p2 = makeProbe('webgl2');
+    if (p2) {
+      const gl = p2.gl;
+      const extFloat = gl.getExtension('EXT_color_buffer_float');
+      const extHalf = gl.getExtension('EXT_color_buffer_half_float');
+      if (extFloat && testRenderable(gl, true, 'float32')) {
+        selection.kind = 'webgl2'; selection.format = 'float32'; selection.gpuInfo = p2.gpuInfo;
+      } else if ((extFloat || extHalf) && testRenderable(gl, true, 'float16')) {
+        selection.kind = 'webgl2'; selection.format = 'float16'; selection.gpuInfo = p2.gpuInfo;
+      }
+    }
+
+    const p1 = makeProbe('webgl');
+    if (!selection.kind && p1) {
+      const gl = p1.gl;
+      const oesFloat = gl.getExtension('OES_texture_float');
+      const cbf = gl.getExtension('WEBGL_color_buffer_float');
+      const oesHalf = gl.getExtension('OES_texture_half_float');
+      const cbhf = gl.getExtension('EXT_color_buffer_half_float');
+      if (oesFloat && cbf && testRenderable(gl, false, 'float32')) {
+        selection.kind = 'webgl1'; selection.format = 'float32'; selection.gpuInfo = p1.gpuInfo;
+      } else if (oesHalf && cbhf && testRenderable(gl, false, 'float16')) {
+        selection.kind = 'webgl1'; selection.format = 'float16'; selection.gpuInfo = p1.gpuInfo;
+      } else if (oesHalf && testRenderable(gl, false, 'float16')) {
+        selection.kind = 'webgl1'; selection.format = 'float16'; selection.gpuInfo = p1.gpuInfo;
+      }
+    }
+
+    if (!selection.kind) {
+      if (p2) {
+        selection.kind = 'webgl2'; selection.format = 'rgba8'; selection.gpuInfo = p2.gpuInfo;
+        selection.fallback = true; selection.reason = 'webgl2-float-unavailable';
+      } else if (p1) {
+        selection.kind = 'webgl1'; selection.format = 'rgba8'; selection.gpuInfo = p1.gpuInfo;
+        selection.fallback = true; selection.reason = 'webgl1-float-unavailable';
+      }
+    }
+
+    // 探测上下文保留到页面生命周期结束，避免部分驱动在紧急 loseContext 后拒绝新建上下文。
+    return selection.kind ? selection : null;
+  }
+
+  /* ---------- 渲染器实例 ---------- */
+  function createRenderer(selection) {
+    const canvas = $('#glCanvas');
+    const canvasWrap = $('#canvasWrap');
+    const isGL2 = selection.kind === 'webgl2';
+    const gl = canvas.getContext(isGL2 ? 'webgl2' : 'webgl', GL_CONTEXT_OPTIONS);
+    if (!gl) throw new Error('无法创建所选 WebGL 上下文');
+
+    const api = isGL2 ? 'es3' : 'es1';
+    const format = selection.format;
+    const isRGBA8 = format === 'rgba8';
+    const maxSamples = isRGBA8 ? MAX_RGBA8_SAMPLES : MAX_FLOAT_SAMPLES;
+
+    // 在实际上下文上再次启用格式扩展并验证
+    let halfFloatExt = null;
+    if (isGL2) {
+      gl.getExtension('EXT_color_buffer_float');
+      gl.getExtension('EXT_color_buffer_half_float');
+    } else {
+      gl.getExtension('OES_texture_float');
+      gl.getExtension('WEBGL_color_buffer_float');
+      gl.getExtension('EXT_color_buffer_half_float');
+      halfFloatExt = gl.getExtension('OES_texture_half_float');
+    }
+    if (!isRGBA8 && !testRenderable(gl, isGL2, format)) {
+      throw new Error(`浮点渲染目标不可用：${format}`);
+    }
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.DITHER);
+
+    /* 着色器编译与程序链接 */
+    function compileShader(type, source, label) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(shader) || 'unknown shader error';
+        gl.deleteShader(shader);
+        throw new Error(`${label} 编译失败：\n${log}`);
+      }
+      return shader;
+    }
+
+    function linkProgram(vsSrc, fsSrc, label) {
+      const vs = compileShader(gl.VERTEX_SHADER, vsSrc, `${label} vertex`);
+      const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc, `${label} fragment`);
+      const program = gl.createProgram();
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.bindAttribLocation(program, 0, 'aPosition');
+      gl.linkProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(program) || 'unknown link error';
+        gl.deleteProgram(program);
+        throw new Error(`${label} 链接失败：\n${log}`);
+      }
+      const uniformCache = Object.create(null);
+      return {
+        program,
+        u(name) {
+          if (!(name in uniformCache)) uniformCache[name] = gl.getUniformLocation(program, name);
+          return uniformCache[name];
+        },
+      };
+    }
+
+    const vsSrc = vertexSource(api);
+    const pathPipe = linkProgram(vsSrc, pathFragmentSource(api), 'PathTracer');
+    const displayPipe = linkProgram(vsSrc, displayFragmentSource(api), 'Display');
+
+    /* 全屏四边形 */
+    const quadBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1, -1, 1, -1, -1, 1,
+      -1, 1, 1, -1, 1, 1,
+    ]), gl.STATIC_DRAW);
+
+    function drawQuad() {
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    /* Uniform 快捷写入 */
+    const setF = (pipe, name, v) => { const l = pipe.u(name); if (l !== null) gl.uniform1f(l, v); };
+    const setI = (pipe, name, v) => { const l = pipe.u(name); if (l !== null) gl.uniform1i(l, v); };
+    const setV2 = (pipe, name, x, y) => { const l = pipe.u(name); if (l !== null) gl.uniform2f(l, x, y); };
+    const setV3 = (pipe, name, x, y, z) => { const l = pipe.u(name); if (l !== null) gl.uniform3f(l, x, y, z); };
+
+    /* 累积目标 */
+    let targets = null;
+    let front = null;
+    let back = null;
+    let accumW = 1, accumH = 1;
+    let frameCount = 0;
+    let done = false;
+    let initialized = false;
+    let rafId = 0;
+    let contextLost = false;
+    let fpsSmooth = 0;
+    let lastFrameTs = 0;
+    let lastEmitTs = 0;
+    let resizeTimer = 0;
+    let pendingResize = 0;
+    let bootedAt = performance.now();
+
+    function targetTextureFormat() {
+      if (format === 'float32') {
+        return isGL2
+          ? { internal: gl.RGBA32F, type: gl.FLOAT }
+          : { internal: gl.RGBA, type: gl.FLOAT };
+      }
+      if (format === 'float16') {
+        if (isGL2) return { internal: gl.RGBA16F, type: gl.HALF_FLOAT };
+        if (!halfFloatExt) halfFloatExt = gl.getExtension('OES_texture_half_float');
+        if (!halfFloatExt) throw new Error('OES_texture_half_float 不可用');
+        return { internal: gl.RGBA, type: halfFloatExt.HALF_FLOAT_OES };
+      }
+      return { internal: gl.RGBA, type: gl.UNSIGNED_BYTE };
+    }
+
+    function createTarget(w, h) {
+      const fmt = targetTextureFormat();
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, fmt.internal, w, h, 0, gl.RGBA, fmt.type, null);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
+        throw new Error(`帧缓冲不完整（${format}, ${w}×${h}）：0x${status.toString(16)}`);
+      }
+      return { fbo, tex, w, h };
+    }
+
+    function destroyTarget(target) {
+      if (!target) return;
+      gl.deleteFramebuffer(target.fbo);
+      gl.deleteTexture(target.tex);
+    }
+
+    function computeResolution() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const cssW = Math.max(1, canvasWrap.clientWidth);
+      const cssH = Math.max(1, canvasWrap.clientHeight);
+      const cw = Math.max(64, Math.round(cssW * dpr));
+      const ch = Math.max(64, Math.round(cssH * dpr));
+      const scale = state.params.scale;
+      let aw = Math.max(32, Math.round(cw * scale));
+      let ah = Math.max(32, Math.round(ch * scale));
+      const maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048, 4096);
+      if (aw > maxTex || ah > maxTex) {
+        const k = Math.min(maxTex / aw, maxTex / ah);
+        aw = Math.max(32, Math.floor(aw * k));
+        ah = Math.max(32, Math.floor(ah * k));
+      }
+      return { cw, ch, aw, ah };
+    }
+
+    function resize(force = false) {
+      const { cw, ch, aw, ah } = computeResolution();
+      if (!force && targets && cw === canvas.width && ch === canvas.height && aw === accumW && ah === accumH) return false;
+      canvas.width = cw;
+      canvas.height = ch;
+      if (targets) {
+        destroyTarget(targets[0]);
+        destroyTarget(targets[1]);
+      }
+      accumW = aw; accumH = ah;
+      targets = [createTarget(aw, ah), createTarget(aw, ah)];
+      front = targets[0];
+      back = targets[1];
+      frameCount = 0;
+      done = false;
+      return true;
+    }
+
+    /* 单帧路径追踪：Ping-Pong 读写累积目标 */
+    function renderSampleFrame(previewOnly = false) {
+      if (!targets || contextLost) return;
+      const sampleIndex = previewOnly ? 0 : frameCount;
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, back.fbo);
+      gl.viewport(0, 0, accumW, accumH);
+      gl.useProgram(pathPipe.program);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, front.tex);
+      setI(pathPipe, 'uPrev', 0);
+
+      setV2(pathPipe, 'uResolution', accumW, accumH);
+      setI(pathPipe, 'uFrame', sampleIndex);
+      setI(pathPipe, 'uMaxBounces', state.params.bounces);
+      setI(pathPipe, 'uRGBA8', isRGBA8 ? 1 : 0);
+      setF(pathPipe, 'uLightIntensity', state.params.lightIntensity);
+      const lightColor = kelvinToLinearRGB(state.params.colorTemp);
+      setV3(pathPipe, 'uLightColor', lightColor[0], lightColor[1], lightColor[2]);
+      setF(pathPipe, 'uGlassIor', state.params.glassIor);
+      setF(pathPipe, 'uMetalRoughness', state.params.metalRoughness);
+      setF(pathPipe, 'uAperture', state.params.aperture);
+      setF(pathPipe, 'uFocusDistance', state.params.focusDistance);
+      setF(pathPipe, 'uSphereX', state.params.sphereX);
+      const presetIndex = state.preset === 'mirror' ? 1 : state.preset === 'sunset' ? 2 : 0;
+      setI(pathPipe, 'uPreset', presetIndex);
+
+      const cam = computeCameraBasis();
+      setV3(pathPipe, 'uCamPos', cam.pos[0], cam.pos[1], cam.pos[2]);
+      setV3(pathPipe, 'uCamRight', cam.right[0], cam.right[1], cam.right[2]);
+      setV3(pathPipe, 'uCamUp', cam.up[0], cam.up[1], cam.up[2]);
+      setV3(pathPipe, 'uCamForward', cam.fwd[0], cam.fwd[1], cam.fwd[2]);
+      setF(pathPipe, 'uTanHalfFov', cam.tanHalfFov);
+
+      drawQuad();
+
+      // 交换前后累积缓冲；previewOnly 不推进 SPP
+      const tmp = front;
+      front = back;
+      back = tmp;
+
+      if (!previewOnly) {
+        frameCount += 1;
+        if (frameCount >= maxSamples) done = true;
+      }
+      renderDisplay();
+    }
+
+    function renderDisplay() {
+      if (!front || contextLost) return;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.useProgram(displayPipe.program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, front.tex);
+      setI(displayPipe, 'uAccum', 0);
+      setV2(displayPipe, 'uTexSize', accumW, accumH);
+      setI(displayPipe, 'uRGBA8', isRGBA8 ? 1 : 0);
+      setF(displayPipe, 'uExposure', EXPOSURE);
+      drawQuad();
+    }
+
+    /* ---------- 2× 超采样高清 PNG 导出（离屏 RGBA8 FBO → readPixels 翻转行 → 2D Canvas → PNG Blob） ---------- */
+    let exportBusy = false;
+    let lastExportInfo = null;
+
+    function exportDimensions() {
+      const maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048, 8192);
+      let factor = Math.min(2, maxTex / canvas.width, maxTex / canvas.height);
+      if (!Number.isFinite(factor) || factor <= 0.05) factor = 1;
+      const width = Math.max(1, Math.floor(canvas.width * factor));
+      const height = Math.max(1, Math.floor(canvas.height * factor));
+      return { factor, width, height };
+    }
+
+    function renderExportPixels(width, height) {
+      const tex = gl.createTexture();
+      const fbo = gl.createFramebuffer();
+      let bound = false;
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        bound = true;
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        if (status !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error(`导出帧缓冲不完整（0x${status.toString(16)}）`);
+        }
+        // 清空此前可能残留的 GL 错误，确保后续检查只针对本次导出
+        for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++) { /* drain */ }
+
+        // 复用显示着色器：手工双线性采样累积纹理 → ACES Filmic → Gamma 2.2 → 1/255 抖动
+        gl.viewport(0, 0, width, height);
+        gl.useProgram(displayPipe.program);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, front.tex);
+        setI(displayPipe, 'uAccum', 0);
+        setV2(displayPipe, 'uTexSize', accumW, accumH);
+        setI(displayPipe, 'uRGBA8', isRGBA8 ? 1 : 0);
+        setF(displayPipe, 'uExposure', EXPOSURE);
+        drawQuad();
+
+        const drawErr = gl.getError();
+        if (drawErr !== gl.NO_ERROR) throw new Error(`导出离屏绘制失败（GL 0x${drawErr.toString(16)}）`);
+
+        const raw = new Uint8Array(width * height * 4);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        const readErr = gl.getError();
+        if (readErr !== gl.NO_ERROR) throw new Error(`导出像素回读失败（GL 0x${readErr.toString(16)}）`);
+
+        // WebGL 像素原点在左下角，ImageData 自上而下，需要逐行翻转
+        const rowBytes = width * 4;
+        const flipped = new Uint8ClampedArray(raw.length);
+        for (let y = 0; y < height; y++) {
+          const src = (height - 1 - y) * rowBytes;
+          flipped.set(raw.subarray(src, src + rowBytes), y * rowBytes);
+        }
+        return flipped;
+      } finally {
+        if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
+        // 恢复屏幕显示，避免导出期间默认帧缓冲短暂留空
+        renderDisplay();
+      }
+    }
+
+    function triggerPNGDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    function blobToDataURL(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('PNG 数据读取失败'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    function encodeCanvasPNG(pixels, width, height) {
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = width;
+      exportCanvas.height = height;
+      const ctx = exportCanvas.getContext('2d', { alpha: false });
+      if (!ctx) return Promise.reject(new Error('无法创建 2D 导出画布'));
+      const imageData = ctx.createImageData(width, height);
+      imageData.data.set(pixels);
+      ctx.putImageData(imageData, 0, 0);
+      return new Promise((resolve, reject) => {
+        exportCanvas.toBlob(blob => {
+          if (blob && blob.size > 0) resolve(blob);
+          else reject(new Error('浏览器未能编码 PNG'));
+        }, 'image/png');
+      });
+    }
+
+    async function exportPNG(options = {}) {
+      if (!initialized || !targets || contextLost) throw new Error('渲染管线尚未就绪');
+      if (exportBusy) throw new Error('正在导出中');
+      exportBusy = true;
+      const spp = frameCount;
+      try {
+        const { factor, width, height } = exportDimensions();
+        const pixels = renderExportPixels(width, height);
+        const blob = await encodeCanvasPNG(pixels, width, height);
+        const scaleTag = Math.abs(factor - 2) < 0.005 ? '2x' : `${factor.toFixed(2)}x`;
+        const filename = `cornell-lab-${state.preset}-${scaleTag}-${width}x${height}.png`;
+        const info = {
+          width,
+          height,
+          scale: factor,
+          spp,
+          bytes: blob.size,
+          mime: 'image/png',
+          filename,
+          preset: state.preset,
+        };
+        lastExportInfo = info;
+        if (options.download !== false) triggerPNGDownload(blob, filename);
+        if (options.includeDataUrl) info.dataUrl = await blobToDataURL(blob);
+        return info;
+      } finally {
+        exportBusy = false;
+      }
+    }
+
+    function getInfo() {
+      const activeFps = state.paused || done ? 0 : fpsSmooth;
+      const lastExport = lastExportInfo ? (() => {
+        const { dataUrl, ...meta } = lastExportInfo;
+        return meta;
+      })() : null;
+      return {
+        ready: initialized,
+        api: isGL2 ? 'webgl2' : 'webgl1',
+        format,
+        rgba8: isRGBA8,
+        formatLabel: format === 'float32' ? 'RGBA32F' : format === 'float16' ? 'RGBA16F' : 'RGBA8',
+        fallback: !!selection.fallback,
+        fallbackReason: selection.reason || '',
+        software: !!(selection.gpuInfo && selection.gpuInfo.software),
+        gpu: (selection.gpuInfo && selection.gpuInfo.gpu) || 'Unknown GPU',
+        vendor: (selection.gpuInfo && selection.gpuInfo.vendor) || 'Unknown',
+        width: accumW,
+        height: accumH,
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
+        scale: state.params.scale,
+        spp: frameCount,
+        maxSpp: maxSamples,
+        fps: activeFps,
+        paused: state.paused,
+        done,
+        bounces: state.params.bounces,
+        exposure: EXPOSURE,
+        shaderApi: api,
+        exporting: exportBusy,
+        lastExport,
+      };
+    }
+
+    function emitStats(immediate = false) {
+      const now = performance.now();
+      if (!immediate && now - lastEmitTs < 110) return;
+      lastEmitTs = now;
+      syncStatsUI(getInfo());
+    }
+
+    function resetAccumulation(reason = 'change') {
+      if (!initialized || !targets || contextLost) return;
+      frameCount = 0;
+      done = false;
+      if (state.paused) renderSampleFrame(true);
+      emitStats(true);
+    }
+
+    function frameLoop(ts) {
+      if (contextLost) return;
+      rafId = requestAnimationFrame(frameLoop);
+      if (lastFrameTs > 0) {
+        const dt = ts - lastFrameTs;
+        if (dt > 0 && dt < 1500) {
+          const inst = 1000 / dt;
+          fpsSmooth = fpsSmooth > 0 ? fpsSmooth * 0.9 + inst * 0.1 : inst;
+        }
+      }
+      lastFrameTs = ts;
+
+      if (!state.paused && !done) {
+        renderSampleFrame(false);
+        if (done) {
+          state.paused = true;
+          syncPauseUI();
+          emitStats(true);
+        }
+      }
+      emitStats(false);
+    }
+
+    function scheduleResize() {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        if (!initialized || contextLost) return;
+        const changed = resize(false);
+        if (changed) {
+          renderSampleFrame(state.paused);
+          emitStats(true);
+        }
+      }, 130);
+    }
+
+    /* 初始化：首次重建目标并绘制首帧 */
+    resize(true);
+    initialized = true;
+    bootedAt = performance.now();
+    renderSampleFrame(state.paused);
+    emitStats(true);
+    rafId = requestAnimationFrame(frameLoop);
+
+    const resizeObserver = new ResizeObserver(scheduleResize);
+    resizeObserver.observe(canvasWrap);
+    const onWindowResize = () => scheduleResize();
+    window.addEventListener('resize', onWindowResize);
+
+    const onContextLost = event => {
+      event.preventDefault();
+      contextLost = true;
+      cancelAnimationFrame(rafId);
+      showFatalError(
+        'WebGL 上下文已丢失',
+        'GPU 资源被系统暂时回收，渲染管线已安全停止。请点击下方按钮重新加载页面恢复渲染。',
+        'EVENT: webglcontextlost'
+      );
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+
+    return {
+      getInfo,
+      resetAccumulation,
+      exportPNG,
+      setPaused(paused) {
+        if (!paused && done) {
+          frameCount = 0;
+          done = false;
+        }
+        if (!paused && initialized && !contextLost) {
+          // 立即呈现新样本，保证继续累积时响应足够快
+          renderSampleFrame(false);
+          emitStats(true);
+        } else {
+          renderDisplay();
+          emitStats(true);
+        }
+      },
+      setScale(scale) {
+        if (!initialized || contextLost) return;
+        const changed = resize(true);
+        if (changed) {
+          renderSampleFrame(state.paused);
+          emitStats(true);
+        }
+      },
+      applyPreset() {
+        resetAccumulation('preset');
+      },
+      resetCamera() {
+        resetAccumulation('camera');
+      },
+      destroy() {
+        contextLost = true;
+        cancelAnimationFrame(rafId);
+        window.clearTimeout(resizeTimer);
+        resizeObserver.disconnect();
+        window.removeEventListener('resize', onWindowResize);
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored);
+        if (targets) { destroyTarget(targets[0]); destroyTarget(targets[1]); targets = null; }
+        gl.deleteBuffer(quadBuffer);
+        gl.deleteProgram(pathPipe.program);
+        gl.deleteProgram(displayPipe.program);
+      },
+    };
+  }
+
+  function bootRenderer() {
+    let selection = null;
+    try {
+      selection = detectWebGL();
+      if (!selection) {
+        setEngineBadge('WEBGL UNAVAILABLE', 'error');
+        showFatalError(
+          '当前浏览器无法启用 WebGL',
+          '未检测到可用的 WebGL2 或 WebGL1 渲染上下文。请开启浏览器硬件加速、更新显卡驱动，或改用最新版 Chrome / Edge / Firefox 后重试。',
+          'WebGL context detection returned null.'
+        );
+        syncStatsUI({ spp: 0, width: 0, height: 0, fps: 0, done: false, error: true });
+        return;
+      }
+
+      // 软件光栅化（如 SwiftShader）自动降低默认累积倍率，优先保证流畅交互。
+      if (selection.gpuInfo && selection.gpuInfo.software && state.params.scale === 0.75) {
+        state.params.scale = 0.5;
+        syncControls();
+      }
+
+      engine = createRenderer(selection);
+      state.engineReady = true;
+      state.engineMode = selection.format;
+
+      const modeLabels = {
+        float32: ['WEBGL2 · RGBA32F 浮点累积', 'WEBGL1 · RGBA32F 浮点回退'],
+        float16: ['WEBGL2 · RGBA16F 半浮点累积', 'WEBGL1 · RGBA16F 半浮点回退'],
+        rgba8: ['WEBGL2 · RGBA8 近似累积', 'WEBGL1 · RGBA8 近似累积'],
+      };
+      const labels = modeLabels[selection.format];
+      const modeText = selection.kind === 'webgl2' ? labels[0] : labels[1];
+      const gpuShort = selection.gpuInfo && selection.gpuInfo.gpu ? selection.gpuInfo.gpu : 'GPU';
+
+      if (selection.format === 'rgba8') {
+        setEngineBadge(modeText, 'warn');
+        showCompatNotice(
+          'RGBA8 近似累积已启用',
+          '当前设备缺少浮点渲染目标扩展，已自动切换为 8 位压缩累积（采样上限 255，暗部精度略低），画面不会黑屏或报错。'
+        );
+      } else if (selection.kind === 'webgl1') {
+        setEngineBadge(modeText, 'warn');
+        const fpName = selection.format === 'float32' ? 'RGBA32F 浮点' : 'RGBA16F 半浮点';
+        showCompatNotice(
+          `WebGL1 ${selection.format === 'float32' ? '浮点' : '半浮点'}回退已启用`,
+          `未检测到 WebGL2 浮点渲染目标，已回退至 WebGL1 ${fpName} Ping-Pong 累积管线，路径追踪功能保持完整。`
+        );
+      } else {
+        setEngineBadge(modeText, 'ok');
+        hideCompatNotice();
+      }
+
+      // 隐藏启动遮罩，开始显示第一帧
+      $('#bootScreen').classList.add('is-hidden');
+      const bootInfo = engine.getInfo();
+      const capText = $('#sampleCapText');
+      if (capText) capText.textContent = `${bootInfo.formatLabel} · ${bootInfo.maxSpp} SPP 上限`;
+      const subText = $('#exportSub');
+      if (subText) subText.textContent = `${bootInfo.formatLabel} · 2× PNG EXPORT`;
+      console.info(`[CornellLab] ${modeText} · ${gpuShort} · ${bootInfo.width}×${bootInfo.height}`);
+    } catch (err) {
+      const message = err && err.message ? String(err.message) : String(err);
+      const isShader = /编译失败|链接失败/.test(message);
+      setEngineBadge(isShader ? 'SHADER COMPILE ERROR' : 'WEBGL INIT FAILED', 'error');
+      showFatalError(
+        isShader ? '路径追踪着色器编译失败' : 'GPU 渲染管线初始化失败',
+        isShader
+          ? '显卡驱动或浏览器未能编译路径追踪着色器，渲染器已安全停止。请更新显卡驱动或换用最新浏览器后重试。'
+          : '创建浮点累积目标时发生错误，渲染器已安全停止，未陷入黑屏。请重新加载，或更新浏览器与显卡驱动后重试。',
+        message
+      );
+      syncStatsUI({ spp: 0, width: 0, height: 0, fps: 0, done: false, error: true });
+      console.warn('[CornellLab] renderer boot failed:', message);
+    }
+  }
+
+  bindStaticUI();
+  syncControls();
+  bootRenderer();
+})();
+</script>
+</body>
+</html>
