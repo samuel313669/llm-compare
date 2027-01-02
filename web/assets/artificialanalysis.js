@@ -1427,9 +1427,11 @@
 
   if (location.protocol !== "file:") {
     fetch("/api/artificialanalysis")
+      .then(res => (res.ok ? res : fetch("./data/artificialanalysis.json")))
       .then(res => (res.ok ? res.json() : null))
       .then(remote => {
         if (remote && Array.isArray(remote.models) && remote.models.length > 0) {
+          if (remote.static_mode && btnRefresh) btnRefresh.hidden = true;
           ingestData(remote, true);
           renderAll(true);
         }

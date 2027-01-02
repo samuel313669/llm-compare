@@ -1749,9 +1749,11 @@
 
   if (location.protocol !== "file:") {
     fetch("/api/cursorbench")
+      .then(res => (res.ok ? res : fetch("./data/cursorbench.json")))
       .then(res => (res.ok ? res.json() : null))
       .then(remote => {
         if (remote && Array.isArray(remote.models) && Array.isArray(remote.runs) && remote.runs.length > 0) {
+          if (remote.static_mode && btnRefresh) btnRefresh.hidden = true;
           ingestData(remote, true);
           renderAll(true);
         }

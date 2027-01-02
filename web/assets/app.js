@@ -68,6 +68,8 @@ const state = {
   configuredModels: [],
   cliPresets: [],
   defaultCliInstruction: '',
+  staticMode: false,
+  assetBase: '/',
 
   colorScheme: (() => {
     const s = readStrStorage(THEME_STORAGE_KEY, 'system');
@@ -75,6 +77,11 @@ const state = {
   })(),
 
   sidebarFilter: 'all', // 'all' | 'has' | 'unrated'
+  sidebarModels: new Set(),
+  sidebarModelMode: 'any', // 'any' | 'all' | 'missing'
+  sidebarModelCliTab: 'all',
+  sidebarModelSearch: '',
+  sidebarModelSort: 'count', // 'count' | 'name'
   collapsedCats: new Set(readJsonStorage(COLLAPSED_CATS_KEY, [])),
   openAiDetails: new Set(), // `${pid}::${model}`
 
@@ -483,6 +490,7 @@ function toggleHideModelNames() {
   state.revealedModelsInReport.clear();
   if (state.hideModelNames) {
     state.blindOrderByPrompt = {};
+    closeSidebarModelPopover();
   }
   updateBlindToggleUi();
   renderAll();
@@ -502,20 +510,87 @@ function reshuffleBlindCurrent() {
 }
 
 /* ==================== 5. 数据拉取 ==================== */
+function resolveAssetUrl(url) {
+  if (!url || state.assetBase === '/') return url;
+  if (url.startsWith('/svg-viewer.html?')) {
+    const qIdx = url.indexOf('?');
+    const params = new URLSearchParams(url.slice(qIdx + 1));
+    const innerSrc = params.get('src') || '';
+    if (innerSrc.startsWith('/')) params.set('src', './' + innerSrc.slice(1));
+    return './svg-viewer.html?' + params.toString();
+  }
+  if (url.startsWith('/')) return './' + url.slice(1);
+  return url;
+}
+
+function applyStaticModeUi() {
+  const isStatic = !!state.staticMode;
+  document.documentElement.classList.toggle('static-mode', isStatic);
+  for (const id of ['btnOpenPaste', 'btnOpenJudge', 'btnOpenRun', 'btnRefresh', 'runLiveBadge', 'judgeLiveBadge']) {
+    const el = $(id);
+    if (el) el.hidden = isStatic;
+  }
+  const vp = document.querySelector('.version-pill');
+  if (vp) vp.textContent = isStatic ? 'v2.0 · 静态只读' : 'v2.0';
+}
+
 async function fetchData(keepSelection = true) {
-  const res = await fetch('/api/data');
+  let res = await fetch('/api/data');
+  let assetBase = '/';
+  if (!res.ok) {
+    res = await fetch('./data/meta.json');
+    assetBase = './';
+  }
+  if (!res.ok) throw new Error(`加载数据失败: HTTP ${res.status}`);
   const data = await res.json();
+  state.assetBase = assetBase;
+  state.staticMode = !!data.static_mode;
+
+  if (data.chunks && typeof data.chunks === 'object') {
+    const chunkUrl = (p) => (!p ? '' : (p.startsWith('/') ? (assetBase === '/' ? p : './' + p.slice(1)) : assetBase + p.replace(/^\.\//, '')));
+    const [promptsRes, scoresRes] = await Promise.all([
+      data.chunks.prompts ? fetch(chunkUrl(data.chunks.prompts)) : Promise.resolve(null),
+      data.chunks.scores ? fetch(chunkUrl(data.chunks.scores)) : Promise.resolve(null),
+    ]);
+    if (promptsRes) {
+      if (!promptsRes.ok) throw new Error(`加载题库失败: HTTP ${promptsRes.status}`);
+      data.prompts = await promptsRes.json();
+    }
+    if (scoresRes) {
+      if (!scoresRes.ok) throw new Error(`加载评分失败: HTTP ${scoresRes.status}`);
+      data.scores = await scoresRes.json();
+    }
+  }
+
   state.prompts = data.prompts || [];
   state.categories = data.categories || [];
   state.models = data.models || [];
   state.results = data.results || {};
   state.scores = data.scores || {};
+  if (state.assetBase !== '/') {
+    for (const mdict of Object.values(state.results)) {
+      if (!mdict || typeof mdict !== 'object') continue;
+      for (const item of Object.values(mdict)) {
+        if (!item || typeof item !== 'object') continue;
+        item.preview_url = resolveAssetUrl(item.preview_url);
+        item.raw_url = resolveAssetUrl(item.raw_url);
+        if (Array.isArray(item.alt_files)) {
+          item.alt_files = item.alt_files.map(af => ({
+            ...af,
+            preview_url: resolveAssetUrl(af.preview_url),
+            raw_url: resolveAssetUrl(af.raw_url),
+          }));
+        }
+      }
+    }
+  }
   state.hasModelsJson = !!data.has_models_json;
   state.configuredModels = data.configured_models || [];
   state.cliPresets = data.cli_presets || [];
   state.defaultCliInstruction = data.default_cli_instruction || '';
   state.runState = data.run_state || { running: false, logs: [], pending: [] };
   state.judgeState = data.judge_state || { running: false, logs: [], pending: [] };
+  applyStaticModeUi();
 
   if (!keepSelection) {
     if (state.runState.running && (state.runState.mode === 'cli' || state.runState.mode === 'api')) {
@@ -529,6 +604,8 @@ async function fetchData(keepSelection = true) {
 
   const validCliSet = new Set(state.cliPresets.map(p => p.name));
   const validApiSet = new Set(state.configuredModels.map(m => m.name));
+  const validResultModels = new Set(state.models);
+  state.sidebarModels = new Set([...state.sidebarModels].filter(m => validResultModels.has(m)));
   state.runSelectedCliModels = new Set([...state.runSelectedCliModels].filter(n => validCliSet.has(n)));
   state.selectedJudges = (state.selectedJudges || []).filter(j =>
     (j.mode === 'cli' && validCliSet.has(j.model)) || (j.mode === 'api' && validApiSet.has(j.model))
@@ -570,8 +647,10 @@ async function fetchData(keepSelection = true) {
   renderAll();
   updateRunBadge();
   updateJudgeBadge();
-  if (state.runState.running) startRunPolling();
-  if (state.judgeState.running) startJudgePolling();
+  if (!state.staticMode) {
+    if (state.runState.running) startRunPolling();
+    if (state.judgeState.running) startJudgePolling();
+  }
 }
 
 /* ==================== 6. 同屏上限、Pin 固定与槽位管理 ==================== */
@@ -637,6 +716,21 @@ function syncSelectedModelsForCurrentPrompt() {
   const maxN = getMaxCompareModels();
   const available = Object.keys(getPromptResults(state.currentPromptId));
   const availSet = new Set(available);
+  const activeFilter = getActiveSidebarModels();
+
+  if (activeFilter.length > 0 && state.sidebarModelMode !== 'missing') {
+    const next = [];
+    const pushIfAvail = (m) => {
+      if (availSet.has(m) && !next.includes(m) && next.length < maxN) next.push(m);
+    };
+    for (const pm of state.pinnedModels) pushIfAvail(pm);
+    for (const fm of activeFilter) pushIfAvail(fm);
+    for (const km of state.selectedModels) pushIfAvail(km);
+    state.selectedModels = next.length > 0 ? next.slice(0, maxN) : available.slice(0, maxN);
+    state.replaceCursor = state.selectedModels.length ? state.replaceCursor % state.selectedModels.length : 0;
+    return;
+  }
+
   const kept = state.selectedModels.filter(m => availSet.has(m));
   for (const pm of state.pinnedModels) {
     if (availSet.has(pm) && !kept.includes(pm)) {
@@ -772,30 +866,371 @@ function saveCollapsedCats() {
   try { localStorage.setItem(COLLAPSED_CATS_KEY, JSON.stringify([...state.collapsedCats])); } catch {}
 }
 
-function renderSidebar() {
+function isPopoverOpen(el) {
+  if (!el) return false;
+  try {
+    return el.matches(':popover-open');
+  } catch {
+    return el.classList.contains(':popover-open');
+  }
+}
+
+function openSidebarModelPopover() {
+  const pop = $('sbModelPopover');
+  if (!pop || state.hideModelNames) return;
+  if (typeof pop.showPopover === 'function') {
+    if (!isPopoverOpen(pop)) pop.showPopover();
+  } else {
+    pop.classList.add(':popover-open');
+    const inp = $('sbModelSearch');
+    if (inp) inp.value = state.sidebarModelSearch || '';
+    renderSidebarModelPopover();
+    setTimeout(() => inp?.focus(), 0);
+  }
+}
+
+function closeSidebarModelPopover() {
+  const pop = $('sbModelPopover');
+  if (!pop) return;
+  if (typeof pop.hidePopover === 'function') {
+    if (isPopoverOpen(pop)) pop.hidePopover();
+  } else {
+    pop.classList.remove(':popover-open');
+  }
+}
+
+function getActiveSidebarModels() {
+  if (state.hideModelNames) return [];
+  const valid = new Set(state.models);
+  return [...state.sidebarModels].filter(m => valid.has(m));
+}
+
+function getModelPromptCountMap() {
+  const map = new Map();
+  state.models.forEach(m => map.set(m, 0));
+  state.prompts.forEach(p => {
+    const resMap = state.results[p.id] || {};
+    Object.keys(resMap).forEach(m => {
+      map.set(m, (map.get(m) || 0) + 1);
+    });
+  });
+  return map;
+}
+
+function promptMatchesSidebarModels(pid, activeModels, mode = state.sidebarModelMode) {
+  if (!activeModels.length) return true;
+  const resMap = state.results[pid] || {};
+  if (mode === 'all') return activeModels.every(m => Boolean(resMap[m]));
+  if (mode === 'missing') return activeModels.some(m => !resMap[m]);
+  return activeModels.some(m => Boolean(resMap[m]));
+}
+
+function isPromptUnratedForModels(pid, activeModels) {
+  if (!activeModels.length) return isPromptUnrated(pid);
+  const resMap = state.results[pid] || {};
+  const present = activeModels.filter(m => Boolean(resMap[m]));
+  if (!present.length) return false;
+  return present.some(m => getEffectiveRating(getScore(pid, m), 'hybrid') <= 0);
+}
+
+function getFilteredSidebarPrompts() {
   const searchEl = $('searchInput');
   const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
   const catEl = $('catSelect');
   const cat = catEl ? catEl.value : 'all';
+  const activeModels = getActiveSidebarModels();
+
+  return state.prompts.filter(p => {
+    if (cat !== 'all' && p.category !== cat) return false;
+    if (activeModels.length > 0 && !promptMatchesSidebarModels(p.id, activeModels, state.sidebarModelMode)) return false;
+    const count = activeModels.length > 0
+      ? activeModels.filter(m => Boolean((state.results[p.id] || {})[m])).length
+      : Object.keys(state.results[p.id] || {}).length;
+    if (state.sidebarFilter === 'has' && count === 0) return false;
+    if (state.sidebarFilter === 'unrated' && !isPromptUnratedForModels(p.id, activeModels)) return false;
+    if (q) {
+      const hay = `${p.id} ${p.display_name} ${p.short_title} ${p.core} ${p.category}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function getSidebarModelModeLabel(mode = state.sidebarModelMode) {
+  if (mode === 'all') return '同时含';
+  if (mode === 'missing') return '缺结果';
+  return '含任一';
+}
+
+function renderSidebarModelTrigger() {
+  const btn = $('btnSbModelFilter');
+  const txt = $('sbModelTriggerText');
+  const cnt = $('sbModelTriggerCnt');
+  const clearBtn = $('btnClearSbModels');
+  const strip = $('sbModelActiveStrip');
+  if (!btn || !txt || !cnt) return;
+
+  if (state.hideModelNames) {
+    btn.disabled = true;
+    btn.classList.remove('is-active');
+    btn.title = '盲测模式下已禁用按模型筛选，关闭盲测后恢复';
+    txt.textContent = '模型筛选（盲测中已禁用）';
+    cnt.hidden = true;
+    cnt.textContent = '';
+    if (clearBtn) clearBtn.hidden = true;
+    if (strip) {
+      strip.hidden = true;
+      strip.innerHTML = '';
+    }
+    return;
+  }
+
+  btn.disabled = false;
+  const activeModels = getActiveSidebarModels();
+  if (!activeModels.length) {
+    btn.classList.remove('is-active');
+    btn.title = `按模型筛选题目（当前共 ${state.models.length} 个模型）`;
+    txt.textContent = '全部模型';
+    cnt.hidden = false;
+    cnt.textContent = String(state.models.length);
+    if (clearBtn) clearBtn.hidden = true;
+    if (strip) {
+      strip.hidden = true;
+      strip.innerHTML = '';
+    }
+    return;
+  }
+
+  const mode = state.sidebarModelMode;
+  const hitCount = state.prompts.filter(p => promptMatchesSidebarModels(p.id, activeModels, mode)).length;
+  btn.classList.add('is-active');
+  if (clearBtn) clearBtn.hidden = false;
+  cnt.hidden = false;
+
+  if (activeModels.length === 1) {
+    const onlyModel = activeModels[0];
+    txt.textContent = onlyModel;
+    cnt.textContent = mode === 'missing' ? `缺${hitCount}` : String(hitCount);
+    btn.title = `当前筛选：${onlyModel}（${getSidebarModelModeLabel(mode)} · 命中 ${hitCount} 题）`;
+    if (strip) {
+      if (mode === 'missing') {
+        strip.hidden = false;
+        strip.innerHTML = `
+          <span class="sb-model-chip is-missing" title="${escapeHtml(onlyModel)}">
+            <span class="sb-model-chip-name">仅看缺失：${escapeHtml(onlyModel)}</span>
+            <button type="button" class="sb-model-chip-rm" data-sbm-remove="${escapeHtml(onlyModel)}" aria-label="移除 ${escapeHtml(onlyModel)}">${ico('x', 'ico-12')}</button>
+          </span>`;
+      } else {
+        strip.hidden = true;
+        strip.innerHTML = '';
+      }
+    }
+    return;
+  }
+
+  const modeText = getSidebarModelModeLabel(mode);
+  txt.textContent = `已选 ${activeModels.length} 个模型 · ${modeText}`;
+  cnt.textContent = String(hitCount);
+  btn.title = `已选 ${activeModels.length} 个模型（${modeText} · 命中 ${hitCount} 题）：${activeModels.join(', ')}`;
+  if (strip) {
+    strip.hidden = false;
+    strip.innerHTML = activeModels.map(m => `
+      <span class="sb-model-chip ${mode === 'missing' ? 'is-missing' : ''}" title="${escapeHtml(m)}">
+        <span class="sb-model-chip-name">${escapeHtml(m)}</span>
+        <button type="button" class="sb-model-chip-rm" data-sbm-remove="${escapeHtml(m)}" aria-label="移除 ${escapeHtml(m)}">${ico('x', 'ico-12')}</button>
+      </span>`).join('');
+  }
+}
+
+function getSidebarModelMetaList() {
+  const counts = getModelPromptCountMap();
+  return state.models.map(m => ({
+    ...parseResultModelMeta(m),
+    promptCount: counts.get(m) || 0,
+  }));
+}
+
+function syncSidebarModelPopoverMeta() {
+  const clearAll = $('btnSbmClearAll');
+  const footInfo = $('sbModelFootInfo');
+  const useCur = $('btnSbmUseCurrent');
+  const activeModels = getActiveSidebarModels();
+
+  if (clearAll) clearAll.hidden = activeModels.length === 0;
+  if (useCur) {
+    const canUse = !state.hideModelNames && state.selectedModels.some(m => state.models.includes(m));
+    useCur.hidden = !canUse;
+  }
+
+  $('sbModelSortSeg')?.querySelectorAll('[data-sbm-sort]').forEach(b => {
+    const on = b.dataset.sbmSort === state.sidebarModelSort;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+
+  $('sbModelModeSeg')?.querySelectorAll('[data-sbm-mode]').forEach(b => {
+    const on = b.dataset.sbmMode === state.sidebarModelMode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+
+  if (footInfo) {
+    if (!activeModels.length) {
+      footInfo.textContent = `未筛选 · 共 ${state.models.length} 个模型`;
+    } else {
+      const hitCount = state.prompts.filter(p => promptMatchesSidebarModels(p.id, activeModels, state.sidebarModelMode)).length;
+      footInfo.textContent = `已选 ${activeModels.length} · 命中 ${hitCount} / ${state.prompts.length} 题`;
+    }
+  }
+
+  const tabsEl = $('sbModelCliTabs');
+  if (tabsEl) {
+    const metas = getSidebarModelMetaList();
+    const cliCounts = new Map();
+    const cliSelCounts = new Map();
+    metas.forEach(mt => {
+      cliCounts.set(mt.cli, (cliCounts.get(mt.cli) || 0) + 1);
+      if (state.sidebarModels.has(mt.name)) {
+        cliSelCounts.set(mt.cli, (cliSelCounts.get(mt.cli) || 0) + 1);
+      }
+    });
+    if (state.sidebarModelCliTab !== 'all' && !cliCounts.has(state.sidebarModelCliTab)) {
+      state.sidebarModelCliTab = 'all';
+    }
+    const selTotal = activeModels.length;
+    tabsEl.innerHTML = ['all', ...cliCounts.keys()].map(c => {
+      const lbl = getCliLabel(c);
+      const cnt = c === 'all' ? metas.length : cliCounts.get(c);
+      const sc = c === 'all' ? selTotal : (cliSelCounts.get(c) || 0);
+      return `<button type="button" class="cli-ftab ${state.sidebarModelCliTab === c ? 'active' : ''}" data-sbm-cli="${escapeHtml(c)}">${escapeHtml(lbl)} <span class="ftab-cnt">(${cnt})</span>${sc ? `<span class="ftab-sel">${sc}</span>` : ''}</button>`;
+    }).join('');
+  }
+}
+
+function renderSidebarModelPopover({ preserveScroll = false, listOnly = false } = {}) {
+  const listEl = $('sbModelList');
+  if (!listEl) return;
+  const prevScroll = preserveScroll ? listEl.scrollTop : 0;
+
+  if (!listOnly) {
+    const inp = $('sbModelSearch');
+    if (inp && inp.value !== (state.sidebarModelSearch || '')) {
+      inp.value = state.sidebarModelSearch || '';
+    }
+  }
+
+  syncSidebarModelPopoverMeta();
+
+  const metas = getSidebarModelMetaList();
+  const q = (state.sidebarModelSearch || '').trim().toLowerCase();
+  const filtered = metas.filter(mt => {
+    if (state.sidebarModelCliTab !== 'all' && mt.cli !== state.sidebarModelCliTab) return false;
+    if (q) {
+      const hay = `${mt.name} ${mt.cli} ${getCliLabel(mt.cli)} ${mt.baseModel} ${mt.effort}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (state.sidebarModelSort === 'name') {
+    filtered.sort((a, b) => collator.compare(a.name, b.name));
+  } else {
+    filtered.sort((a, b) => (b.promptCount !== a.promptCount ? b.promptCount - a.promptCount : collator.compare(a.name, b.name)));
+  }
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="pending-empty">没有匹配的模型</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(mt => {
+    const checked = state.sidebarModels.has(mt.name);
+    const badgeLabel = mt.cli === 'other' ? '自定义' : getCliLabel(mt.cli);
+    return `
+      <div class="sbm-item ${checked ? 'selected' : ''}" data-sbm-row="${escapeHtml(mt.name)}">
+        <label class="sbm-item-main" title="${escapeHtml(mt.name)}（${mt.promptCount} 题）">
+          <input type="checkbox" class="sbm-chk" value="${escapeHtml(mt.name)}" ${checked ? 'checked' : ''}>
+          <span class="cli-badge cli-${escapeHtml(mt.cli)}">${escapeHtml(badgeLabel)}</span>
+          <span class="sbm-name">${escapeHtml(mt.name)}</span>
+        </label>
+        <span class="sbm-cnt mono">${mt.promptCount}</span>
+        <button type="button" class="sbm-only-btn" data-sbm-only="${escapeHtml(mt.name)}" title="仅看 ${escapeHtml(mt.name)} 的题目">仅看</button>
+      </div>`;
+  }).join('');
+
+  if (preserveScroll) listEl.scrollTop = prevScroll;
+}
+
+function applySidebarModelFilterOnly(model) {
+  if (!model || !state.models.includes(model)) return;
+  state.sidebarModels = new Set([model]);
+  state.sidebarModelMode = 'any';
+  closeSidebarModelPopover();
+  renderSidebar();
+
+  const curResMap = getPromptResults(state.currentPromptId);
+  if (curResMap[model] && !state.selectedModels.includes(model)) {
+    const prevSig = state.selectedModels.join('\u0000');
+    syncSelectedModelsForCurrentPrompt();
+    if (state.selectedModels.join('\u0000') !== prevSig) {
+      renderModelPills();
+      renderArena();
+      if (isModelsDrawerActive()) renderDrawer(true);
+    }
+  }
+}
+
+function renderSidebar() {
+  renderSidebarModelTrigger();
+
+  const searchEl = $('searchInput');
+  const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+  const activeModels = getActiveSidebarModels();
+  const isModelFiltered = activeModels.length > 0;
+  const totalPrompts = state.prompts.length;
 
   let totalResults = 0;
   let hasCount = 0;
   let unratedCount = 0;
-  state.prompts.forEach(p => {
-    const cnt = Object.keys(state.results[p.id] || {}).length;
-    totalResults += cnt;
-    if (cnt > 0) {
-      hasCount++;
-      if (isPromptUnrated(p.id)) unratedCount++;
-    }
-  });
-  const totalPrompts = state.prompts.length;
-  const pct = totalPrompts > 0 ? Math.round((hasCount / totalPrompts) * 100) : 0;
+  let statText = '';
+  let pct = 0;
 
-  if ($('globalStat')) $('globalStat').textContent = `${totalPrompts} 题 · ${totalResults} 份结果`;
+  if (isModelFiltered) {
+    let matchedCount = 0;
+    state.prompts.forEach(p => {
+      const resMap = state.results[p.id] || {};
+      const presentCount = activeModels.filter(m => Boolean(resMap[m])).length;
+      if (promptMatchesSidebarModels(p.id, activeModels, state.sidebarModelMode)) {
+        matchedCount++;
+      }
+      if (presentCount > 0) {
+        hasCount++;
+        if (isPromptUnratedForModels(p.id, activeModels)) unratedCount++;
+      }
+    });
+    pct = totalPrompts > 0 ? Math.round((matchedCount / totalPrompts) * 100) : 0;
+    statText = `命中 ${matchedCount} / ${totalPrompts} 题 · ${getSidebarModelModeLabel(state.sidebarModelMode)}`;
+  } else {
+    state.prompts.forEach(p => {
+      const cnt = Object.keys(state.results[p.id] || {}).length;
+      totalResults += cnt;
+      if (cnt > 0) {
+        hasCount++;
+        if (isPromptUnrated(p.id)) unratedCount++;
+      }
+    });
+    pct = totalPrompts > 0 ? Math.round((hasCount / totalPrompts) * 100) : 0;
+    statText = `${totalPrompts} 题 · ${totalResults} 份结果`;
+  }
+
+  if ($('globalStat')) $('globalStat').textContent = statText;
   if ($('globalCoveragePct')) $('globalCoveragePct').textContent = `${pct}%`;
   if ($('globalCoverageBar')) $('globalCoverageBar').style.width = `${pct}%`;
-  if ($('modelCountHint')) $('modelCountHint').textContent = `${state.models.length} 个模型`;
+  if ($('modelCountHint')) {
+    $('modelCountHint').textContent = isModelFiltered
+      ? `已选 ${activeModels.length} / ${state.models.length} 个模型`
+      : `${state.models.length} 个模型`;
+  }
 
   const filterGroup = $('sbFilterGroup');
   if (filterGroup) {
@@ -810,17 +1245,7 @@ function renderSidebar() {
     });
   }
 
-  const filtered = state.prompts.filter(p => {
-    if (cat !== 'all' && p.category !== cat) return false;
-    const count = Object.keys(state.results[p.id] || {}).length;
-    if (state.sidebarFilter === 'has' && count === 0) return false;
-    if (state.sidebarFilter === 'unrated' && !isPromptUnrated(p.id)) return false;
-    if (q) {
-      const hay = `${p.id} ${p.display_name} ${p.short_title} ${p.core} ${p.category}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  const filtered = getFilteredSidebarPrompts();
 
   const groups = new Map();
   filtered.forEach(p => {
@@ -832,28 +1257,80 @@ function renderSidebar() {
   if (!listEl) return;
 
   if (!filtered.length) {
-    listEl.innerHTML = `<div class="pending-empty">没有匹配的题目</div>`;
+    listEl.innerHTML = `
+      <div class="pending-empty sb-empty">
+        <span>没有匹配的题目</span>
+        <button type="button" class="btn btn-sm" data-sb-reset-filters="1">重置全部筛选</button>
+      </div>`;
     return;
   }
 
-  const forceOpen = Boolean(q);
+  const forceOpen = Boolean(q) || isModelFiltered;
   let html = '';
   for (const [gName, list] of groups.entries()) {
     const isOpen = forceOpen || !state.collapsedCats.has(gName);
     const itemsHtml = list.map(p => {
-      const resModels = Object.keys(state.results[p.id] || {});
+      const resMap = state.results[p.id] || {};
+      const resModels = Object.keys(resMap);
       const active = p.id === state.currentPromptId ? 'active' : '';
-      const hasRes = resModels.length > 0;
-      const unrated = hasRes && isPromptUnrated(p.id);
-      const badgeCls = hasRes ? (unrated ? 'p-badge has unrated' : 'p-badge has') : 'p-badge';
-      const tip = hasRes
-        ? (state.hideModelNames ? `已有 ${resModels.length} 个模型结果（盲测隐藏中）` : `已有模型: ${resModels.join(', ')}`)
-        : '暂无结果';
+      let badgeCls = 'p-badge';
+      let badgeText = String(resModels.length);
+      let tip = '';
+
+      if (activeModels.length === 1) {
+        const m = activeModels[0];
+        if (resMap[m]) {
+          const sc = getScore(p.id, m);
+          const humanR = sc && sc.rating > 0 ? Number(sc.rating) : 0;
+          const aiR = sc && sc.ai_score && sc.ai_score.rating > 0 ? Number(sc.ai_score.rating) : 0;
+          if (humanR > 0) {
+            badgeCls = 'p-badge has';
+            badgeText = `★${Number.isInteger(humanR) ? humanR : humanR.toFixed(1)}`;
+            tip = `${m} · 人工评分 ${badgeText}`;
+          } else if (aiR > 0) {
+            badgeCls = 'p-badge has is-ai';
+            badgeText = `AI ${Number.isInteger(aiR) ? aiR : aiR.toFixed(1)}`;
+            tip = `${m} · AI 评分 ${Number.isInteger(aiR) ? aiR : aiR.toFixed(1)}`;
+          } else {
+            badgeCls = 'p-badge unrated';
+            badgeText = '未评';
+            tip = `${m} · 已有结果，尚未评分`;
+          }
+        } else {
+          badgeCls = 'p-badge';
+          badgeText = String(resModels.length);
+          tip = `缺少 ${m} · 其他已有 ${resModels.length} 个模型`;
+        }
+      } else if (activeModels.length > 1) {
+        const matchedModels = activeModels.filter(m => Boolean(resMap[m]));
+        const missingModels = activeModels.filter(m => !resMap[m]);
+        const hitN = matchedModels.length;
+        badgeText = `${hitN}/${activeModels.length}`;
+        if (hitN === activeModels.length) {
+          badgeCls = isPromptUnratedForModels(p.id, activeModels) ? 'p-badge has unrated' : 'p-badge has';
+        } else if (hitN > 0) {
+          badgeCls = 'p-badge partial';
+        } else {
+          badgeCls = 'p-badge';
+        }
+        const tipParts = [];
+        if (matchedModels.length) tipParts.push(`已有: ${matchedModels.join(', ')}`);
+        if (missingModels.length) tipParts.push(`缺少: ${missingModels.join(', ')}`);
+        tip = tipParts.join(' | ');
+      } else {
+        const hasRes = resModels.length > 0;
+        const unrated = hasRes && isPromptUnrated(p.id);
+        badgeCls = hasRes ? (unrated ? 'p-badge has unrated' : 'p-badge has') : 'p-badge';
+        tip = hasRes
+          ? (state.hideModelNames ? `已有 ${resModels.length} 个模型结果（盲测隐藏中）` : `已有模型: ${resModels.join(', ')}`)
+          : '暂无结果';
+      }
+
       return `
         <button type="button" class="prompt-item ${active}" data-pid="${escapeHtml(p.id)}" title="${escapeHtml(tip)}">
           <span class="p-num mono">${escapeHtml(p.id)}</span>
           <span class="p-name">${escapeHtml(p.short_title)}</span>
-          <span class="${badgeCls}">${resModels.length}</span>
+          <span class="${badgeCls}">${escapeHtml(badgeText)}</span>
         </button>`;
     }).join('');
 
@@ -899,6 +1376,13 @@ function getCliGroupModelName(pr) {
   return m;
 }
 
+function getCliLabel(cli) {
+  if (cli === 'all') return '全部';
+  if (cli === 'other') return '其他';
+  if (cli === 'astraflow') return 'AstraFlow';
+  return cli;
+}
+
 function parseResultModelMeta(modelName) {
   const pr = state.cliPresets.find(p => p.name === modelName);
   if (pr) {
@@ -909,7 +1393,7 @@ function parseResultModelMeta(modelName) {
       name: modelName,
     };
   }
-  const knownClis = ['agy', 'agent', 'doubao', 'codex', 'copilot', 'dsh'];
+  const knownClis = ['agy', 'agent', 'doubao', 'codex', 'copilot', 'dsh', 'astraflow'];
   let cli = 'other';
   let rest = modelName;
   for (const c of knownClis) {
@@ -1123,7 +1607,7 @@ function renderDrawerModelsTab(container, preserveScroll = false) {
   if (state.pickerCliTab !== 'all' && !cliCounts.has(state.pickerCliTab)) state.pickerCliTab = 'all';
 
   const cliTabsHtml = ['all', ...cliCounts.keys()].map(c => {
-    const lbl = c === 'all' ? '全部' : (c === 'other' ? '其他' : c);
+    const lbl = getCliLabel(c);
     const cnt = c === 'all' ? metas.length : cliCounts.get(c);
     const sc = c === 'all' ? state.selectedModels.length : (cliSelCounts.get(c) || 0);
     return `<button type="button" class="cli-ftab ${state.pickerCliTab === c ? 'active' : ''}" data-mp-cli="${escapeHtml(c)}">${escapeHtml(lbl)} <span class="ftab-cnt">(${cnt})</span>${sc ? `<span class="ftab-sel">${sc}</span>` : ''}</button>`;
@@ -1404,6 +1888,17 @@ function renderArena() {
 
   const activeModels = state.selectedModels.filter(m => !!resMap[m]).slice(0, getMaxCompareModels());
   if (!activeModels.length) {
+    if (state.staticMode) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>#${escapeHtml(p.id)} ${escapeHtml(p.short_title)} — 还没有模型运行结果</h3>
+          <p>当前为静态只读展示台，可复制完整提示词并在左侧切换其他已有模型结果的题目。</p>
+          <div class="empty-actions">
+            <button type="button" class="btn" data-empty-act="copy">${ico('copy')} 复制完整提示词</button>
+          </div>
+        </div>`;
+      return;
+    }
     container.innerHTML = `
       <div class="empty-state">
         <h3>#${escapeHtml(p.id)} ${escapeHtml(p.short_title)} — 还没有模型运行结果</h3>
@@ -1439,14 +1934,19 @@ function renderArena() {
       : '';
 
     const starsHtml = [1, 2, 3, 4, 5].map(v =>
-      `<button type="button" class="star-btn ${sc.rating >= v ? 'on' : ''}" data-star-model="${escapeHtml(model)}" data-star-val="${v}" title="${v} 分" aria-label="${v} 星">★</button>`
+      `<button type="button" class="star-btn ${sc.rating >= v ? 'on' : ''}" data-star-model="${escapeHtml(model)}" data-star-val="${v}" title="${v} 分" aria-label="${v} 星"${state.staticMode ? ' disabled' : ''}>★</button>`
     ).join('');
 
-    const tagsHtml = QUICK_TAGS.map(t => {
-      const on = (sc.tags || []).includes(t.label);
-      const cls = on ? (t.type === 'good' ? 'on-good' : 'on-bad') : '';
-      return `<button type="button" class="qtag ${cls}" data-qtag-model="${escapeHtml(model)}" data-qtag="${escapeHtml(t.label)}">${escapeHtml(t.label)}</button>`;
-    }).join('');
+    const tagsHtml = state.staticMode
+      ? (sc.tags || []).map(lbl => {
+          const cls = GOOD_TAG_SET.has(lbl) ? 'on-good' : (BAD_TAG_SET.has(lbl) ? 'on-bad' : 'on-good');
+          return `<button type="button" class="qtag ${cls}" disabled>${escapeHtml(lbl)}</button>`;
+        }).join('')
+      : QUICK_TAGS.map(t => {
+          const on = (sc.tags || []).includes(t.label);
+          const cls = on ? (t.type === 'good' ? 'on-good' : 'on-bad') : '';
+          return `<button type="button" class="qtag ${cls}" data-qtag-model="${escapeHtml(model)}" data-qtag="${escapeHtml(t.label)}">${escapeHtml(t.label)}</button>`;
+        }).join('');
 
     const ai = sc.ai_score;
     const aiMap = (sc.ai_scores && Object.keys(sc.ai_scores).length)
@@ -1487,7 +1987,7 @@ function renderArena() {
               </div>
               <div class="judge-row-actions">
                 <span class="ts-mini mono">${escapeHtml(jMetaParts.join(' · '))}</span>
-                <button type="button" class="pending-btn danger" data-card-act="del-ai" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" data-judge="${escapeHtml(jName)}" title="移除该裁判评分">${ico('x', 'ico-12')}</button>
+                ${state.staticMode ? '' : `<button type="button" class="pending-btn danger" data-card-act="del-ai" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" data-judge="${escapeHtml(jName)}" title="移除该裁判评分">${ico('x', 'ico-12')}</button>`}
               </div>
             </div>
             <div class="judge-comment">${escapeHtml(one.comment || '')}</div>
@@ -1513,7 +2013,7 @@ function renderArena() {
                 </div>
                 <div class="judge-row-actions">
                   <span class="ts-mini mono" title="AI 评审时间: ${escapeHtml(one.judged_at || '-')}">${escapeHtml(jMetaParts.join(' · '))}</span>
-                  <button type="button" class="pending-btn danger" data-card-act="del-ai" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" data-judge="${escapeHtml(jName)}" title="移除该裁判的评分">${ico('x', 'ico-12')}</button>
+                  ${state.staticMode ? '' : `<button type="button" class="pending-btn danger" data-card-act="del-ai" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" data-judge="${escapeHtml(jName)}" title="移除该裁判的评分">${ico('x', 'ico-12')}</button>`}
                 </div>
               </div>
               <div class="judge-comment">${escapeHtml(one.comment || '')}</div>
@@ -1531,10 +2031,10 @@ function renderArena() {
               <span class="ai-dims-inline mono">${dimLine}</span>
               ${spreadHtml}
             </div>
-            <div class="ai-summary-action">
+            ${state.staticMode ? '' : `<div class="ai-summary-action">
               <button type="button" class="pending-btn" data-card-act="adopt-ai" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" title="将 AI ${isMulti ? '评审团均分' : '评分'}采纳至人工栏">${ico('check', 'ico-12')}采纳</button>
               <button type="button" class="pending-btn danger" data-card-act="clear-ai" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" title="清空本题该模型全部 AI 评分">清空</button>
-            </div>
+            </div>`}
           </summary>
           <div class="ai-details-body">${detailBodyHtml}</div>
         </details>`;
@@ -1547,7 +2047,7 @@ function renderArena() {
            ${item.alt_files.map(af => `<option value="${escapeHtml(af.preview_url)}" data-file="${escapeHtml(af.file)}">${escapeHtml(af.file)}</option>`).join('')}
          </select>`
       : '';
-    const delBtnHtml = item.deletable !== false
+    const delBtnHtml = (!state.staticMode && item.deletable !== false)
       ? `<button type="button" class="btn btn-sm btn-ghost btn-icon btn-del" data-card-act="delete" data-model="${escapeHtml(model)}" data-pid="${escapeHtml(p.id)}" title="删除该结果" aria-label="删除该结果">${ico('trash')}</button>`
       : '';
     const canRemoveCompare = activeModels.length > 1;
@@ -1588,7 +2088,7 @@ function renderArena() {
           <div class="card-tools">
             <button type="button" class="btn btn-sm btn-ghost btn-icon" data-card-act="reload" data-model="${escapeHtml(model)}" title="重载当前画布" aria-label="重载画布">${ico('rotate-cw')}</button>
             <button type="button" class="btn btn-sm btn-ghost btn-icon" data-card-act="zen" data-model="${escapeHtml(model)}" data-pid="${escapeHtml(p.id)}" title="单卡全屏专注预览" aria-label="单卡全屏专注预览">${ico('maximize')}</button>
-            <button type="button" class="btn btn-sm btn-ghost btn-icon" data-card-act="source" data-model="${escapeHtml(model)}" data-pid="${escapeHtml(p.id)}" title="查看或编辑源码" aria-label="查看源码">${ico('code')}</button>
+            <button type="button" class="btn btn-sm btn-ghost btn-icon" data-card-act="source" data-model="${escapeHtml(model)}" data-pid="${escapeHtml(p.id)}" title="${state.staticMode ? '查看源码（只读）' : '查看或编辑源码'}" aria-label="查看源码">${ico('code')}</button>
             <a class="btn btn-sm btn-ghost btn-icon" id="extlink-${domId}" href="${escapeHtml(item.preview_url)}" target="_blank" rel="noopener noreferrer" title="新标签页打开" aria-label="新标签页打开">${ico('external')}</a>
             ${pinBtnHtml}
             ${removeCompareBtnHtml}
@@ -1608,12 +2108,14 @@ function renderArena() {
             </div>
             <div class="quick-tags">${tagsHtml}</div>
           </div>
-          <div class="comment-row">
+          ${state.staticMode
+            ? (sc.comment ? `<div class="comment-row"><input class="comment-input" readonly value="${escapeHtml(sc.comment)}" aria-label="人工简评"></div>` : '')
+            : `<div class="comment-row">
             <input class="comment-input" data-comment-model="${escapeHtml(model)}" aria-label="人工简评"
               value="${escapeHtml(sc.comment || '')}" placeholder="写一句人工简评（失焦或回车自动保存）...">
             <button type="button" class="btn btn-sm btn-violet" data-card-act="quick-judge" data-pid="${escapeHtml(p.id)}" data-model="${escapeHtml(model)}" title="使用当前选定裁判团为本作品打分">${ico('bot')}AI 打分</button>
             <span class="save-hint" id="saved-${domId}">已保存</span>
-          </div>
+          </div>`}
           ${aiBoxHtml}
         </div>
       </article>`;
@@ -1623,6 +2125,7 @@ function renderArena() {
 }
 
 async function persistScore(pid, model, payload, silentRender = false) {
+  if (state.staticMode) return;
   if (!state.scores[pid]) state.scores[pid] = {};
   state.scores[pid][model] = { ...(state.scores[pid][model] || {}), ...payload };
   try {
@@ -1843,6 +2346,7 @@ function extractPreviewCodeClient(raw) {
 }
 
 function openPasteModal() {
+  if (state.staticMode) return;
   const sel = $('pastePromptSelect');
   if (sel) {
     sel.innerHTML = state.prompts.map(p =>
@@ -1866,6 +2370,7 @@ function runPastePreview() {
 }
 
 async function savePastedResult() {
+  if (state.staticMode) return;
   const model = ($('pasteModelInput')?.value || '').trim();
   const pid = $('pastePromptSelect')?.value;
   const code = ($('pasteCodeArea')?.value || '').trim();
@@ -1897,13 +2402,35 @@ async function savePastedResult() {
 /* ==================== 12. 源码查看 / 编辑 & 删除结果 ==================== */
 async function openSourceModal(model, pid) {
   try {
-    const res = await fetch(`/api/result-source?model=${encodeURIComponent(model)}&id=${encodeURIComponent(pid)}`);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '读取失败');
+    let data;
+    if (state.staticMode) {
+      const item = (state.results[pid] || {})[model];
+      if (!item) { showToast('未找到对应结果文件'); return; }
+      let rawUrl = item.raw_url;
+      let fileName = item.file || '';
+      const altSel = document.querySelector(`.alt-file-select[data-alt-model="${CSS.escape(model)}"]`);
+      if (altSel && Array.isArray(item.alt_files)) {
+        const opt = altSel.selectedOptions && altSel.selectedOptions[0];
+        const pickedFile = opt ? opt.dataset.file : '';
+        const matched = item.alt_files.find(af => af.file === pickedFile || af.preview_url === altSel.value);
+        if (matched && matched.raw_url) {
+          rawUrl = matched.raw_url;
+          fileName = matched.file || fileName;
+        }
+      }
+      const res = await fetch(rawUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const code = await res.text();
+      data = { file: fileName, editable: false, code };
+    } else {
+      const res = await fetch(`/api/result-source?model=${encodeURIComponent(model)}&id=${encodeURIComponent(pid)}`);
+      data = await res.json();
+      if (!res.ok) throw new Error(data.error || '读取失败');
+    }
     state.editingSource = { model, id: pid, editable: !!data.editable };
     const dispM = getDisplayModelName(pid, model);
     if ($('sourceModalTitle')) {
-      $('sourceModalTitle').textContent = `${data.editable ? '源码查看 / 编辑' : '项目源码只读查看'} — ${dispM} / ${data.file}`;
+      $('sourceModalTitle').textContent = `${data.editable ? '源码查看 / 编辑' : (state.staticMode ? '源码只读查看' : '项目源码只读查看')} — ${dispM} / ${data.file}`;
     }
     const ed = $('sourceEditor');
     if (ed) {
@@ -1919,6 +2446,7 @@ async function openSourceModal(model, pid) {
 }
 
 async function saveEditedSource() {
+  if (state.staticMode) return;
   if (!state.editingSource) return;
   const { model, id } = state.editingSource;
   try {
@@ -1938,6 +2466,7 @@ async function saveEditedSource() {
 }
 
 async function deleteResult(model, pid) {
+  if (state.staticMode) return;
   const dispM = getDisplayModelName(pid, model);
   if (!confirm(`确定删除 ${dispM} 的 #${pid} 结果文件吗？`)) return;
   try {
@@ -2043,6 +2572,8 @@ function getSelectedRunPromptIds() {
   if (scope === 'frontier15') return state.prompts.filter(p => Number(p.id) >= 157 && Number(p.id) <= 171).map(p => p.id);
   if (scope === 'horizon15') return state.prompts.filter(p => Number(p.id) >= 172 && Number(p.id) <= 186).map(p => p.id);
   if (scope === 'showcase14') return state.prompts.filter(p => Number(p.id) >= 187 && Number(p.id) <= 200).map(p => p.id);
+  if (scope === 'community20') return state.prompts.filter(p => Number(p.id) >= 201 && Number(p.id) <= 220).map(p => p.id);
+  if (scope === 'variety20') return state.prompts.filter(p => Number(p.id) >= 221 && Number(p.id) <= 240).map(p => p.id);
   if (scope === 'cat' && curP) return state.prompts.filter(p => p.category === curP.category).map(p => p.id);
   if (scope === 'all') return state.prompts.map(p => p.id);
   if (scope === 'custom') return parseCustomIds(state.runCustomIds || '');
@@ -2069,6 +2600,7 @@ function buildGeneratedCliCommand() {
 }
 
 function openRunModal() {
+  if (state.staticMode) return;
   if (!state.runApiSelectionTouched && state.configuredModels.length) {
     state.runSelectedApiModels = new Set(state.configuredModels.filter(m => m.enabled && m.has_key).map(m => m.name));
   }
@@ -2738,6 +3270,8 @@ function renderRunModalBody() {
     ['frontier15', '前沿跨学科 15 题 (157-171)'],
     ['horizon15', '高维跨界 15 题 (172-186)'],
     ['showcase14', '模型秀场精选 14 题 (187-200)'],
+    ['community20', '全网媒体精选 20 题 (201-220)'],
+    ['variety20', '多元跨界新题 20 题 (221-240)'],
     ['cat', '当前分类'],
     ['all', `全部 (${state.prompts.length})`],
     ['custom', '自定义'],
@@ -3037,6 +3571,7 @@ function saveJudgePrefsFromDom() {
 }
 
 function openJudgeModal() {
+  if (state.staticMode) return;
   state.judgeLastPendingSig = '';
   renderJudgeModalBody();
   openDialog('judgeModal');
@@ -3637,6 +4172,7 @@ async function triggerAiJudge(targets, overwrite = false, concurrency = null, sk
 }
 
 function quickAiJudgeOne(pid, model) {
+  if (state.staticMode) return;
   if (!state.selectedJudges || !state.selectedJudges.length) {
     openJudgeModal();
     return;
@@ -3669,6 +4205,7 @@ function startBatchJudgeFromModal() {
 }
 
 async function deleteOneAiScore(pid, model, judgeName) {
+  if (state.staticMode) return;
   const dispM = getDisplayModelName(pid, model);
   const dispJ = state.hideModelNames ? '该裁判' : judgeName;
   const tip = judgeName ? `移除裁判 ${dispJ} 对 ${dispM} #${pid} 的评分？` : `清空 ${dispM} #${pid} 的全部 AI 评分？`;
@@ -3691,6 +4228,7 @@ async function deleteOneAiScore(pid, model, judgeName) {
 }
 
 async function adoptAiScore(pid, model) {
+  if (state.staticMode) return;
   try {
     const res = await fetch('/api/adopt-ai-score', {
       method: 'POST',
@@ -4156,6 +4694,116 @@ function bindEvents() {
   // 左侧栏
   $('searchInput')?.addEventListener('input', renderSidebar);
   $('catSelect')?.addEventListener('change', renderSidebar);
+  $('btnClearSbModels')?.addEventListener('click', () => {
+    state.sidebarModels.clear();
+    state.sidebarModelMode = 'any';
+    renderSidebar();
+    if (isPopoverOpen($('sbModelPopover'))) renderSidebarModelPopover({ preserveScroll: true });
+  });
+  $('sbModelActiveStrip')?.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('[data-sbm-remove]');
+    if (!rmBtn) return;
+    state.sidebarModels.delete(rmBtn.dataset.sbmRemove);
+    if (!state.sidebarModels.size) state.sidebarModelMode = 'any';
+    renderSidebar();
+    if (isPopoverOpen($('sbModelPopover'))) renderSidebarModelPopover({ preserveScroll: true });
+  });
+
+  const sbPop = $('sbModelPopover');
+  if (sbPop) {
+    sbPop.addEventListener('toggle', (e) => {
+      if (e.newState === 'open') {
+        if (state.hideModelNames) {
+          closeSidebarModelPopover();
+          return;
+        }
+        renderSidebarModelPopover();
+        setTimeout(() => $('sbModelSearch')?.focus(), 0);
+      }
+    });
+    sbPop.addEventListener('input', (e) => {
+      if (e.target.id === 'sbModelSearch') {
+        state.sidebarModelSearch = e.target.value;
+        renderSidebarModelPopover({ listOnly: true });
+      }
+    });
+    sbPop.addEventListener('change', (e) => {
+      const chk = e.target.closest('.sbm-chk');
+      if (!chk) return;
+      const model = chk.value;
+      if (chk.checked) state.sidebarModels.add(model);
+      else state.sidebarModels.delete(model);
+      const row = chk.closest('.sbm-item');
+      if (row) row.classList.toggle('selected', chk.checked);
+      syncSidebarModelPopoverMeta();
+      renderSidebar();
+    });
+    sbPop.addEventListener('click', (e) => {
+      const sortBtn = e.target.closest('[data-sbm-sort]');
+      if (sortBtn) {
+        state.sidebarModelSort = sortBtn.dataset.sbmSort === 'name' ? 'name' : 'count';
+        renderSidebarModelPopover({ preserveScroll: false });
+        return;
+      }
+      const modeBtn = e.target.closest('[data-sbm-mode]');
+      if (modeBtn) {
+        const m = modeBtn.dataset.sbmMode;
+        state.sidebarModelMode = (m === 'all' || m === 'missing') ? m : 'any';
+        syncSidebarModelPopoverMeta();
+        renderSidebar();
+        return;
+      }
+      const cliBtn = e.target.closest('[data-sbm-cli]');
+      if (cliBtn) {
+        state.sidebarModelCliTab = cliBtn.dataset.sbmCli;
+        renderSidebarModelPopover({ preserveScroll: false });
+        return;
+      }
+      const onlyBtn = e.target.closest('[data-sbm-only]');
+      if (onlyBtn) {
+        applySidebarModelFilterOnly(onlyBtn.dataset.sbmOnly);
+        return;
+      }
+      if (e.target.closest('#btnSbmClearAll')) {
+        state.sidebarModels.clear();
+        state.sidebarModelMode = 'any';
+        renderSidebar();
+        renderSidebarModelPopover({ preserveScroll: true });
+        return;
+      }
+      if (e.target.closest('#btnSbmUseCurrent')) {
+        const valid = new Set(state.models);
+        const picked = state.selectedModels.filter(m => valid.has(m));
+        if (!picked.length) return;
+        state.sidebarModels = new Set(picked);
+        state.sidebarModelMode = picked.length > 1 ? 'all' : 'any';
+        renderSidebar();
+        renderSidebarModelPopover({ preserveScroll: true });
+        showToast(`已带入当前对比的 ${picked.length} 个模型`);
+      }
+    });
+
+    // 不支持原生 Popover API 时的轻量降级
+    if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      $('btnSbModelFilter')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (state.hideModelNames) return;
+        if (isPopoverOpen(sbPop)) closeSidebarModelPopover();
+        else openSidebarModelPopover();
+      });
+      $('btnSbmClose')?.addEventListener('click', (e) => { e.preventDefault(); closeSidebarModelPopover(); });
+      $('btnSbmDone')?.addEventListener('click', (e) => { e.preventDefault(); closeSidebarModelPopover(); });
+      document.addEventListener('click', (e) => {
+        if (!isPopoverOpen(sbPop)) return;
+        if (sbPop.contains(e.target) || $('btnSbModelFilter')?.contains(e.target)) return;
+        closeSidebarModelPopover();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && isPopoverOpen(sbPop)) closeSidebarModelPopover();
+      });
+    }
+  }
+
   $('sbFilterGroup')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-sb-filter]');
     if (!btn) return;
@@ -4163,6 +4811,19 @@ function bindEvents() {
     renderSidebar();
   });
   $('promptList')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-sb-reset-filters]')) {
+      if ($('searchInput')) $('searchInput').value = '';
+      if ($('catSelect')) $('catSelect').value = 'all';
+      state.sidebarFilter = 'all';
+      state.sidebarModels.clear();
+      state.sidebarModelMode = 'any';
+      state.sidebarModelSearch = '';
+      state.sidebarModelCliTab = 'all';
+      if ($('sbModelSearch')) $('sbModelSearch').value = '';
+      renderSidebar();
+      if (isPopoverOpen($('sbModelPopover'))) renderSidebarModelPopover();
+      return;
+    }
     const item = e.target.closest('.prompt-item');
     if (item && item.dataset.pid) selectPrompt(item.dataset.pid);
   });
@@ -4171,14 +4832,19 @@ function bindEvents() {
     if (!listEl || listEl._suppressToggle) return;
     const det = e.target;
     if (!det || det.tagName !== 'DETAILS' || !det.dataset.cat) return;
-    if ($('searchInput')?.value.trim()) return;
+    if ($('searchInput')?.value.trim() || getActiveSidebarModels().length > 0) return;
     if (det.open) state.collapsedCats.delete(det.dataset.cat);
     else state.collapsedCats.add(det.dataset.cat);
     saveCollapsedCats();
   }, true);
 
   // 顶部栏
-  $('btnToggleSidebar')?.addEventListener('click', () => $('sidebar')?.classList.toggle('collapsed'));
+  $('btnToggleSidebar')?.addEventListener('click', () => {
+    const sb = $('sidebar');
+    if (!sb) return;
+    const collapsed = sb.classList.toggle('collapsed');
+    if (collapsed) closeSidebarModelPopover();
+  });
   $('runLiveBadge')?.addEventListener('click', openRunModal);
   $('judgeLiveBadge')?.addEventListener('click', openJudgeModal);
   $('btnCopyPrompt')?.addEventListener('click', copyCurrentPrompt);
@@ -4294,6 +4960,7 @@ function bindEvents() {
 
       const starBtn = e.target.closest('.star-btn');
       if (starBtn) {
+        if (state.staticMode) return;
         const m = starBtn.dataset.starModel;
         const v = Number(starBtn.dataset.starVal);
         const cur = getScore(state.currentPromptId, m);
@@ -4303,6 +4970,7 @@ function bindEvents() {
 
       const qtagBtn = e.target.closest('.qtag');
       if (qtagBtn) {
+        if (state.staticMode) return;
         const m = qtagBtn.dataset.qtagModel;
         const tag = qtagBtn.dataset.qtag;
         const cur = getScore(state.currentPromptId, m);
@@ -4319,6 +4987,7 @@ function bindEvents() {
     });
 
     arena.addEventListener('focusout', (e) => {
+      if (state.staticMode) return;
       const inp = e.target.closest('.comment-input');
       if (!inp) return;
       const m = inp.dataset.commentModel;
@@ -4903,9 +5572,11 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === '/' && !e.ctrlKey && !e.altKey && !e.metaKey
       && !['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement || {}).tagName)) {
-      const searchEl = isDialogOpen('runModal')
-        ? $('runModelSearch')
-        : (isDialogOpen('judgeModal') ? $('judgeModelSearch') : (isModelsDrawerActive() ? $('mpSearchInput') : $('searchInput')));
+      const searchEl = isPopoverOpen($('sbModelPopover'))
+        ? $('sbModelSearch')
+        : (isDialogOpen('runModal')
+          ? $('runModelSearch')
+          : (isDialogOpen('judgeModal') ? $('judgeModelSearch') : (isModelsDrawerActive() ? $('mpSearchInput') : $('searchInput'))));
       if (searchEl) {
         e.preventDefault();
         searchEl.focus();
@@ -4925,10 +5596,14 @@ function bindEvents() {
       toggleHideTimebar();
     } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
-      const idx = state.prompts.findIndex(p => p.id === state.currentPromptId);
-      if (idx === -1) return;
-      const next = e.key === 'ArrowDown' ? Math.min(state.prompts.length - 1, idx + 1) : Math.max(0, idx - 1);
-      selectPrompt(state.prompts[next].id);
+      const filteredNav = getFilteredSidebarPrompts();
+      const navList = filteredNav.length ? filteredNav : state.prompts;
+      if (!navList.length) return;
+      const idx = navList.findIndex(p => p.id === state.currentPromptId);
+      const next = idx === -1
+        ? 0
+        : (e.key === 'ArrowDown' ? Math.min(navList.length - 1, idx + 1) : Math.max(0, idx - 1));
+      selectPrompt(navList[next].id);
     }
   });
 }
