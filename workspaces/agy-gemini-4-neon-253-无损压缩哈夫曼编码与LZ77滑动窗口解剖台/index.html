@@ -1,0 +1,4895 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compression Codec Lab · 数据压缩哈夫曼树与 LZ77/DEFLATE 解剖台</title>
+  <link rel="icon" href="data:," />
+  <style>
+    :root {
+      --bg-paper: #f3f7fc;
+      --bg-card: #ffffff;
+      --bg-subtle: #edf3fb;
+      --bg-inset: #f7faff;
+      --grid-minor: rgba(29, 78, 216, 0.045);
+      --grid-major: rgba(29, 78, 216, 0.095);
+      --border: #d0def0;
+      --border-strong: #9fb7d8;
+      --ink: #0e1e38;
+      --ink-secondary: #435776;
+      --ink-muted: #6f83a2;
+      --cobalt: #1d5bff;
+      --cobalt-soft: rgba(29, 91, 255, 0.11);
+      --cobalt-deep: #133fa8;
+      --cyan: #0891b2;
+      --cyan-soft: rgba(8, 145, 178, 0.12);
+      --amber: #ea580c;
+      --amber-soft: rgba(234, 88, 12, 0.13);
+      --gold: #d97706;
+      --gold-soft: rgba(217, 119, 6, 0.14);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.12);
+      --crimson: #dc2626;
+      --crimson-soft: rgba(220, 38, 38, 0.12);
+      --violet: #6d28d9;
+      --violet-soft: rgba(109, 40, 217, 0.11);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 12px;
+      --shadow-card: 0 1px 2px rgba(14, 30, 56, 0.05), 0 6px 20px rgba(29, 78, 216, 0.045);
+      --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      font-family: var(--font-sans);
+      color: var(--ink);
+      background-color: var(--bg-paper);
+      background-image:
+        linear-gradient(to right, var(--grid-minor) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-minor) 1px, transparent 1px),
+        linear-gradient(to right, var(--grid-major) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-major) 1px, transparent 1px);
+      background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Top Engineering Blueprint Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 18px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 2px 12px rgba(14, 30, 56, 0.04);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 44px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1d5bff 0%, #0891b2 100%);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(29, 91, 255, 0.28);
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 11.5px;
+      letter-spacing: -0.3px;
+    }
+
+    .brand-title {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+
+    .brand-title h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 750;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .brand-title .sub {
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      letter-spacing: 0.03em;
+    }
+
+    .blueprint-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--cobalt-deep);
+    }
+
+    .topbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .segmented button {
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+      white-space: nowrap;
+    }
+
+    .segmented button.active {
+      background: #ffffff;
+      color: var(--cobalt);
+      box-shadow: 0 1px 3px rgba(14, 30, 56, 0.1);
+    }
+
+    .segmented button:hover:not(.active) {
+      color: var(--ink);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      line-height: 1.25;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--cobalt);
+      color: var(--cobalt);
+      background: #f8fbff;
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--cobalt-deep);
+      border-color: var(--cobalt-deep);
+      color: #ffffff;
+    }
+
+    .btn-danger {
+      border-color: rgba(220, 38, 38, 0.35);
+      color: var(--crimson);
+      background: #fff5f5;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      border-color: var(--crimson);
+      background: #fee2e2;
+      color: #991b1b;
+    }
+
+    .btn-sm {
+      padding: 3px 8px;
+      font-size: 11px;
+      border-radius: 5px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .status-pill.ok {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border-color: rgba(5, 150, 105, 0.3);
+    }
+
+    .status-pill.err {
+      background: var(--crimson-soft);
+      color: var(--crimson);
+      border-color: rgba(220, 38, 38, 0.35);
+      animation: pulseErr 1.4s ease-in-out infinite;
+    }
+
+    .status-pill.warn {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: rgba(234, 88, 12, 0.35);
+    }
+
+    @keyframes pulseErr {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.25); }
+      50% { box-shadow: 0 0 0 5px rgba(220, 38, 38, 0); }
+    }
+
+    /* Main Shell */
+    .shell {
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 12px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* Blueprint Card */
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      border-radius: inherit;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, #fafcff 0%, #f3f7fd 100%);
+      flex-wrap: wrap;
+    }
+
+    .panel-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stage-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--cobalt-soft);
+      color: var(--cobalt-deep);
+      border: 1px solid rgba(29, 91, 255, 0.22);
+      flex-shrink: 0;
+    }
+
+    .stage-badge.lz {
+      background: var(--amber-soft);
+      color: #b43e06;
+      border-color: rgba(234, 88, 12, 0.24);
+    }
+
+    .stage-badge.deflate {
+      background: var(--violet-soft);
+      color: var(--violet);
+      border-color: rgba(109, 40, 217, 0.22);
+    }
+
+    .stage-badge.verify {
+      background: var(--emerald-soft);
+      color: #047857;
+      border-color: rgba(5, 150, 105, 0.25);
+    }
+
+    .panel-head h2 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .panel-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Corpus Input Strip */
+    .corpus-body {
+      padding: 10px 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .preset-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .preset-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-right: 2px;
+    }
+
+    .preset-chip {
+      border: 1px solid var(--border);
+      background: var(--bg-inset);
+      color: var(--ink-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .preset-chip:hover {
+      border-color: var(--cobalt);
+      color: var(--cobalt);
+      background: #ffffff;
+    }
+
+    .preset-chip.active {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #ffffff;
+      box-shadow: 0 2px 6px rgba(29, 91, 255, 0.24);
+    }
+
+    .preset-chip .chip-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      opacity: 0.8;
+    }
+
+    .input-grid {
+      display: grid;
+      grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.35fr);
+      gap: 10px;
+      align-items: stretch;
+    }
+
+    .input-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .input-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    textarea#sourceInput {
+      width: 100%;
+      min-height: 64px;
+      max-height: 116px;
+      resize: vertical;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.48;
+      color: var(--ink);
+      background: #fcfdff;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    textarea#sourceInput:focus {
+      border-color: var(--cobalt);
+      box-shadow: 0 0 0 3px rgba(29, 91, 255, 0.13);
+      background: #ffffff;
+    }
+
+    /* Interactive Linked Source Ribbon */
+    .source-ribbon-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-height: 64px;
+      max-height: 116px;
+    }
+
+    .ribbon-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--ink-muted);
+      gap: 8px;
+    }
+
+    .ribbon-tokens {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px;
+      overflow-y: auto;
+      align-content: flex-start;
+      padding-right: 2px;
+    }
+
+    .src-cell {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.2;
+      padding: 2px 4px;
+      border-radius: 3px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.85);
+      color: var(--ink);
+      cursor: pointer;
+      user-select: none;
+      transition: transform 0.08s, background 0.1s, border-color 0.1s;
+    }
+
+    .src-cell:hover {
+      border-color: var(--cobalt);
+      background: #e8f0ff;
+    }
+
+    .src-cell.hl-huff {
+      background: #1d5bff;
+      color: #ffffff;
+      border-color: #133fa8;
+      font-weight: 700;
+      box-shadow: 0 1px 4px rgba(29, 91, 255, 0.32);
+    }
+
+    .src-cell.hl-lz-src {
+      background: #0891b2;
+      color: #ffffff;
+      border-color: #0e7490;
+      font-weight: 700;
+    }
+
+    .src-cell.hl-lz-dst {
+      background: #ea580c;
+      color: #ffffff;
+      border-color: #c2410c;
+      font-weight: 700;
+    }
+
+    .src-cell.hl-lz-both {
+      background: linear-gradient(135deg, #0891b2 48%, #ea580c 52%);
+      color: #ffffff;
+      border-color: #9a3412;
+      font-weight: 700;
+    }
+
+    /* Main 2-Column Blueprint Grid */
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.44fr) minmax(390px, 1fr);
+      gap: 12px;
+      align-items: start;
+    }
+
+    .col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    /* Canvas Containers */
+    .canvas-stage {
+      position: relative;
+      width: 100%;
+      background: #fbfdff;
+      overflow: hidden;
+    }
+
+    .canvas-stage canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .huff-stage {
+      height: 315px;
+    }
+
+    .lz-stage {
+      height: 235px;
+    }
+
+    .bench-stage {
+      height: 205px;
+    }
+
+    .canvas-hud {
+      position: absolute;
+      pointer-events: none;
+      z-index: 10;
+      background: rgba(14, 30, 56, 0.94);
+      color: #f8fafc;
+      font-size: 11.5px;
+      line-height: 1.45;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 185, 255, 0.35);
+      box-shadow: 0 8px 20px rgba(14, 30, 56, 0.25);
+      max-width: 280px;
+      display: none;
+    }
+
+    .canvas-hud .hud-title {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #7dd3fc;
+      margin-bottom: 3px;
+    }
+
+    .canvas-overlay-controls {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      display: flex;
+      gap: 4px;
+      z-index: 6;
+    }
+
+    /* Min-Heap Priority Queue Strip */
+    .heap-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fbff;
+      overflow-x: auto;
+      font-size: 11px;
+    }
+
+    .heap-label {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .heap-node-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink);
+      flex-shrink: 0;
+    }
+
+    .heap-node-pill.next-merge {
+      border-color: var(--amber);
+      background: #fff7ed;
+      color: #9a3412;
+      font-weight: 700;
+    }
+
+    .heap-node-pill.merged-result {
+      border-color: var(--cobalt);
+      background: #eff6ff;
+      color: var(--cobalt-deep);
+      font-weight: 700;
+    }
+
+    /* Metrics Strip */
+    .metrics-bar {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+      padding: 9px 14px;
+      border-top: 1px solid var(--border);
+      background: #fafcff;
+    }
+
+    .metric-card {
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .metric-card .m-label {
+      font-size: 10px;
+      color: var(--ink-muted);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .metric-card .m-val {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 750;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .metric-card .m-sub {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--ink-muted);
+    }
+
+    /* Codebook Accordion / Compact Table */
+    .codebook-wrap {
+      border-top: 1px solid var(--border);
+      max-height: 146px;
+      overflow-y: auto;
+      background: #ffffff;
+    }
+
+    .codebook-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+
+    .codebook-table th {
+      position: sticky;
+      top: 0;
+      background: #f1f6fd;
+      color: var(--ink-secondary);
+      font-weight: 700;
+      text-align: left;
+      padding: 5px 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 10.5px;
+      z-index: 2;
+    }
+
+    .codebook-table td {
+      padding: 4px 10px;
+      border-bottom: 1px solid #edf2f9;
+      font-family: var(--font-mono);
+    }
+
+    .codebook-table tbody tr {
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+
+    .codebook-table tbody tr:hover,
+    .codebook-table tbody tr.hl {
+      background: #e8f1ff;
+    }
+
+    .code-bits-chip {
+      display: inline-flex;
+      gap: 1px;
+      font-weight: 700;
+    }
+
+    .code-bits-chip .b0 { color: var(--cyan); }
+    .code-bits-chip .b1 { color: var(--amber); }
+
+    /* LZ77 Sliders & Token Rail */
+    .slider-bar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fbff;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+
+    .slider-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .slider-group label {
+      font-weight: 600;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+
+    .slider-group input[type="range"] {
+      accent-color: var(--cobalt);
+      width: 108px;
+      cursor: pointer;
+    }
+
+    .slider-group.lookahead input[type="range"] {
+      accent-color: var(--amber);
+    }
+
+    .slider-val {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      min-width: 34px;
+      text-align: center;
+    }
+
+    .token-rail {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 8px 14px;
+      border-top: 1px solid var(--border);
+      background: #fafcff;
+      overflow-x: auto;
+    }
+
+    .lz-tok {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.12s;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .lz-tok.match {
+      border-color: rgba(234, 88, 12, 0.35);
+      background: #fff7ed;
+      color: #9a3412;
+      font-weight: 600;
+    }
+
+    .lz-tok.rle {
+      border-color: #d97706;
+      background: linear-gradient(135deg, #fffbeb 0%, #ffedd5 100%);
+      color: #92400e;
+      font-weight: 700;
+    }
+
+    .lz-tok.active,
+    .lz-tok:hover {
+      border-color: var(--cobalt);
+      background: var(--cobalt);
+      color: #ffffff;
+      transform: translateY(-1px);
+    }
+
+    /* Inflation Alert Banner */
+    .inflation-banner {
+      display: none;
+      margin: 0 14px 10px;
+      padding: 8px 12px;
+      border-radius: 7px;
+      border: 1px solid rgba(220, 38, 38, 0.35);
+      background: linear-gradient(90deg, #fef2f2 0%, #fff7ed 100%);
+      color: #991b1b;
+      font-size: 12px;
+      line-height: 1.45;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .inflation-banner.show {
+      display: flex;
+    }
+
+    .insight-banner {
+      display: none;
+      margin: 0 14px 10px;
+      padding: 7px 12px;
+      border-radius: 7px;
+      border: 1px solid rgba(8, 145, 178, 0.3);
+      background: #ecfeff;
+      color: #155e75;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+
+    .insight-banner.show {
+      display: block;
+    }
+
+    /* Right Column: Bitstream + Flip Lab */
+    .bitstream-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fbff;
+      flex-wrap: wrap;
+    }
+
+    .bit-stats-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-secondary);
+      flex-wrap: wrap;
+    }
+
+    .bit-header-strip {
+      padding: 6px 14px;
+      border-bottom: 1px dashed var(--border);
+      background: #f4f8fe;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ink-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .bit-header-bits {
+      color: var(--ink-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 260px;
+    }
+
+    .bitstream-container {
+      padding: 10px 14px;
+      max-height: 235px;
+      overflow-y: auto;
+      background: #fcfdff;
+    }
+
+    .bit-hint {
+      font-size: 11px;
+      color: var(--ink-muted);
+      margin-bottom: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .bit-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px;
+      align-items: center;
+      font-family: var(--font-mono);
+    }
+
+    .bit-btn {
+      width: 19px;
+      height: 22px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-grid;
+      place-items: center;
+      transition: transform 0.08s, box-shadow 0.1s, background 0.1s;
+      line-height: 1;
+    }
+
+    .bit-btn:hover {
+      transform: scale(1.18);
+      z-index: 3;
+      border-color: var(--ink);
+      box-shadow: 0 2px 6px rgba(14, 30, 56, 0.22);
+    }
+
+    .bit-btn.g0 { background: #e6f2ff; color: #1648a8; }
+    .bit-btn.g1 { background: #e0f7fa; color: #0e6f84; }
+    .bit-btn.g2 { background: #eef2ff; color: #4338ca; }
+    .bit-btn.g3 { background: #fef3c7; color: #92400e; }
+    .bit-btn.g-match { background: #ffedd5; color: #b43e06; border-color: rgba(234, 88, 12, 0.25); }
+    .bit-btn.g-dist { background: #f3e8ff; color: #6d28d9; border-color: rgba(109, 40, 217, 0.22); }
+    .bit-btn.g-eob { background: #dcfce7; color: #047857; border-color: rgba(5, 150, 105, 0.3); }
+
+    .bit-btn.hl-sym {
+      outline: 2px solid var(--cobalt);
+      background: var(--cobalt) !important;
+      color: #ffffff !important;
+      z-index: 2;
+    }
+
+    .bit-btn.active-cursor {
+      outline: 2px solid var(--cobalt);
+      box-shadow: 0 0 0 3px rgba(29, 91, 255, 0.28);
+      transform: scale(1.12);
+      z-index: 4;
+    }
+
+    .bit-btn.flipped {
+      background: var(--crimson) !important;
+      color: #ffffff !important;
+      border-color: #7f1d1d !important;
+      box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.32);
+      animation: bitFlipPop 0.35s ease;
+    }
+
+    @keyframes bitFlipPop {
+      0% { transform: scale(1.45); }
+      100% { transform: scale(1); }
+    }
+
+    .bit-trunc-note {
+      width: 100%;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+    }
+
+    /* Decoder & CRC32 Verifier Panel */
+    .verify-banner {
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .verify-banner.pass {
+      background: linear-gradient(90deg, #ecfdf5 0%, #f0fdf9 100%);
+    }
+
+    .verify-banner.fail {
+      background: linear-gradient(90deg, #fef2f2 0%, #fff1f2 100%);
+    }
+
+    .verify-banner.running {
+      background: linear-gradient(90deg, #eff6ff 0%, #f0f9ff 100%);
+    }
+
+    .crc-pair {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      flex-wrap: wrap;
+    }
+
+    .crc-chip {
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      color: var(--ink);
+      font-weight: 700;
+    }
+
+    .crc-chip span {
+      font-weight: 500;
+      color: var(--ink-muted);
+      margin-right: 4px;
+    }
+
+    .decode-trace-box {
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fbff;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-height: 54px;
+    }
+
+    .trace-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .trace-tag {
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      background: var(--cobalt-soft);
+      color: var(--cobalt-deep);
+    }
+
+    .trace-tag.rle {
+      background: var(--amber-soft);
+      color: #9a3412;
+    }
+
+    .trace-tag.err {
+      background: var(--crimson-soft);
+      color: var(--crimson);
+    }
+
+    .decoded-output-wrap {
+      padding: 10px 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .avalanche-stats {
+      display: none;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
+    }
+
+    .avalanche-stats.show {
+      display: grid;
+    }
+
+    .av-card {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #fff5f5;
+      border: 1px solid rgba(220, 38, 38, 0.25);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .av-card .al {
+      font-size: 10px;
+      color: #991b1b;
+      font-weight: 600;
+    }
+
+    .av-card .av {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 800;
+      color: var(--crimson);
+    }
+
+    .decoded-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: #ffffff;
+      padding: 9px 11px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      min-height: 92px;
+      max-height: 195px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .dec-ok {
+      color: #065f46;
+      background: rgba(5, 150, 105, 0.06);
+    }
+
+    .dec-slip-marker {
+      display: inline-block;
+      padding: 0 5px;
+      margin: 0 2px;
+      border-radius: 4px;
+      background: var(--crimson);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 800;
+      vertical-align: middle;
+    }
+
+    .dec-bad {
+      color: #991b1b;
+      background: #fee2e2;
+      border-bottom: 2px solid #dc2626;
+    }
+
+    .dec-resync {
+      color: #92400e;
+      background: rgba(245, 158, 11, 0.12);
+    }
+
+    .dec-cursor {
+      display: inline-block;
+      width: 7px;
+      height: 14px;
+      background: var(--cobalt);
+      vertical-align: text-bottom;
+      margin-left: 1px;
+      animation: blinkCursor 0.75s step-end infinite;
+    }
+
+    @keyframes blinkCursor {
+      50% { opacity: 0; }
+    }
+
+    /* Footer note */
+    .lab-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 4px 0;
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      flex-wrap: wrap;
+    }
+
+    /* Responsive adjustments */
+    @media (min-width: 1181px) {
+      .workspace-grid > .col-stack:last-child {
+        position: sticky;
+        top: 64px;
+      }
+    }
+
+    @media (max-width: 1180px) {
+      .workspace-grid {
+        grid-template-columns: 1fr;
+      }
+      .input-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .metrics-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .avalanche-stats {
+        grid-template-columns: 1fr;
+      }
+      .huff-stage { height: 270px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">01/LZ</div>
+      <div class="brand-title">
+        <h1>
+          数据压缩哈夫曼树与 LZ77/DEFLATE 解剖台
+          <span class="blueprint-tag">Compression Codec Lab</span>
+        </h1>
+        <span class="sub">100% TRUE LOSSLESS · MIN-HEAP HUFFMAN · SELF-OVERLAPPING LZ77 RLE · DEFLATE · IEEE CRC32</span>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <div class="segmented" role="group" aria-label="符号切分模式">
+        <button id="modeByteBtn" class="active" type="button" title="按真实 UTF-8 字节流 (0x00–0xFF) 编解码">UTF-8 字节</button>
+        <button id="modeCharBtn" type="button" title="按 Unicode 字符 (Code Points) 编解码">Unicode 字符</button>
+      </div>
+      <button id="soundToggleBtn" class="btn" type="button" aria-pressed="false" title="切换 Web Audio 合成音效（默认静音）">🔇 音效: 静音</button>
+      <button id="replayAllBtn" class="btn btn-primary" type="button" title="重播哈夫曼树生长、LZ77 滑窗与逐比特解码动画">▶ 全链路演示</button>
+      <span id="globalVerifyPill" class="status-pill ok">✓ CRC32 VERIFIED</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Corpus & Source Strip -->
+    <section class="panel" aria-label="语料选择与原文输入">
+      <div class="corpus-body">
+        <div class="preset-row" id="presetRow">
+          <span class="preset-label">经典语料</span>
+          <button class="preset-chip active" data-preset="quote" type="button">英文名言 <span class="chip-tag">Shannon</span></button>
+          <button class="preset-chip" data-preset="twister" type="button">重复绕口令 <span class="chip-tag">UTF-8 中文</span></button>
+          <button class="preset-chip" data-preset="code" type="button">HTML/JSON 代码 <span class="chip-tag">结构重复</span></button>
+          <button class="preset-chip" data-preset="dna" type="button">基因 ATCG <span class="chip-tag">4符号低熵</span></button>
+          <button class="preset-chip" data-preset="noise" type="button">高熵随机噪声 <span class="chip-tag">反向膨胀</span></button>
+          <button class="preset-chip" data-preset="rle" type="button">全同字符极致 RLE <span class="chip-tag">offset&lt;len</span></button>
+          <button id="rerollNoiseBtn" class="btn btn-sm" type="button" title="生成新的高熵不可压缩随机串">🎲 重骰高熵噪声</button>
+        </div>
+
+        <div class="input-grid">
+          <div class="input-wrap">
+            <div class="input-meta">
+              <span><strong>自由输入原文</strong>（实时驱动 3 大真无损内核）</span>
+              <span class="mono" id="inputStats">0 chars · 0 UTF-8 B · 0 unique</span>
+            </div>
+            <textarea id="sourceInput" spellcheck="false" aria-label="输入待压缩文本"></textarea>
+          </div>
+          <div class="source-ribbon-box">
+            <div class="ribbon-header">
+              <span><strong>双向联动原文视图</strong>（悬停树叶高亮出现位 · 悬停 LZ77 弧线溯源历史串）</span>
+              <span class="mono" id="ribbonLegend">就绪</span>
+            </div>
+            <div class="ribbon-tokens" id="sourceRibbon" aria-label="原文符号交互序列"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Technical Blueprint Workstation -->
+    <div class="workspace-grid">
+      <!-- LEFT COLUMN: Stage 01 Huffman + Stage 02 LZ77 + Stage 03 Benchmark -->
+      <div class="col-stack">
+        <!-- Stage 01: Dynamic Huffman Tree & Shannon Entropy -->
+        <section class="panel" aria-label="动态哈夫曼编码与香农熵剖析">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <span class="stage-badge">STAGE 01</span>
+              <h2>动态哈夫曼二叉树与香农熵剖析</h2>
+              <span id="prefixFreeBadge" class="status-pill ok" style="padding:2px 7px;font-size:10px;">PREFIX-FREE ✓</span>
+            </div>
+            <div class="panel-actions">
+              <div class="segmented" role="group" aria-label="哈夫曼树视图">
+                <button id="huffViewRawBtn" class="active" type="button">原文符号树</button>
+                <button id="huffViewDeflateBtn" type="button">DEFLATE Token 树</button>
+              </div>
+              <button id="huffResetBtn" class="btn btn-sm" type="button" title="重置到初始叶节点森林">⏮</button>
+              <button id="huffPrevBtn" class="btn btn-sm" type="button" title="退回上一轮合并">◀</button>
+              <button id="huffPlayBtn" class="btn btn-sm btn-primary" type="button" title="自动播放最小堆逐轮合并动画">▶ 生长</button>
+              <button id="huffNextBtn" class="btn btn-sm" type="button" title="单步执行最小堆合并">▶| 单步</button>
+              <button id="huffEndBtn" class="btn btn-sm" type="button" title="直接完成全部合并">⏭</button>
+              <span class="mono" id="huffStepText" style="font-size:11px;color:var(--ink-secondary);">0/0</span>
+            </div>
+          </div>
+
+          <div class="heap-strip" id="minHeapStrip" aria-label="真实最小堆优先队列状态">
+            <span class="heap-label">MIN-HEAP:</span>
+          </div>
+
+          <div class="canvas-stage huff-stage" id="huffStage">
+            <canvas id="huffCanvas"></canvas>
+            <div class="canvas-hud" id="huffHud"></div>
+            <div class="canvas-overlay-controls">
+              <button id="huffZoomOutBtn" class="btn btn-sm" type="button" title="缩小">−</button>
+              <button id="huffFitBtn" class="btn btn-sm" type="button" title="自适应画布">适配</button>
+              <button id="huffZoomInBtn" class="btn btn-sm" type="button" title="放大">+</button>
+            </div>
+          </div>
+
+          <div class="metrics-bar">
+            <div class="metric-card">
+              <span class="m-label">理论香农熵 H(X)</span>
+              <span class="m-val" id="mEntropy">0.000 b/sym</span>
+              <span class="m-sub" id="mEntropyTotal">下限 0 bits</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">实际平均码长 L_avg</span>
+              <span class="m-val" id="mAvgLen">0.000 b/sym</span>
+              <span class="m-sub" id="mHuffPayload">净载荷 0 bits</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">编码冗余度 L−H</span>
+              <span class="m-val" id="mRedundancy">0.000 b/sym</span>
+              <span class="m-sub" id="mEfficiency">效率 0.0%</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">定长基准 (UTF-8)</span>
+              <span class="m-val" id="mFixedBits">8.000 b/sym</span>
+              <span class="m-sub" id="mOrigBits">原始 0 bits</span>
+            </div>
+            <div class="metric-card">
+              <span class="m-label">符号表与唯一性</span>
+              <span class="m-val" id="mAlphabet">0 种符号</span>
+              <span class="m-sub" id="mTreeHeader">树表头 0 bits</span>
+            </div>
+          </div>
+
+          <div class="codebook-wrap">
+            <table class="codebook-table">
+              <thead>
+                <tr>
+                  <th>符号</th>
+                  <th>频次</th>
+                  <th>概率 p_i</th>
+                  <th>自信息 −log₂p</th>
+                  <th>无前缀码字 (0=左 / 1=右)</th>
+                  <th>码长</th>
+                </tr>
+              </thead>
+              <tbody id="codebookBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Stage 02: LZ77 Sliding Window & Self-Overlapping RLE -->
+        <section class="panel" aria-label="LZ77 滑动窗口与自重叠 RLE 解剖">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <span class="stage-badge lz">STAGE 02</span>
+              <h2>LZ77 滑动窗口与最长匹配弧线解剖</h2>
+              <span id="lzRleCountBadge" class="blueprint-tag" style="background:var(--amber-soft);color:#9a3412;border-color:rgba(234,88,12,0.28);">RLE 自重叠: 0</span>
+            </div>
+            <div class="panel-actions">
+              <button id="lzResetBtn" class="btn btn-sm" type="button" title="重置游标到起点">⏮</button>
+              <button id="lzPrevBtn" class="btn btn-sm" type="button" title="上一三元组">◀</button>
+              <button id="lzPlayBtn" class="btn btn-sm btn-primary" type="button" title="慢放滑动窗口游标">▶ 慢放</button>
+              <button id="lzNextBtn" class="btn btn-sm" type="button" title="下一三元组">▶| 下一步</button>
+              <button id="lzEndBtn" class="btn btn-sm" type="button" title="跳到末尾">⏭</button>
+              <span class="mono" id="lzStepText" style="font-size:11px;color:var(--ink-secondary);">0/0</span>
+            </div>
+          </div>
+
+          <div class="slider-bar">
+            <div class="slider-group">
+              <label for="searchWinSlider">搜索窗 Search (8–256)</label>
+              <input id="searchWinSlider" type="range" min="8" max="256" step="1" value="48" />
+              <span class="slider-val" id="searchWinVal">48</span>
+            </div>
+            <div class="slider-group lookahead">
+              <label for="lookaheadSlider">前瞻窗 Lookahead (4–32)</label>
+              <input id="lookaheadSlider" type="range" min="4" max="32" step="1" value="16" />
+              <span class="slider-val" id="lookaheadVal">16</span>
+            </div>
+            <span class="mono" id="lzSummaryText" style="margin-left:auto;color:var(--ink-muted);font-size:11px;">0 tokens · 0 matches</span>
+          </div>
+
+          <div class="canvas-stage lz-stage" id="lzStage">
+            <canvas id="lzCanvas"></canvas>
+            <div class="canvas-hud" id="lzHud"></div>
+          </div>
+
+          <div class="token-rail" id="lzTokenRail" aria-label="LZ77 三元组序列"></div>
+        </section>
+
+        <!-- Stage 03: DEFLATE Cascade & Benchmark Chart -->
+        <section class="panel" aria-label="微型真 DEFLATE 级联与压缩率对照">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <span class="stage-badge deflate">STAGE 03</span>
+              <h2>微型真 DEFLATE 级联（LZ77 → Huffman）与熵限对照</h2>
+            </div>
+            <div class="panel-actions">
+              <span class="mono" id="deflateRatioBadge" style="font-size:11.5px;font-weight:700;color:var(--violet);">DEFLATE: 0.0%</span>
+            </div>
+          </div>
+
+          <div class="canvas-stage bench-stage" id="benchStage">
+            <canvas id="benchCanvas"></canvas>
+            <div class="canvas-hud" id="benchHud"></div>
+          </div>
+
+          <div id="inflationBanner" class="inflation-banner" role="alert">
+            <strong style="font-size:15px;">⚠</strong>
+            <div id="inflationText"></div>
+          </div>
+          <div id="entropyBeatBanner" class="insight-banner"></div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN: True Binary Bitstream + 1-Bit Flip Lab + Bit-by-Bit Lossless Decoder -->
+      <div class="col-stack">
+        <!-- Stage 04: True Binary Bitstream & 1-Bit Flip Avalanche Experiment -->
+        <section class="panel" aria-label="真二进制比特流与翻错 1 比特雪崩实验">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <span class="stage-badge">BITSTREAM</span>
+              <h2>真·二进制比特流与“翻错 1 bit”实验</h2>
+            </div>
+            <div class="panel-actions">
+              <div class="segmented" role="group" aria-label="选择编解码管道">
+                <button id="codecDeflateBtn" class="active" type="button">DEFLATE</button>
+                <button id="codecHuffBtn" type="button">纯 Huffman</button>
+                <button id="codecLzBtn" type="button">纯 LZ77</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="bitstream-toolbar">
+            <div class="bit-stats-row">
+              <span id="bsTotalBits">总计: 0 bits</span>
+              <span id="bsPayloadBits">载荷: 0 bits</span>
+              <span id="bsFlippedInfo" style="color:var(--ink-muted);">篡改: 0 bits</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="flipRandomBitBtn" class="btn btn-sm btn-danger" type="button" title="在压缩载荷比特流中随机翻转 1 个比特">⚡ 随机翻错 1 bit</button>
+              <button id="restoreBitsBtn" class="btn btn-sm" type="button" disabled title="清除所有篡改位并恢复 100% 无损">↩ 恢复原比特</button>
+            </div>
+          </div>
+
+          <div class="bit-header-strip">
+            <span id="bsHeaderLabel"><strong>HEADER (树结构/参数表头):</strong> 0 bits</span>
+            <span class="bit-header-bits" id="bsHeaderPreview"></span>
+          </div>
+
+          <div class="bitstream-container">
+            <div class="bit-hint">
+              <span>点击下方任意 <strong>1 bit（0↔1 翻转）</strong> 触发真解码重跑与前缀码失步雪崩</span>
+              <span class="mono" id="bsColorLegend" style="font-size:10px;">蓝/青=字面量 · 橙=匹配长 · 紫=偏移 · 绿=EOB</span>
+            </div>
+            <div class="bit-grid" id="bitGrid" role="group" aria-label="可点击翻转的二进制载荷比特流"></div>
+          </div>
+        </section>
+
+        <!-- Stage 05: 100% True Bit-by-Bit Lossless Decoder & CRC32 Verification -->
+        <section class="panel" aria-label="100% 真无损逐比特解码与 CRC32 校验台">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <span class="stage-badge verify">VERIFY</span>
+              <h2>逐比特真解码与 CRC32 校验台</h2>
+            </div>
+            <div class="panel-actions">
+              <button id="decResetBtn" class="btn btn-sm" type="button" title="重置解码游标">⏮</button>
+              <button id="decPlayBtn" class="btn btn-sm btn-primary" type="button" title="逐比特播放真实解码过程">▶ 逐位解码</button>
+              <button id="decStepBtn" class="btn btn-sm" type="button" title="解码下一符号/词元">▶| 单步</button>
+              <button id="decEndBtn" class="btn btn-sm" type="button" title="立即完成全部解码">⏭ 完成</button>
+            </div>
+          </div>
+
+          <div id="verifyBanner" class="verify-banner pass">
+            <span id="verifyStatusBadge" class="status-pill ok">100% LOSSLESS VERIFIED ✓</span>
+            <div class="crc-pair">
+              <span class="crc-chip"><span>原文 CRC32</span><strong id="crcOrigHex">0x00000000</strong></span>
+              <span class="crc-chip"><span>解码 CRC32</span><strong id="crcDecHex">0x00000000</strong></span>
+            </div>
+          </div>
+
+          <div class="decode-trace-box" id="decodeTraceBox">
+            <div class="trace-line">
+              <span class="trace-tag">ZERO-CHEAT DECODER</span>
+              <span id="traceSummary">解码器仅读取上方二进制比特数组与自包含表头，绝不触碰原字符串。</span>
+            </div>
+            <div class="trace-line" id="traceDetail">等待逐位解码...</div>
+          </div>
+
+          <div class="decoded-output-wrap">
+            <div class="avalanche-stats" id="avalancheStats">
+              <div class="av-card">
+                <span class="al">首个失步位 (First Bit-Slip)</span>
+                <span class="av" id="avFirstSlip">—</span>
+              </div>
+              <div class="av-card">
+                <span class="al">雪崩受损占比 (Blast Radius)</span>
+                <span class="av" id="avBlastRadius">0%</span>
+              </div>
+              <div class="av-card">
+                <span class="al">长度漂移 (Byte Drift)</span>
+                <span class="av" id="avLenDrift">0 → 0 B</span>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--ink-muted);">
+              <span><strong>真·比特流还原明文</strong>（绿色=逐字节一致 · 红底=失步雪崩乱码）</span>
+              <span class="mono" id="decProgressText">0 / 0 bits</span>
+            </div>
+            <div class="decoded-box" id="decodedOutputBox" aria-live="polite"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <footer class="lab-footer">
+      <span>ENGINE: PURE HTML5 CANVAS 2D · ZERO EXTERNAL DEPENDENCIES · IEEE 802.3 CRC32 (0xEDB88320)</span>
+      <span>提示：点击任意 1 bit 体验 Bit-Slip 前缀码雪崩 · 悬停哈夫曼叶节点与 LZ77 弧线触发双向高亮</span>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+
+      /* =========================================================================
+       * 1. PRESET CORPORA & DETERMINISTIC HIGH-ENTROPY GENERATOR
+       * ========================================================================= */
+      let noiseSeed = 20270102;
+      function makeRandomNoise(len = 76) {
+        // Deterministic LCG + Fisher-Yates over printable ASCII (33..126) for guaranteed high entropy
+        let s = noiseSeed >>> 0;
+        const nextRand = () => {
+          s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+        const pool = [];
+        for (let c = 33; c <= 126; c++) pool.push(String.fromCharCode(c));
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = Math.floor(nextRand() * (i + 1));
+          const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+        }
+        return pool.slice(0, Math.min(len, pool.length)).join('');
+      }
+
+      const PRESETS = {
+        quote: 'Information is the resolution of uncertainty. The fundamental problem of communication is reproducing at one point a message selected at another point.',
+        twister: '吃葡萄不吐葡萄皮，不吃葡萄倒吐葡萄皮。黑化肥发灰会挥发，灰化肥挥发会发黑！',
+        code: '<div class="node">{"type":"leaf","code":"010","freq":12}</div>\n<div class="node">{"type":"leaf","code":"011","freq":18}</div>',
+        dna: 'ATGCGATCGATCGTAGCTAGCTAGCGATCGATCGATGCGATCGATCGTAGCTAGCTAGCGATCGATCGATGCGATCGATCGTAG',
+        noise: makeRandomNoise(76),
+        rle: 'a'.repeat(64)
+      };
+
+      const FONT_SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+      const FONT_MONO = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
+
+      const textEncoder = new TextEncoder();
+      const textDecoder = new TextDecoder('utf-8', { fatal: false });
+
+      /* =========================================================================
+       * 2. AUTHENTIC IEEE 802.3 CRC32
+       * ========================================================================= */
+      const CRC32_TABLE = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) {
+          c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        CRC32_TABLE[i] = c >>> 0;
+      }
+
+      function crc32Bytes(u8) {
+        let crc = 0xFFFFFFFF;
+        for (let i = 0; i < u8.length; i++) {
+          crc = CRC32_TABLE[(crc ^ u8[i]) & 0xFF] ^ (crc >>> 8);
+        }
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+      }
+
+      function formatHex32(num) {
+        return '0x' + (num >>> 0).toString(16).toUpperCase().padStart(8, '0');
+      }
+
+      /* =========================================================================
+       * 3. WEB AUDIO API PROCEDURAL SYNTHESIZER (MUTED BY DEFAULT)
+       * ========================================================================= */
+      const AudioFX = (() => {
+        let enabled = false;
+        let ctx = null;
+        const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+
+        function ensureCtx() {
+          if (!enabled) return null;
+          if (!ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return null;
+            ctx = new AC();
+          }
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+          return ctx;
+        }
+
+        function setEnabled(flag) {
+          enabled = !!flag;
+          if (enabled) ensureCtx();
+        }
+
+        function isEnabled() {
+          return enabled;
+        }
+
+        function playBitTick(bit) {
+          const ac = ensureCtx();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const osc = ac.createOscillator();
+          const gain = ac.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(bit ? 1040 : 680, now);
+          osc.frequency.exponentialRampToValueAtTime(bit ? 720 : 480, now + 0.022);
+          gain.gain.setValueAtTime(0.045, now);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.026);
+          osc.connect(gain);
+          gain.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + 0.03);
+        }
+
+        function playMergeMarimba(stepIdx, totalSteps) {
+          const ac = ensureCtx();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const ratio = totalSteps > 1 ? stepIdx / (totalSteps - 1) : 0.5;
+          const idx = Math.min(pentatonic.length - 2, Math.floor(ratio * (pentatonic.length - 1)));
+          const freqs = [pentatonic[idx], pentatonic[idx + 1]];
+          freqs.forEach((f, i) => {
+            const t = now + i * 0.048;
+            const osc = ac.createOscillator();
+            const over = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.type = 'sine';
+            over.type = 'triangle';
+            osc.frequency.setValueAtTime(f, t);
+            over.frequency.setValueAtTime(f * 2, t);
+            gain.gain.setValueAtTime(0.001, t);
+            gain.gain.linearRampToValueAtTime(0.065, t + 0.006);
+            gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.16);
+            osc.connect(gain);
+            const overGain = ac.createGain();
+            overGain.gain.setValueAtTime(0.015, t);
+            overGain.gain.exponentialRampToValueAtTime(0.0004, t + 0.07);
+            over.connect(overGain);
+            overGain.connect(ac.destination);
+            gain.connect(ac.destination);
+            osc.start(t);
+            over.start(t);
+            osc.stop(t + 0.18);
+            over.stop(t + 0.09);
+          });
+        }
+
+        function playVerifyChord() {
+          const ac = ensureCtx();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
+          notes.forEach((freq, i) => {
+            const t = now + i * 0.042;
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, t);
+            gain.gain.setValueAtTime(0.001, t);
+            gain.gain.linearRampToValueAtTime(0.055, t + 0.01);
+            gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.34);
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.start(t);
+            osc.stop(t + 0.36);
+          });
+        }
+
+        function playFlipBuzz() {
+          const ac = ensureCtx();
+          if (!ac) return;
+          const now = ac.currentTime;
+          [155, 169].forEach((f) => {
+            const osc = ac.createOscillator();
+            const filter = ac.createBiquadFilter();
+            const gain = ac.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(f, now);
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(620, now);
+            gain.gain.setValueAtTime(0.035, now);
+            gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.12);
+            osc.connect(filter);
+            filter.connect(gain);
+            gain.connect(ac.destination);
+            osc.start(now);
+            osc.stop(now + 0.13);
+          });
+        }
+
+        return { setEnabled, isEnabled, playBitTick, playMergeMarimba, playVerifyChord, playFlipBuzz };
+      })();
+
+      /* =========================================================================
+       * 4. SYMBOL FORMATTING & BIT WRITER / READER HELPERS
+       * ========================================================================= */
+      function formatSymbol(sym, mode) {
+        if (sym === null || sym === undefined) return '∅';
+        if (mode === 'byte') {
+          if (sym === 0x20) return '␣';
+          if (sym === 0x0A) return '↵';
+          if (sym === 0x0D) return '⏎';
+          if (sym === 0x09) return '⇥';
+          if (sym >= 33 && sym <= 126) return String.fromCharCode(sym);
+          return '0x' + sym.toString(16).toUpperCase().padStart(2, '0');
+        }
+        // char mode: sym is Unicode codePoint (integer)
+        if (sym === 0x20) return '␣';
+        if (sym === 0x0A) return '↵';
+        if (sym === 0x0D) return '⏎';
+        if (sym === 0x09) return '⇥';
+        if (sym < 32 || sym === 127) return 'U+' + sym.toString(16).toUpperCase().padStart(2, '0');
+        return String.fromCodePoint(sym);
+      }
+
+      function formatDeflateSym(key, mode) {
+        if (key === 'EOB') return 'EOB';
+        if (key.startsWith('M:')) return 'LEN:' + key.slice(2);
+        if (key.startsWith('L:')) {
+          const val = Number(key.slice(2));
+          return formatSymbol(val, mode);
+        }
+        return key;
+      }
+
+      function symbolsToBytes(symbols, mode) {
+        if (mode === 'byte') {
+          const u8 = new Uint8Array(symbols.length);
+          for (let i = 0; i < symbols.length; i++) u8[i] = symbols[i] & 0xFF;
+          return u8;
+        }
+        let str = '';
+        for (let i = 0; i < symbols.length; i++) {
+          const cp = symbols[i];
+          if (cp >= 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+            str += String.fromCodePoint(cp);
+          } else {
+            str += '\uFFFD';
+          }
+        }
+        return textEncoder.encode(str);
+      }
+
+      function writeIntBits(arr, value, bitWidth) {
+        for (let i = bitWidth - 1; i >= 0; i--) {
+          arr.push((value >>> i) & 1);
+        }
+      }
+
+      function readIntBits(arr, state, bitWidth) {
+        let val = 0;
+        for (let i = 0; i < bitWidth; i++) {
+          if (state.idx >= arr.length) return { val, eof: true };
+          val = (val << 1) | (arr[state.idx++] & 1);
+        }
+        return { val, eof: false };
+      }
+
+      /* =========================================================================
+       * 5. AUTHENTIC BINARY MIN-HEAP
+       * ========================================================================= */
+      class MinHeap {
+        constructor(compareFn) {
+          this.data = [];
+          this.cmp = compareFn;
+        }
+        size() {
+          return this.data.length;
+        }
+        peek() {
+          return this.data.length ? this.data[0] : null;
+        }
+        push(item) {
+          this.data.push(item);
+          this._siftUp(this.data.length - 1);
+        }
+        pop() {
+          if (!this.data.length) return null;
+          const top = this.data[0];
+          const last = this.data.pop();
+          if (this.data.length) {
+            this.data[0] = last;
+            this._siftDown(0);
+          }
+          return top;
+        }
+        snapshotSorted() {
+          return this.data.slice().sort(this.cmp);
+        }
+        _siftUp(i) {
+          while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (this.cmp(this.data[i], this.data[p]) < 0) {
+              const tmp = this.data[i]; this.data[i] = this.data[p]; this.data[p] = tmp;
+              i = p;
+            } else break;
+          }
+        }
+        _siftDown(i) {
+          const n = this.data.length;
+          while (true) {
+            let best = i;
+            const l = (i << 1) + 1;
+            const r = l + 1;
+            if (l < n && this.cmp(this.data[l], this.data[best]) < 0) best = l;
+            if (r < n && this.cmp(this.data[r], this.data[best]) < 0) best = r;
+            if (best !== i) {
+              const tmp = this.data[i]; this.data[i] = this.data[best]; this.data[best] = tmp;
+              i = best;
+            } else break;
+          }
+        }
+      }
+
+      /* =========================================================================
+       * 6. GENUINE HUFFMAN CODEC (MIN-HEAP + PREFIX-FREE + SHANNON ENTROPY)
+       * ========================================================================= */
+      function buildHuffmanTree(items, labelFn) {
+        // items: array of keys (number or string)
+        const freqMap = new Map();
+        for (let i = 0; i < items.length; i++) {
+          const k = items[i];
+          freqMap.set(k, (freqMap.get(k) || 0) + 1);
+        }
+
+        const total = items.length;
+        const nodesById = new Map();
+        let nextId = 1;
+        let nextOrder = 1;
+
+        const heap = new MinHeap((a, b) => (a.freq !== b.freq ? a.freq - b.freq : a.order - b.order));
+        const leaves = [];
+
+        // Stable order by frequency then key
+        const entries = Array.from(freqMap.entries()).sort((a, b) => {
+          if (a[1] !== b[1]) return a[1] - b[1];
+          return String(a[0]).localeCompare(String(b[0]));
+        });
+
+        for (const [key, freq] of entries) {
+          const node = {
+            id: nextId++,
+            key,
+            label: labelFn(key),
+            freq,
+            isLeaf: true,
+            left: null,
+            right: null,
+            order: nextOrder++,
+            code: ''
+          };
+          nodesById.set(node.id, node);
+          leaves.push(node);
+          heap.push(node);
+        }
+
+        const steps = [];
+        const activeRoots = new Set(leaves.map((n) => n.id));
+        steps.push({
+          stepIndex: 0,
+          mergedParentId: null,
+          leftId: null,
+          rightId: null,
+          singleEdgeCase: false,
+          forestIds: Array.from(activeRoots),
+          heapSnapshot: heap.snapshotSorted().map((n) => ({ id: n.id, label: n.label, freq: n.freq, isLeaf: n.isLeaf }))
+        });
+
+        let root = null;
+        if (leaves.length === 1) {
+          // Single-unique-symbol edge case: wrap sole leaf under synthetic root on left branch ('0')
+          const sole = heap.pop();
+          const parent = {
+            id: nextId++,
+            key: null,
+            label: 'ROOT(1-SYM)',
+            freq: sole.freq,
+            isLeaf: false,
+            left: sole,
+            right: null,
+            order: nextOrder++,
+            singleEdgeCase: true
+          };
+          nodesById.set(parent.id, parent);
+          activeRoots.delete(sole.id);
+          activeRoots.add(parent.id);
+          heap.push(parent);
+          steps.push({
+            stepIndex: 1,
+            mergedParentId: parent.id,
+            leftId: sole.id,
+            rightId: null,
+            singleEdgeCase: true,
+            forestIds: Array.from(activeRoots),
+            heapSnapshot: heap.snapshotSorted().map((n) => ({ id: n.id, label: n.label, freq: n.freq, isLeaf: n.isLeaf }))
+          });
+          root = parent;
+        } else if (leaves.length > 1) {
+          let stepNum = 1;
+          while (heap.size() > 1) {
+            const left = heap.pop();
+            const right = heap.pop();
+            const parent = {
+              id: nextId++,
+              key: null,
+              label: String(left.freq + right.freq),
+              freq: left.freq + right.freq,
+              isLeaf: false,
+              left,
+              right,
+              order: nextOrder++
+            };
+            nodesById.set(parent.id, parent);
+            activeRoots.delete(left.id);
+            activeRoots.delete(right.id);
+            activeRoots.add(parent.id);
+            heap.push(parent);
+            steps.push({
+              stepIndex: stepNum++,
+              mergedParentId: parent.id,
+              leftId: left.id,
+              rightId: right.id,
+              singleEdgeCase: false,
+              forestIds: Array.from(activeRoots),
+              heapSnapshot: heap.snapshotSorted().map((n) => ({ id: n.id, label: n.label, freq: n.freq, isLeaf: n.isLeaf }))
+            });
+          }
+          root = heap.pop();
+        }
+
+        // Traverse to assign codewords
+        const codeMap = new Map();
+        function assignCodes(node, prefix) {
+          if (!node) return;
+          if (node.isLeaf) {
+            node.code = prefix || '0';
+            codeMap.set(node.key, node.code);
+            return;
+          }
+          if (node.left) assignCodes(node.left, prefix + '0');
+          if (node.right) assignCodes(node.right, prefix + '1');
+        }
+        if (root) assignCodes(root, '');
+
+        // Programmatic Prefix-Free Verification (Trie / Sorted Neighbor Check)
+        const allCodes = Array.from(codeMap.values()).sort();
+        let prefixFree = allCodes.length > 0;
+        for (let i = 0; i < allCodes.length; i++) {
+          if (allCodes[i].length === 0) { prefixFree = false; break; }
+          if (i + 1 < allCodes.length && allCodes[i + 1].startsWith(allCodes[i])) {
+            prefixFree = false;
+            break;
+          }
+        }
+
+        // Shannon Entropy & Average Code Length
+        let entropy = 0;
+        let avgLen = 0;
+        const codebook = leaves.map((leaf) => {
+          const p = total > 0 ? leaf.freq / total : 0;
+          const selfInfo = p > 0 ? -Math.log2(p) : 0;
+          entropy += p * selfInfo;
+          avgLen += p * leaf.code.length;
+          return {
+            id: leaf.id,
+            key: leaf.key,
+            label: leaf.label,
+            freq: leaf.freq,
+            prob: p,
+            selfInfo,
+            code: leaf.code,
+            bitLen: leaf.code.length
+          };
+        }).sort((a, b) => (b.freq !== a.freq ? b.freq - a.freq : a.bitLen - b.bitLen));
+
+        return {
+          root,
+          leaves,
+          nodesById,
+          steps,
+          codeMap,
+          codebook,
+          prefixFree,
+          totalSymbols: total,
+          uniqueCount: leaves.length,
+          entropy,
+          avgLen,
+          redundancy: Math.max(0, avgLen - entropy)
+        };
+      }
+
+      // Pure Huffman Serialization & True Bit-by-Bit Decoder
+      function encodePureHuffman(symbols, mode) {
+        const symBits = mode === 'byte' ? 8 : 21;
+        const tree = buildHuffmanTree(symbols, (s) => formatSymbol(s, mode));
+        const headerBits = [];
+        writeIntBits(headerBits, symbols.length, 16);
+
+        // Preorder serialization of binary tree:
+        // 00 = internal with left+right, 01 = internal with left-only (single-symbol edge case), 1 = leaf + symBits
+        function writeNode(node) {
+          if (!node) return;
+          if (node.isLeaf) {
+            headerBits.push(1);
+            writeIntBits(headerBits, node.key, symBits);
+          } else if (node.right === null) {
+            headerBits.push(0, 1);
+            writeNode(node.left);
+          } else {
+            headerBits.push(0, 0);
+            writeNode(node.left);
+            writeNode(node.right);
+          }
+        }
+        if (tree.root) writeNode(tree.root);
+
+        const payloadBits = [];
+        const bitMeta = [];
+        for (let i = 0; i < symbols.length; i++) {
+          const sym = symbols[i];
+          const code = tree.codeMap.get(sym) || '0';
+          const groupClass = 'g' + (i % 4);
+          for (let b = 0; b < code.length; b++) {
+            payloadBits.push(code.charCodeAt(b) === 49 ? 1 : 0);
+            bitMeta.push({
+              symKey: sym,
+              srcStart: i,
+              srcLen: 1,
+              groupClass,
+              role: 'huff-sym'
+            });
+          }
+        }
+
+        return {
+          codec: 'huffman',
+          tree,
+          symBits,
+          headerBits,
+          payloadBits,
+          bitMeta,
+          totalBits: headerBits.length + payloadBits.length
+        };
+      }
+
+      function decodePureHuffman(headerBits, payloadBits, mode, maxOutCap) {
+        const symBits = mode === 'byte' ? 8 : 21;
+        const hState = { idx: 0 };
+        const countRes = readIntBits(headerBits, hState, 16);
+        const expectedCount = countRes.val;
+
+        if (expectedCount === 0) {
+          return { symbols: [], trace: [], bitSlipErrors: 0 };
+        }
+
+        let nodeId = 1;
+        function readNode() {
+          if (hState.idx >= headerBits.length) return null;
+          const flag = headerBits[hState.idx++];
+          if (flag === 1) {
+            const symRes = readIntBits(headerBits, hState, symBits);
+            return { id: nodeId++, isLeaf: true, key: symRes.val, left: null, right: null };
+          }
+          const singleFlag = hState.idx < headerBits.length ? headerBits[hState.idx++] : 0;
+          if (singleFlag === 1) {
+            const left = readNode();
+            return { id: nodeId++, isLeaf: false, left, right: null };
+          }
+          const left = readNode();
+          const right = readNode();
+          return { id: nodeId++, isLeaf: false, left, right };
+        }
+
+        const root = readNode();
+        const symbols = [];
+        const trace = [];
+        let bitIdx = 0;
+        let bitSlipErrors = 0;
+        const limit = Math.min(expectedCount, maxOutCap);
+
+        while (symbols.length < limit && bitIdx < payloadBits.length && root) {
+          let curr = root;
+          const startBit = bitIdx;
+          let path = '';
+          let invalidBranch = false;
+
+          while (curr && !curr.isLeaf) {
+            if (bitIdx >= payloadBits.length) break;
+            const bit = payloadBits[bitIdx++] & 1;
+            path += bit ? '1' : '0';
+            curr = bit === 0 ? curr.left : curr.right;
+            if (!curr) {
+              invalidBranch = true;
+              break;
+            }
+          }
+
+          if (invalidBranch) {
+            bitSlipErrors++;
+            const corruptSym = mode === 'byte' ? 0xFF : 0xFFFD;
+            symbols.push(corruptSym);
+            trace.push({
+              startBit,
+              endBit: bitIdx - 1,
+              path,
+              kind: 'ERROR',
+              emitted: [corruptSym],
+              detail: `BIT-SLIP 非法分支 (${path}) → 注入异常字节`
+            });
+          } else if (curr && curr.isLeaf) {
+            symbols.push(curr.key);
+            trace.push({
+              startBit,
+              endBit: bitIdx - 1,
+              path,
+              kind: 'LEAF',
+              symKey: curr.key,
+              emitted: [curr.key],
+              detail: `树路径 [${path}] → 叶节点 '${formatSymbol(curr.key, mode)}'`
+            });
+          } else {
+            break;
+          }
+        }
+
+        return { symbols, trace, bitSlipErrors, consumedBits: bitIdx };
+      }
+
+      /* =========================================================================
+       * 7. GENUINE LZ77 SLIDING WINDOW CODEC (WITH SELF-OVERLAPPING RLE)
+       * ========================================================================= */
+      function encodeLZ77(symbols, searchSize, lookaheadSize, mode) {
+        const N = symbols.length;
+        const minMatch = 2;
+        const tokens = [];
+        let pos = 0;
+        let rleCount = 0;
+        let matchCount = 0;
+
+        while (pos < N) {
+          const searchStart = Math.max(0, pos - searchSize);
+          // Leave 1 lookahead slot for nextChar unless we reach exact end of stream
+          const maxLen = (pos + lookaheadSize <= N) ? (lookaheadSize - 1) : (N - pos);
+          let bestOffset = 0;
+          let bestLen = 0;
+
+          // Scan backwards from pos-1 to searchStart so ties pick smallest offset (optimal for RLE!)
+          for (let cand = pos - 1; cand >= searchStart; cand--) {
+            const offset = pos - cand;
+            let k = 0;
+            // SELF-OVERLAPPING RLE: cand + k may exceed pos!
+            while (k < maxLen && symbols[cand + k] === symbols[pos + k]) {
+              k++;
+            }
+            if (k > bestLen) {
+              bestLen = k;
+              bestOffset = offset;
+              if (bestLen === maxLen) break;
+            }
+          }
+
+          if (bestLen < minMatch) {
+            bestLen = 0;
+            bestOffset = 0;
+          }
+
+          const hasNext = (pos + bestLen) < N;
+          const nextSym = hasNext ? symbols[pos + bestLen] : null;
+          const isMatch = bestLen >= minMatch;
+          const isRLE = isMatch && bestOffset < bestLen;
+          if (isMatch) matchCount++;
+          if (isRLE) rleCount++;
+
+          tokens.push({
+            index: tokens.length,
+            pos,
+            searchStart,
+            lookEnd: Math.min(N, pos + lookaheadSize),
+            offset: bestOffset,
+            length: bestLen,
+            nextSym,
+            hasNext,
+            isMatch,
+            isRLE,
+            consumed: bestLen + (hasNext ? 1 : 0)
+          });
+
+          pos += bestLen + (hasNext ? 1 : 0);
+        }
+
+        // Genuine Binary Bit Packing for Pure LZ77
+        const symBits = mode === 'byte' ? 8 : 21;
+        const offsetBits = Math.max(1, Math.ceil(Math.log2(searchSize + 1)));
+        const lengthBits = Math.max(1, Math.ceil(Math.log2(lookaheadSize + 1)));
+
+        const headerBits = [];
+        writeIntBits(headerBits, N, 16);
+        writeIntBits(headerBits, searchSize, 9);
+        writeIntBits(headerBits, lookaheadSize, 6);
+
+        const payloadBits = [];
+        const bitMeta = [];
+
+        for (let t = 0; t < tokens.length; t++) {
+          const tok = tokens[t];
+          if (!tok.isMatch) {
+            // Flag 0 + literal nextSym
+            payloadBits.push(0);
+            bitMeta.push({ tokenIdx: t, srcStart: tok.pos, srcLen: 1, groupClass: 'g' + (t % 2), role: 'lz-lit-flag' });
+            const tmp = [];
+            writeIntBits(tmp, tok.nextSym, symBits);
+            for (const b of tmp) {
+              payloadBits.push(b);
+              bitMeta.push({ tokenIdx: t, srcStart: tok.pos, srcLen: 1, groupClass: 'g' + (t % 2), role: 'lz-lit' });
+            }
+          } else {
+            // Flag 1 + offset + length + hasNext + optional nextSym
+            payloadBits.push(1);
+            bitMeta.push({ tokenIdx: t, srcStart: tok.pos, srcLen: tok.consumed, groupClass: 'g-match', role: 'lz-match-flag' });
+            const tmpOff = [];
+            writeIntBits(tmpOff, tok.offset, offsetBits);
+            for (const b of tmpOff) {
+              payloadBits.push(b);
+              bitMeta.push({ tokenIdx: t, srcStart: tok.pos, srcLen: tok.consumed, groupClass: 'g-dist', role: 'lz-offset' });
+            }
+            const tmpLen = [];
+            writeIntBits(tmpLen, tok.length, lengthBits);
+            for (const b of tmpLen) {
+              payloadBits.push(b);
+              bitMeta.push({ tokenIdx: t, srcStart: tok.pos, srcLen: tok.consumed, groupClass: 'g-match', role: 'lz-length' });
+            }
+            payloadBits.push(tok.hasNext ? 1 : 0);
+            bitMeta.push({ tokenIdx: t, srcStart: tok.pos, srcLen: tok.consumed, groupClass: 'g-match', role: 'lz-hasnext' });
+            if (tok.hasNext) {
+              const tmpSym = [];
+              writeIntBits(tmpSym, tok.nextSym, symBits);
+              for (const b of tmpSym) {
+                payloadBits.push(b);
+                bitMeta.push({ tokenIdx: t, srcStart: tok.pos + tok.length, srcLen: 1, groupClass: 'g0', role: 'lz-nextchar' });
+              }
+            }
+          }
+        }
+
+        return {
+          codec: 'lz77',
+          tokens,
+          searchSize,
+          lookaheadSize,
+          offsetBits,
+          lengthBits,
+          symBits,
+          matchCount,
+          rleCount,
+          headerBits,
+          payloadBits,
+          bitMeta,
+          totalBits: headerBits.length + payloadBits.length
+        };
+      }
+
+      function decodePureLZ77(headerBits, payloadBits, mode, maxOutCap) {
+        const symBits = mode === 'byte' ? 8 : 21;
+        const hState = { idx: 0 };
+        const expectedN = readIntBits(headerBits, hState, 16).val;
+        const searchSize = Math.max(8, readIntBits(headerBits, hState, 9).val);
+        const lookaheadSize = Math.max(4, readIntBits(headerBits, hState, 6).val);
+        const offsetBits = Math.max(1, Math.ceil(Math.log2(searchSize + 1)));
+        const lengthBits = Math.max(1, Math.ceil(Math.log2(lookaheadSize + 1)));
+
+        const out = [];
+        const trace = [];
+        const pState = { idx: 0 };
+        let bitSlipErrors = 0;
+        const limit = Math.min(Math.max(expectedN, 1), maxOutCap);
+
+        while (out.length < limit && pState.idx < payloadBits.length) {
+          const startBit = pState.idx;
+          const flag = payloadBits[pState.idx++] & 1;
+          if (flag === 0) {
+            const sRes = readIntBits(payloadBits, pState, symBits);
+            if (sRes.eof) break;
+            out.push(sRes.val);
+            trace.push({
+              startBit,
+              endBit: pState.idx - 1,
+              kind: 'LITERAL',
+              emitted: [sRes.val],
+              detail: `标志 0 → 字面量 '${formatSymbol(sRes.val, mode)}'`
+            });
+          } else {
+            const offRes = readIntBits(payloadBits, pState, offsetBits);
+            const lenRes = readIntBits(payloadBits, pState, lengthBits);
+            if (offRes.eof || lenRes.eof || pState.idx >= payloadBits.length) break;
+            const hasNext = payloadBits[pState.idx++] & 1;
+            let nextSym = null;
+            if (hasNext) {
+              const nRes = readIntBits(payloadBits, pState, symBits);
+              if (nRes.eof) break;
+              nextSym = nRes.val;
+            }
+            const offset = offRes.val;
+            const length = lenRes.val;
+            const emitted = [];
+            let underflow = false;
+            for (let k = 0; k < length && out.length < maxOutCap; k++) {
+              const srcIdx = out.length - offset;
+              if (offset <= 0 || srcIdx < 0 || srcIdx >= out.length) {
+                underflow = true;
+                bitSlipErrors++;
+                const corrupt = mode === 'byte' ? 0x3F : 0xFFFD;
+                out.push(corrupt);
+                emitted.push(corrupt);
+              } else {
+                const copied = out[srcIdx];
+                out.push(copied);
+                emitted.push(copied);
+              }
+            }
+            if (hasNext && out.length < maxOutCap) {
+              out.push(nextSym);
+              emitted.push(nextSym);
+            }
+            const isRLE = offset > 0 && offset < length;
+            trace.push({
+              startBit,
+              endBit: pState.idx - 1,
+              kind: underflow ? 'ERROR' : (isRLE ? 'RLE_MATCH' : 'MATCH'),
+              offset,
+              length,
+              emitted,
+              detail: underflow
+                ? `BIT-SLIP 越界引用 (d=${offset}, l=${length}, hist=${out.length - emitted.length})`
+                : `匹配拷贝 (d=${offset}, l=${length}, c=${hasNext ? formatSymbol(nextSym, mode) : '∅'})${isRLE ? ' ⚡RLE自重叠逐字回环' : ''}`
+            });
+          }
+        }
+
+        return { symbols: out, trace, bitSlipErrors, consumedBits: pState.idx };
+      }
+
+      /* =========================================================================
+       * 8. GENUINE MICRO-DEFLATE CASCADE (LZ77 -> HUFFMAN + EOB)
+       * ========================================================================= */
+      function encodeDeflate(symbols, lzResult, mode) {
+        const symBits = mode === 'byte' ? 8 : 21;
+        const distBits = Math.max(1, Math.ceil(Math.log2(lzResult.searchSize)));
+        // Expand LZ77 triplets into authentic DEFLATE LitLen + Distance tokens
+        const dTokens = [];
+        for (let i = 0; i < lzResult.tokens.length; i++) {
+          const tok = lzResult.tokens[i];
+          if (tok.isMatch) {
+            dTokens.push({
+              kind: 'MATCH',
+              key: 'M:' + tok.length,
+              length: tok.length,
+              offset: tok.offset,
+              isRLE: tok.isRLE,
+              srcStart: tok.pos,
+              srcLen: tok.length,
+              lzTokenIdx: i
+            });
+            if (tok.hasNext) {
+              dTokens.push({
+                kind: 'LITERAL',
+                key: 'L:' + tok.nextSym,
+                sym: tok.nextSym,
+                srcStart: tok.pos + tok.length,
+                srcLen: 1,
+                lzTokenIdx: i
+              });
+            }
+          } else if (tok.hasNext) {
+            dTokens.push({
+              kind: 'LITERAL',
+              key: 'L:' + tok.nextSym,
+              sym: tok.nextSym,
+              srcStart: tok.pos,
+              srcLen: 1,
+              lzTokenIdx: i
+            });
+          }
+        }
+        dTokens.push({ kind: 'EOB', key: 'EOB', srcStart: symbols.length, srcLen: 0, lzTokenIdx: -1 });
+
+        const tokenKeys = dTokens.map((t) => t.key);
+        const tree = buildHuffmanTree(tokenKeys, (k) => formatDeflateSym(k, mode));
+
+        // Genuine Self-Contained DEFLATE Header:
+        // 4 bits: distBits (1..9), followed by preorder Huffman tree:
+        // 00 = internal (L+R), 01 = internal (L only), 1 + 2-bit tag:
+        //   00 = EOB
+        //   01 + symBits = LITERAL
+        //   10 + 6 bits = MATCH_LEN
+        const headerBits = [];
+        writeIntBits(headerBits, distBits, 4);
+        function writeNode(node) {
+          if (!node) return;
+          if (node.isLeaf) {
+            headerBits.push(1);
+            if (node.key === 'EOB') {
+              headerBits.push(0, 0);
+            } else if (node.key.startsWith('L:')) {
+              headerBits.push(0, 1);
+              writeIntBits(headerBits, Number(node.key.slice(2)), symBits);
+            } else {
+              headerBits.push(1, 0);
+              writeIntBits(headerBits, Number(node.key.slice(2)), 6);
+            }
+          } else if (node.right === null) {
+            headerBits.push(0, 1);
+            writeNode(node.left);
+          } else {
+            headerBits.push(0, 0);
+            writeNode(node.left);
+            writeNode(node.right);
+          }
+        }
+        if (tree.root) writeNode(tree.root);
+
+        // Genuine DEFLATE Payload Bitstream
+        const payloadBits = [];
+        const bitMeta = [];
+        for (let i = 0; i < dTokens.length; i++) {
+          const dt = dTokens[i];
+          const code = tree.codeMap.get(dt.key) || '0';
+          const cls = dt.kind === 'EOB' ? 'g-eob' : (dt.kind === 'MATCH' ? 'g-match' : 'g' + (i % 3));
+          for (let b = 0; b < code.length; b++) {
+            payloadBits.push(code.charCodeAt(b) === 49 ? 1 : 0);
+            bitMeta.push({
+              symKey: dt.key,
+              lzTokenIdx: dt.lzTokenIdx,
+              srcStart: dt.srcStart,
+              srcLen: dt.srcLen,
+              groupClass: cls,
+              role: dt.kind
+            });
+          }
+          if (dt.kind === 'MATCH') {
+            const distVal = Math.max(0, dt.offset - 1);
+            const tmpDist = [];
+            writeIntBits(tmpDist, distVal, distBits);
+            for (const b of tmpDist) {
+              payloadBits.push(b);
+              bitMeta.push({
+                symKey: dt.key,
+                lzTokenIdx: dt.lzTokenIdx,
+                srcStart: dt.srcStart,
+                srcLen: dt.srcLen,
+                groupClass: 'g-dist',
+                role: 'DIST'
+              });
+            }
+          }
+        }
+
+        return {
+          codec: 'deflate',
+          dTokens,
+          tree,
+          distBits,
+          symBits,
+          headerBits,
+          payloadBits,
+          bitMeta,
+          totalBits: headerBits.length + payloadBits.length
+        };
+      }
+
+      function decodeDeflate(headerBits, payloadBits, mode, maxOutCap) {
+        const symBits = mode === 'byte' ? 8 : 21;
+        const hState = { idx: 0 };
+        const distBits = Math.max(1, readIntBits(headerBits, hState, 4).val);
+
+        let nodeId = 1;
+        function readNode() {
+          if (hState.idx >= headerBits.length) return null;
+          const flag = headerBits[hState.idx++];
+          if (flag === 1) {
+            const tagRes = readIntBits(headerBits, hState, 2);
+            if (tagRes.val === 0) {
+              return { id: nodeId++, isLeaf: true, kind: 'EOB', key: 'EOB', left: null, right: null };
+            }
+            if (tagRes.val === 1) {
+              const sRes = readIntBits(headerBits, hState, symBits);
+              return { id: nodeId++, isLeaf: true, kind: 'LITERAL', sym: sRes.val, key: 'L:' + sRes.val, left: null, right: null };
+            }
+            const lRes = readIntBits(headerBits, hState, 6);
+            return { id: nodeId++, isLeaf: true, kind: 'MATCH', length: lRes.val, key: 'M:' + lRes.val, left: null, right: null };
+          }
+          const singleFlag = hState.idx < headerBits.length ? headerBits[hState.idx++] : 0;
+          if (singleFlag === 1) {
+            return { id: nodeId++, isLeaf: false, left: readNode(), right: null };
+          }
+          return { id: nodeId++, isLeaf: false, left: readNode(), right: readNode() };
+        }
+
+        const root = readNode();
+        const out = [];
+        const trace = [];
+        const pState = { idx: 0 };
+        let bitSlipErrors = 0;
+
+        while (pState.idx < payloadBits.length && out.length < maxOutCap && root) {
+          let curr = root;
+          const startBit = pState.idx;
+          let path = '';
+          let invalidBranch = false;
+
+          while (curr && !curr.isLeaf) {
+            if (pState.idx >= payloadBits.length) break;
+            const b = payloadBits[pState.idx++] & 1;
+            path += b ? '1' : '0';
+            curr = b === 0 ? curr.left : curr.right;
+            if (!curr) { invalidBranch = true; break; }
+          }
+
+          if (invalidBranch) {
+            bitSlipErrors++;
+            const corrupt = mode === 'byte' ? 0xFF : 0xFFFD;
+            out.push(corrupt);
+            trace.push({
+              startBit,
+              endBit: pState.idx - 1,
+              path,
+              kind: 'ERROR',
+              emitted: [corrupt],
+              detail: `BIT-SLIP 非法哈夫曼分支 [${path}]`
+            });
+            continue;
+          }
+
+          if (!curr || !curr.isLeaf) break;
+
+          if (curr.kind === 'EOB') {
+            trace.push({
+              startBit,
+              endBit: pState.idx - 1,
+              path,
+              kind: 'EOB',
+              symKey: 'EOB',
+              emitted: [],
+              detail: `树路径 [${path}] → EOB 块结束标记`
+            });
+            break;
+          }
+
+          if (curr.kind === 'LITERAL') {
+            out.push(curr.sym);
+            trace.push({
+              startBit,
+              endBit: pState.idx - 1,
+              path,
+              kind: 'LITERAL',
+              symKey: curr.key,
+              emitted: [curr.sym],
+              detail: `哈夫曼 [${path}] → 字面量 '${formatSymbol(curr.sym, mode)}'`
+            });
+          } else if (curr.kind === 'MATCH') {
+            const dRes = readIntBits(payloadBits, pState, distBits);
+            if (dRes.eof) {
+              bitSlipErrors++;
+              trace.push({
+                startBit,
+                endBit: pState.idx - 1,
+                path,
+                kind: 'ERROR',
+                symKey: curr.key,
+                emitted: [],
+                detail: `BIT-SLIP 匹配距离比特截断 (LEN:${curr.length})`
+              });
+              break;
+            }
+            const offset = dRes.val + 1;
+            const length = curr.length;
+            const emitted = [];
+            let underflow = false;
+            for (let k = 0; k < length && out.length < maxOutCap; k++) {
+              const srcIdx = out.length - offset;
+              if (srcIdx < 0 || srcIdx >= out.length) {
+                underflow = true;
+                bitSlipErrors++;
+                const corrupt = mode === 'byte' ? 0x3F : 0xFFFD;
+                out.push(corrupt);
+                emitted.push(corrupt);
+              } else {
+                const copied = out[srcIdx];
+                out.push(copied);
+                emitted.push(copied);
+              }
+            }
+            const isRLE = offset < length;
+            trace.push({
+              startBit,
+              endBit: pState.idx - 1,
+              path,
+              kind: underflow ? 'ERROR' : (isRLE ? 'RLE_MATCH' : 'MATCH'),
+              symKey: curr.key,
+              offset,
+              length,
+              emitted,
+              detail: underflow
+                ? `BIT-SLIP 历史缓冲越界 (LEN:${length}, d=${offset}, hist=${out.length - emitted.length})`
+                : `哈夫曼 [${path}] → LEN:${length} + 偏移 d=${offset}${isRLE ? ' ⚡RLE自重叠逐字回环拷贝' : ' 历史缓冲拷贝'}`
+            });
+          }
+        }
+
+        return { symbols: out, trace, bitSlipErrors, consumedBits: pState.idx };
+      }
+
+      /* =========================================================================
+       * 9. APPLICATION STATE
+       * ========================================================================= */
+      const state = {
+        preset: 'quote',
+        text: PRESETS.quote,
+        mode: 'byte',          // 'byte' | 'char'
+        searchSize: 48,        // 8..256
+        lookaheadSize: 16,     // 4..32
+        huffTreeView: 'raw',   // 'raw' | 'deflate'
+        activeCodec: 'deflate',// 'deflate' | 'huffman' | 'lz77'
+
+        // Computed artifacts
+        symbols: [],
+        origBytes: new Uint8Array(0),
+        origCRC32: 0,
+        huffEncoded: null,
+        lzEncoded: null,
+        deflateEncoded: null,
+
+        // Bit-flip experiment state
+        flippedIndices: new Set(),
+        decodedResult: null,
+        decodedBytes: new Uint8Array(0),
+        decodedCRC32: 0,
+
+        // Animation states
+        huffStep: 0,
+        huffPlaying: false,
+        huffTimer: null,
+        huffZoom: 1,
+        huffPanX: 0,
+        huffPanY: 0,
+
+        lzStep: 0,
+        lzPlaying: false,
+        lzTimer: null,
+
+        decStep: 0,            // number of trace steps displayed (0..trace.length)
+        decPlaying: false,
+        decTimer: null,
+
+        // Bidirectional hover state
+        hoverSymKey: null,     // hovered Huffman symbol key (matches current huffTreeView)
+        hoverLzTokenIdx: null, // hovered LZ77 token index
+        hoverSrcIdx: null      // hovered index in source ribbon
+      };
+
+      /* =========================================================================
+       * 10. DOM REFERENCES
+       * ========================================================================= */
+      const $ = (id) => document.getElementById(id);
+      const dom = {
+        modeByteBtn: $('modeByteBtn'),
+        modeCharBtn: $('modeCharBtn'),
+        soundToggleBtn: $('soundToggleBtn'),
+        replayAllBtn: $('replayAllBtn'),
+        globalVerifyPill: $('globalVerifyPill'),
+        presetRow: $('presetRow'),
+        rerollNoiseBtn: $('rerollNoiseBtn'),
+        sourceInput: $('sourceInput'),
+        inputStats: $('inputStats'),
+        sourceRibbon: $('sourceRibbon'),
+        ribbonLegend: $('ribbonLegend'),
+
+        // Stage 1 Huffman
+        prefixFreeBadge: $('prefixFreeBadge'),
+        huffViewRawBtn: $('huffViewRawBtn'),
+        huffViewDeflateBtn: $('huffViewDeflateBtn'),
+        huffResetBtn: $('huffResetBtn'),
+        huffPrevBtn: $('huffPrevBtn'),
+        huffPlayBtn: $('huffPlayBtn'),
+        huffNextBtn: $('huffNextBtn'),
+        huffEndBtn: $('huffEndBtn'),
+        huffStepText: $('huffStepText'),
+        minHeapStrip: $('minHeapStrip'),
+        huffStage: $('huffStage'),
+        huffCanvas: $('huffCanvas'),
+        huffHud: $('huffHud'),
+        huffZoomOutBtn: $('huffZoomOutBtn'),
+        huffFitBtn: $('huffFitBtn'),
+        huffZoomInBtn: $('huffZoomInBtn'),
+        mEntropy: $('mEntropy'),
+        mEntropyTotal: $('mEntropyTotal'),
+        mAvgLen: $('mAvgLen'),
+        mHuffPayload: $('mHuffPayload'),
+        mRedundancy: $('mRedundancy'),
+        mEfficiency: $('mEfficiency'),
+        mFixedBits: $('mFixedBits'),
+        mOrigBits: $('mOrigBits'),
+        mAlphabet: $('mAlphabet'),
+        mTreeHeader: $('mTreeHeader'),
+        codebookBody: $('codebookBody'),
+
+        // Stage 2 LZ77
+        lzRleCountBadge: $('lzRleCountBadge'),
+        lzResetBtn: $('lzResetBtn'),
+        lzPrevBtn: $('lzPrevBtn'),
+        lzPlayBtn: $('lzPlayBtn'),
+        lzNextBtn: $('lzNextBtn'),
+        lzEndBtn: $('lzEndBtn'),
+        lzStepText: $('lzStepText'),
+        searchWinSlider: $('searchWinSlider'),
+        searchWinVal: $('searchWinVal'),
+        lookaheadSlider: $('lookaheadSlider'),
+        lookaheadVal: $('lookaheadVal'),
+        lzSummaryText: $('lzSummaryText'),
+        lzStage: $('lzStage'),
+        lzCanvas: $('lzCanvas'),
+        lzHud: $('lzHud'),
+        lzTokenRail: $('lzTokenRail'),
+
+        // Stage 3 Benchmark
+        deflateRatioBadge: $('deflateRatioBadge'),
+        benchStage: $('benchStage'),
+        benchCanvas: $('benchCanvas'),
+        benchHud: $('benchHud'),
+        inflationBanner: $('inflationBanner'),
+        inflationText: $('inflationText'),
+        entropyBeatBanner: $('entropyBeatBanner'),
+
+        // Stage 4 Bitstream
+        codecDeflateBtn: $('codecDeflateBtn'),
+        codecHuffBtn: $('codecHuffBtn'),
+        codecLzBtn: $('codecLzBtn'),
+        bsTotalBits: $('bsTotalBits'),
+        bsPayloadBits: $('bsPayloadBits'),
+        bsFlippedInfo: $('bsFlippedInfo'),
+        flipRandomBitBtn: $('flipRandomBitBtn'),
+        restoreBitsBtn: $('restoreBitsBtn'),
+        bsHeaderLabel: $('bsHeaderLabel'),
+        bsHeaderPreview: $('bsHeaderPreview'),
+        bsColorLegend: $('bsColorLegend'),
+        bitGrid: $('bitGrid'),
+
+        // Stage 5 Decoder
+        decResetBtn: $('decResetBtn'),
+        decPlayBtn: $('decPlayBtn'),
+        decStepBtn: $('decStepBtn'),
+        decEndBtn: $('decEndBtn'),
+        verifyBanner: $('verifyBanner'),
+        verifyStatusBadge: $('verifyStatusBadge'),
+        crcOrigHex: $('crcOrigHex'),
+        crcDecHex: $('crcDecHex'),
+        traceSummary: $('traceSummary'),
+        traceDetail: $('traceDetail'),
+        avalancheStats: $('avalancheStats'),
+        avFirstSlip: $('avFirstSlip'),
+        avBlastRadius: $('avBlastRadius'),
+        avLenDrift: $('avLenDrift'),
+        decProgressText: $('decProgressText'),
+        decodedOutputBox: $('decodedOutputBox')
+      };
+
+      /* =========================================================================
+       * 11. CANVAS UTILITIES (DPI-AWARE & BLUEPRINT GRID)
+       * ========================================================================= */
+      function setupCanvas(canvas) {
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const w = Math.max(100, Math.floor(rect.width));
+        const h = Math.max(100, Math.floor(rect.height));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+          canvas.width = Math.floor(w * dpr);
+          canvas.height = Math.floor(h * dpr);
+        }
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { ctx, w, h };
+      }
+
+      function drawBlueprintGrid(ctx, w, h) {
+        ctx.fillStyle = '#fbfdff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.save();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(29, 78, 216, 0.045)';
+        ctx.beginPath();
+        for (let x = 20; x < w; x += 20) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, h); }
+        for (let y = 20; y < h; y += 20) { ctx.moveTo(0, y + 0.5); ctx.lineTo(w, y + 0.5); }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(29, 78, 216, 0.09)';
+        ctx.beginPath();
+        for (let x = 100; x < w; x += 100) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, h); }
+        for (let y = 100; y < h; y += 100) { ctx.moveTo(0, y + 0.5); ctx.lineTo(w, y + 0.5); }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawRoundRect(ctx, x, y, w, h, r) {
+        const rad = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rad, y);
+        ctx.arcTo(x + w, y, x + w, y + h, rad);
+        ctx.arcTo(x + w, y + h, x, y + h, rad);
+        ctx.arcTo(x, y + h, x, y, rad);
+        ctx.arcTo(x, y, x + w, y, rad);
+        ctx.closePath();
+      }
+
+      /* =========================================================================
+       * 12. CANVAS RENDERER A: HUFFMAN TREE & MIN-HEAP FOREST
+       * ========================================================================= */
+      let huffHitNodes = []; // { x, y, r, node, screenX, screenY }
+
+      function getCurrentHuffmanTree() {
+        if (state.huffTreeView === 'deflate' && state.deflateEncoded) {
+          return state.deflateEncoded.tree;
+        }
+        return state.huffEncoded ? state.huffEncoded.tree : null;
+      }
+
+      function getActiveDecodeSymKey() {
+        if (!state.decodedResult || state.decStep <= 0 || state.decStep > state.decodedResult.trace.length) return null;
+        const tr = state.decodedResult.trace[state.decStep - 1];
+        if (!tr) return null;
+        if (state.activeCodec === 'huffman' && state.huffTreeView === 'raw') return tr.symKey ?? null;
+        if (state.activeCodec === 'deflate' && state.huffTreeView === 'deflate') return tr.symKey ?? null;
+        return null;
+      }
+
+      function renderHuffmanCanvas() {
+        const { ctx, w, h } = setupCanvas(dom.huffCanvas);
+        drawBlueprintGrid(ctx, w, h);
+        huffHitNodes = [];
+
+        const tree = getCurrentHuffmanTree();
+        if (!tree || !tree.steps.length || tree.uniqueCount === 0) {
+          ctx.fillStyle = '#6f83a2';
+          ctx.font = '600 13px ' + FONT_SANS;
+          ctx.textAlign = 'center';
+          ctx.fillText('请输入文本以生成实时哈夫曼二叉树', w / 2, h / 2);
+          return;
+        }
+
+        const stepObj = tree.steps[Math.min(state.huffStep, tree.steps.length - 1)];
+        const forestRoots = stepObj.forestIds.map((id) => tree.nodesById.get(id)).filter(Boolean);
+
+        // Compute leaf slots and depths across all trees in current forest
+        let leafCount = 0;
+        let maxDepth = 0;
+        const layout = new Map(); // id -> { x, y, depth, leafSlot }
+
+        function measure(node, depth) {
+          if (!node) return;
+          if (depth > maxDepth) maxDepth = depth;
+          if (node.isLeaf) {
+            layout.set(node.id, { leafSlot: leafCount++, depth });
+            return;
+          }
+          if (node.left) measure(node.left, depth + 1);
+          if (node.right) measure(node.right, depth + 1);
+        }
+        forestRoots.forEach((r) => measure(r, 0));
+
+        const padX = 34;
+        const padTop = 34;
+        const padBot = 46;
+        const availW = Math.max(w - padX * 2, leafCount * 22);
+        const availH = Math.max(120, h - padTop - padBot);
+        const depthSpan = Math.max(1, maxDepth);
+        const slotGap = leafCount > 1 ? (availW / (leafCount - 1)) : availW;
+
+        // Auto-fit horizontal scale if forest wider than viewport
+        const baseScaleX = availW > (w - padX * 2) ? (w - padX * 2) / availW : 1;
+
+        function place(node, depth) {
+          if (!node) return 0;
+          const y = padTop + (maxDepth === 0 ? availH * 0.45 : (depth / depthSpan) * availH);
+          if (node.isLeaf) {
+            const info = layout.get(node.id);
+            const x = leafCount === 1
+              ? w / 2
+              : padX + (info.leafSlot / (leafCount - 1)) * availW;
+            layout.set(node.id, { x, y, depth, leafSlot: info.leafSlot });
+            return x;
+          }
+          const lx = node.left ? place(node.left, depth + 1) : null;
+          const rx = node.right ? place(node.right, depth + 1) : null;
+          let x;
+          if (lx !== null && rx !== null) x = (lx + rx) / 2;
+          else if (lx !== null) x = lx + 28;
+          else x = w / 2;
+          layout.set(node.id, { x, y, depth, leafSlot: -1 });
+          return x;
+        }
+        forestRoots.forEach((r) => place(r, 0));
+
+        // Determine highlighted path (from hover or active decoding step)
+        const targetSymKey = state.hoverSymKey !== null ? state.hoverSymKey : getActiveDecodeSymKey();
+        const hlNodeIds = new Set();
+        const hlEdgeKeys = new Set();
+
+        function findPath(node) {
+          if (!node) return false;
+          if (node.isLeaf && node.key === targetSymKey) {
+            hlNodeIds.add(node.id);
+            return true;
+          }
+          if (node.left && findPath(node.left)) {
+            hlNodeIds.add(node.id);
+            hlEdgeKeys.add(node.id + '->' + node.left.id);
+            return true;
+          }
+          if (node.right && findPath(node.right)) {
+            hlNodeIds.add(node.id);
+            hlEdgeKeys.add(node.id + '->' + node.right.id);
+            return true;
+          }
+          return false;
+        }
+        if (targetSymKey !== null) {
+          forestRoots.forEach((r) => findPath(r));
+        }
+
+        // Apply zoom & pan transform
+        ctx.save();
+        const cx = w / 2;
+        const cy = h / 2;
+        const effScale = baseScaleX * state.huffZoom;
+        ctx.translate(cx + state.huffPanX, cy + state.huffPanY);
+        ctx.scale(effScale, state.huffZoom);
+        ctx.translate(-cx, -cy);
+
+        const toScreen = (wx, wy) => ({
+          sx: (wx - cx) * effScale + cx + state.huffPanX,
+          sy: (wy - cy) * state.huffZoom + cy + state.huffPanY
+        });
+
+        const dense = leafCount > 24;
+        const ultraDense = leafCount > 44;
+        const intR = ultraDense ? 8 : (dense ? 11 : 13);
+
+        // Draw edges first
+        function drawEdges(node) {
+          if (!node || node.isLeaf) return;
+          const pPos = layout.get(node.id);
+          const isNewMerge = stepObj.mergedParentId === node.id;
+
+          const drawChildEdge = (child, bitLabel) => {
+            if (!child) return;
+            const cPos = layout.get(child.id);
+            const edgeKey = node.id + '->' + child.id;
+            const isHL = hlEdgeKeys.has(edgeKey);
+            const isBit0 = bitLabel === '0';
+
+            ctx.save();
+            ctx.beginPath();
+            const midY = (pPos.y + cPos.y) / 2;
+            ctx.moveTo(pPos.x, pPos.y);
+            ctx.bezierCurveTo(pPos.x, midY, cPos.x, midY, cPos.x, cPos.y);
+
+            if (isHL) {
+              ctx.strokeStyle = isBit0 ? '#0891b2' : '#ea580c';
+              ctx.lineWidth = 3.6;
+              ctx.shadowColor = isBit0 ? 'rgba(8,145,178,0.45)' : 'rgba(234,88,12,0.45)';
+              ctx.shadowBlur = 8;
+            } else if (isNewMerge) {
+              ctx.strokeStyle = '#1d5bff';
+              ctx.lineWidth = 2.4;
+            } else {
+              ctx.strokeStyle = isBit0 ? 'rgba(8, 145, 178, 0.55)' : 'rgba(234, 88, 12, 0.55)';
+              ctx.lineWidth = ultraDense ? 1.1 : 1.7;
+            }
+            ctx.stroke();
+            ctx.restore();
+
+            // Draw 0/1 edge badge when readable or highlighted
+            if (!ultraDense || isHL || isNewMerge) {
+              const bx = (pPos.x + cPos.x) / 2;
+              const by = (pPos.y + cPos.y) / 2;
+              ctx.save();
+              ctx.fillStyle = isHL ? (isBit0 ? '#0891b2' : '#ea580c') : '#ffffff';
+              ctx.strokeStyle = isBit0 ? '#0891b2' : '#ea580c';
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.arc(bx, by, isHL ? 8.5 : 7, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = isHL ? '#ffffff' : (isBit0 ? '#0e7490' : '#c2410c');
+              ctx.font = '700 9.5px ' + FONT_MONO;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(bitLabel, bx, by + 0.5);
+              ctx.restore();
+            }
+
+            drawEdges(child);
+          };
+
+          drawChildEdge(node.left, '0');
+          drawChildEdge(node.right, '1');
+        }
+        forestRoots.forEach((r) => drawEdges(r));
+
+        // Draw nodes
+        function drawNodes(node) {
+          if (!node) return;
+          const pos = layout.get(node.id);
+          const isHL = hlNodeIds.has(node.id);
+          const isNewMerge = stepObj.mergedParentId === node.id;
+          const isMergedChild = stepObj.leftId === node.id || stepObj.rightId === node.id;
+
+          if (node.isLeaf) {
+            const boxW = ultraDense ? 18 : (dense ? 26 : 34);
+            const boxH = ultraDense ? 20 : (dense ? 26 : 30);
+            const rx = pos.x - boxW / 2;
+            const ry = pos.y - boxH / 2;
+
+            ctx.save();
+            if (isHL) {
+              ctx.shadowColor = 'rgba(29, 91, 255, 0.45)';
+              ctx.shadowBlur = 10;
+            }
+            drawRoundRect(ctx, rx, ry, boxW, boxH, 6);
+            ctx.fillStyle = isHL ? '#1d5bff' : (isMergedChild ? '#fff7ed' : '#ffffff');
+            ctx.fill();
+            ctx.lineWidth = isHL ? 2.4 : (isMergedChild ? 2 : 1.3);
+            ctx.strokeStyle = isHL ? '#0e1e38' : (isMergedChild ? '#ea580c' : '#8fb0da');
+            ctx.stroke();
+
+            // Symbol label
+            ctx.fillStyle = isHL ? '#ffffff' : '#0e1e38';
+            ctx.font = (ultraDense ? '700 8.5px ' : (dense ? '700 10px ' : '700 11.5px ')) + FONT_MONO;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const disp = node.label.length > 5 ? node.label.slice(0, 5) : node.label;
+            ctx.fillText(disp, pos.x, pos.y - (ultraDense ? 0 : 4.5));
+
+            if (!ultraDense) {
+              ctx.fillStyle = isHL ? '#dbeafe' : '#536889';
+              ctx.font = '600 9px ' + FONT_MONO;
+              ctx.fillText('×' + node.freq, pos.x, pos.y + 8);
+            }
+
+            // Anti-collision codeword underneath leaf
+            if ((!dense || isHL) && state.huffStep === tree.steps.length - 1) {
+              ctx.font = (isHL ? '700 10px ' : '600 9px ') + FONT_MONO;
+              const codeW = ctx.measureText(node.code).width;
+              if (isHL) {
+                const pw = codeW + 10;
+                drawRoundRect(ctx, pos.x - pw / 2, pos.y + boxH / 2 + 4, pw, 15, 4);
+                ctx.fillStyle = '#0e1e38';
+                ctx.fill();
+                ctx.fillStyle = '#fde68a';
+                ctx.fillText(node.code, pos.x, pos.y + boxH / 2 + 11.5);
+              } else if (codeW + 4 <= slotGap) {
+                ctx.fillStyle = '#0891b2';
+                ctx.fillText(node.code, pos.x, pos.y + boxH / 2 + 11);
+              } else if (codeW + 4 <= slotGap * 1.95) {
+                const staggerY = (pos.leafSlot % 2 === 0) ? 10 : 21;
+                ctx.fillStyle = '#0891b2';
+                ctx.fillText(node.code, pos.x, pos.y + boxH / 2 + staggerY);
+              }
+            }
+            ctx.restore();
+
+            const scr = toScreen(pos.x, pos.y);
+            huffHitNodes.push({
+              node,
+              screenX: scr.sx,
+              screenY: scr.sy,
+              r: Math.max(12, (boxW / 2) * effScale + 3)
+            });
+          } else {
+            ctx.save();
+            if (isNewMerge || isHL) {
+              ctx.shadowColor = isNewMerge ? 'rgba(29, 91, 255, 0.4)' : 'rgba(8, 145, 178, 0.35)';
+              ctx.shadowBlur = 9;
+            }
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, isHL ? intR + 2 : intR, 0, Math.PI * 2);
+            ctx.fillStyle = isNewMerge ? '#1d5bff' : (isHL ? '#0e1e38' : '#edf4ff');
+            ctx.fill();
+            ctx.lineWidth = isNewMerge || isHL ? 2.2 : 1.4;
+            ctx.strokeStyle = isNewMerge ? '#133fa8' : (isHL ? '#1d5bff' : '#6c95cc');
+            ctx.stroke();
+
+            ctx.fillStyle = (isNewMerge || isHL) ? '#ffffff' : '#1e3a5f';
+            ctx.font = (ultraDense ? '700 8px ' : '700 10px ') + FONT_MONO;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(String(node.freq), pos.x, pos.y + 0.5);
+            ctx.restore();
+
+            const scr = toScreen(pos.x, pos.y);
+            huffHitNodes.push({
+              node,
+              screenX: scr.sx,
+              screenY: scr.sy,
+              r: Math.max(10, intR * effScale + 2)
+            });
+
+            drawNodes(node.left);
+            drawNodes(node.right);
+          }
+        }
+        forestRoots.forEach((r) => drawNodes(r));
+        ctx.restore();
+
+        // Top-left blueprint annotation
+        ctx.save();
+        ctx.fillStyle = 'rgba(14, 30, 56, 0.72)';
+        ctx.font = '700 10.5px ' + FONT_MONO;
+        const titleTag = state.huffTreeView === 'deflate' ? 'DEFLATE LIT/LEN TREE' : 'HUFFMAN MIN-HEAP TREE';
+        const statusStr = stepObj.singleEdgeCase
+          ? ' · SINGLE-SYMBOL EDGE CASE (CODE=0)'
+          : (stepObj.mergedParentId ? ` · MERGED SUM=${tree.nodesById.get(stepObj.mergedParentId).freq}` : ' · INITIAL LEAVES');
+        ctx.fillText(`${titleTag}${statusStr}`, 12, 17);
+        ctx.restore();
+      }
+
+      /* =========================================================================
+       * 13. CANVAS RENDERER B: LZ77 SLIDING WINDOW + ARCHES + RLE LOOP
+       * ========================================================================= */
+      let lzArchHitZones = []; // { x1, x2, yTop, yBot, tokIdx }
+
+      function renderLZ77Canvas() {
+        const { ctx, w, h } = setupCanvas(dom.lzCanvas);
+        drawBlueprintGrid(ctx, w, h);
+        lzArchHitZones = [];
+
+        const lz = state.lzEncoded;
+        if (!lz || !lz.tokens.length) {
+          ctx.fillStyle = '#6f83a2';
+          ctx.font = '600 13px ' + FONT_SANS;
+          ctx.textAlign = 'center';
+          ctx.fillText('请输入文本以剖解 LZ77 滑动窗口', w / 2, h / 2);
+          return;
+        }
+
+        const activeIdx = state.hoverLzTokenIdx !== null
+          ? state.hoverLzTokenIdx
+          : Math.min(state.lzStep, lz.tokens.length - 1);
+        const tok = lz.tokens[activeIdx];
+        const N = state.symbols.length;
+
+        // Visible window cell geometry centered nicely around tok.pos
+        const cellW = Math.max(20, Math.min(28, Math.floor((w - 40) / 34)));
+        const cellH = 30;
+        const maxCells = Math.max(12, Math.floor((w - 36) / cellW));
+
+        // Ensure both search match source and lookahead match stay visible whenever possible
+        let viewStart = Math.max(0, tok.pos - Math.floor(maxCells * 0.58));
+        if (tok.isMatch) {
+          const matchSrc = tok.pos - tok.offset;
+          if (matchSrc < viewStart) viewStart = Math.max(0, matchSrc - 2);
+        }
+        if (viewStart + maxCells > N) viewStart = Math.max(0, N - maxCells);
+        const viewEnd = Math.min(N, viewStart + maxCells);
+        const visibleCount = viewEnd - viewStart;
+        const trackW = visibleCount * cellW;
+        const startX = Math.floor((w - trackW) / 2);
+        const trackY = 104;
+
+        const cellX = (idx) => startX + (idx - viewStart) * cellW;
+
+        // Draw Search Window & Lookahead Window colored zones (with mathematically guaranteed non-overlapping labels)
+        const swStart = Math.max(viewStart, tok.searchStart);
+        const swEnd = Math.min(viewEnd, tok.pos);
+        let swLabelRightEdge = -Infinity;
+        if (swEnd > swStart) {
+          const sx = cellX(swStart);
+          const sw = (swEnd - swStart) * cellW;
+          ctx.save();
+          ctx.fillStyle = 'rgba(29, 91, 255, 0.09)';
+          drawRoundRect(ctx, sx - 2, trackY - 10, sw + 2, cellH + 26, 6);
+          ctx.fill();
+          ctx.strokeStyle = '#1d5bff';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+
+          ctx.fillStyle = '#133fa8';
+          ctx.font = '700 10px ' + FONT_MONO;
+          ctx.textAlign = 'left';
+          const swText = sw >= 135
+            ? `SEARCH WINDOW [${tok.searchStart}..${tok.pos})`
+            : `SW[${tok.searchStart}..${tok.pos})`;
+          const labelX = Math.max(8, sx + 2);
+          ctx.fillText(swText, labelX, trackY + cellH + 11);
+          swLabelRightEdge = labelX + ctx.measureText(swText).width;
+          ctx.restore();
+        }
+
+        const laStart = Math.max(viewStart, tok.pos);
+        const laEnd = Math.min(viewEnd, tok.lookEnd);
+        if (laEnd > laStart) {
+          const lx = cellX(laStart);
+          const lw = (laEnd - laStart) * cellW;
+          ctx.save();
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.11)';
+          drawRoundRect(ctx, lx, trackY - 10, lw + 2, cellH + 26, 6);
+          ctx.fill();
+          ctx.strokeStyle = '#ea580c';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+
+          ctx.fillStyle = '#b43e06';
+          ctx.font = '700 10px ' + FONT_MONO;
+          ctx.textAlign = 'left';
+          const laText = `LOOKAHEAD [${tok.pos}..${tok.lookEnd})`;
+          const laTextW = ctx.measureText(laText).width;
+          const laX = Math.min(w - laTextW - 10, Math.max(lx + 4, swLabelRightEdge + 12));
+          ctx.fillText(laText, laX, trackY + cellH + 11);
+          ctx.restore();
+        }
+
+        // Draw cursor split hairline at tok.pos
+        if (tok.pos >= viewStart && tok.pos <= viewEnd) {
+          const cx = cellX(tok.pos);
+          ctx.save();
+          ctx.strokeStyle = '#0e1e38';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(cx, trackY - 22);
+          ctx.lineTo(cx, trackY + cellH + 20);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Draw symbol cells
+        const matchSrcStart = tok.isMatch ? tok.pos - tok.offset : -1;
+        const matchSrcEnd = tok.isMatch ? matchSrcStart + tok.length : -1;
+        const matchDstStart = tok.isMatch ? tok.pos : -1;
+        const matchDstEnd = tok.isMatch ? tok.pos + tok.length : -1;
+
+        for (let i = viewStart; i < viewEnd; i++) {
+          const x = cellX(i);
+          const inSrc = tok.isMatch && i >= matchSrcStart && i < Math.min(matchSrcEnd, tok.pos);
+          const inDst = tok.isMatch && i >= matchDstStart && i < matchDstEnd;
+          const isNext = tok.hasNext && i === tok.pos + tok.length;
+
+          ctx.save();
+          drawRoundRect(ctx, x + 1, trackY, cellW - 2, cellH, 4);
+          if (inSrc && inDst) {
+            ctx.fillStyle = '#7c3aed';
+          } else if (inSrc) {
+            ctx.fillStyle = '#0891b2';
+          } else if (inDst) {
+            ctx.fillStyle = '#ea580c';
+          } else if (isNext) {
+            ctx.fillStyle = '#1d5bff';
+          } else if (i < tok.searchStart) {
+            ctx.fillStyle = '#eef2f7';
+          } else {
+            ctx.fillStyle = '#ffffff';
+          }
+          ctx.fill();
+
+          ctx.strokeStyle = (inSrc || inDst || isNext) ? '#0e1e38' : '#c6d6ea';
+          ctx.lineWidth = (inSrc || inDst || isNext) ? 1.4 : 1;
+          ctx.stroke();
+
+          ctx.fillStyle = (inSrc || inDst || isNext) ? '#ffffff' : (i < tok.searchStart ? '#8fa1b9' : '#0e1e38');
+          ctx.font = '700 11.5px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const lbl = formatSymbol(state.symbols[i], state.mode);
+          ctx.fillText(lbl.length > 3 ? lbl.slice(0, 3) : lbl, x + cellW / 2, trackY + cellH / 2);
+
+          // Index ruler tick above every 4th cell or active boundaries
+          if (i % 4 === 0 || i === tok.pos || i === matchSrcStart) {
+            ctx.fillStyle = '#6f83a2';
+            ctx.font = '600 9px ui-monospace, monospace';
+            ctx.fillText(String(i), x + cellW / 2, trackY - 14);
+          }
+          ctx.restore();
+        }
+
+        // Draw Match Parabolic Arch Bridge & Triplet Pill
+        const nextStr = tok.hasNext ? `'${formatSymbol(tok.nextSym, state.mode)}'` : '∅';
+        const tripletText = `(${tok.offset}, ${tok.length}, ${nextStr})`;
+
+        if (tok.isMatch) {
+          const srcMidIdx = matchSrcStart + Math.min(tok.length, tok.offset) / 2;
+          const dstMidIdx = tok.pos + tok.length / 2;
+          const x1 = Math.max(startX + 4, Math.min(startX + trackW - 4, cellX(srcMidIdx)));
+          const x2 = Math.max(startX + 4, Math.min(startX + trackW - 4, cellX(dstMidIdx)));
+          const apexY = 26;
+          const cpX = (x1 + x2) / 2;
+
+          ctx.save();
+          // Arch shadow glow
+          ctx.strokeStyle = tok.isRLE ? '#d97706' : '#ea580c';
+          ctx.lineWidth = 3;
+          ctx.shadowColor = 'rgba(234, 88, 12, 0.32)';
+          ctx.shadowBlur = 7;
+          ctx.beginPath();
+          ctx.moveTo(x1, trackY - 2);
+          ctx.quadraticCurveTo(cpX, apexY, x2, trackY - 2);
+          ctx.stroke();
+
+          // Arrowhead at destination
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = tok.isRLE ? '#d97706' : '#ea580c';
+          ctx.beginPath();
+          ctx.moveTo(x2, trackY - 1);
+          ctx.lineTo(x2 - 5, trackY - 11);
+          ctx.lineTo(x2 + 5, trackY - 11);
+          ctx.closePath();
+          ctx.fill();
+
+          // Origin dot
+          ctx.fillStyle = '#0891b2';
+          ctx.beginPath();
+          ctx.arc(x1, trackY - 2, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Self-overlapping RLE loop visual if offset < length
+          if (tok.isRLE) {
+            ctx.strokeStyle = '#d97706';
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 3]);
+            const loopEnd = Math.min(startX + trackW - 4, cellX(tok.pos + tok.length));
+            ctx.beginPath();
+            ctx.moveTo(cellX(tok.pos) + 4, trackY - 2);
+            ctx.bezierCurveTo(cellX(tok.pos) + 12, trackY - 34, loopEnd - 12, trackY - 34, loopEnd - 4, trackY - 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          // Triplet callout pill at apex
+          const badgeStr = tok.isRLE ? `${tripletText} ⚡ RLE 自重叠 (d<l)` : tripletText;
+          ctx.font = '700 11px ui-monospace, monospace';
+          const tw = ctx.measureText(badgeStr).width + 18;
+          const bx = Math.max(10, Math.min(w - tw - 10, cpX - tw / 2));
+          const by = 12;
+          drawRoundRect(ctx, bx, by, tw, 24, 12);
+          ctx.fillStyle = tok.isRLE ? '#92400e' : '#0e1e38';
+          ctx.fill();
+          ctx.strokeStyle = tok.isRLE ? '#f59e0b' : '#ea580c';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeStr, bx + tw / 2, by + 12.5);
+          ctx.restore();
+
+          lzArchHitZones.push({ x1: Math.min(x1, bx), x2: Math.max(x2, bx + tw), yTop: 8, yBot: trackY + cellH, tokIdx: activeIdx });
+        } else {
+          // Literal callout
+          const lx = cellX(tok.pos) + cellW / 2;
+          ctx.save();
+          const badgeStr = `${tripletText} · 新字面量`;
+          ctx.font = '700 11px ui-monospace, monospace';
+          const tw = ctx.measureText(badgeStr).width + 16;
+          const bx = Math.max(10, Math.min(w - tw - 10, lx - tw / 2));
+          drawRoundRect(ctx, bx, 20, tw, 24, 12);
+          ctx.fillStyle = '#133fa8';
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeStr, bx + tw / 2, 32.5);
+          ctx.strokeStyle = '#1d5bff';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(lx, 44);
+          ctx.lineTo(lx, trackY - 3);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Bottom Interactive Full-Stream Minimap with ALL Match Arches
+        const mapX = 18;
+        const mapW = w - 36;
+        const mapY = h - 42;
+        const mapH = 26;
+
+        ctx.save();
+        drawRoundRect(ctx, mapX, mapY, mapW, mapH, 5);
+        ctx.fillStyle = '#f1f6fd';
+        ctx.fill();
+        ctx.strokeStyle = '#c8d8ee';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Draw all match arches in miniature
+        const scaleX = N > 0 ? mapW / N : 1;
+        for (let i = 0; i < lz.tokens.length; i++) {
+          const t = lz.tokens[i];
+          if (!t.isMatch) continue;
+          const mx1 = mapX + (t.pos - t.offset) * scaleX;
+          const mx2 = mapX + t.pos * scaleX;
+          const isCur = i === activeIdx;
+          ctx.strokeStyle = isCur ? '#ea580c' : (t.isRLE ? 'rgba(217, 119, 6, 0.55)' : 'rgba(29, 91, 255, 0.35)');
+          ctx.lineWidth = isCur ? 2.4 : 1.1;
+          ctx.beginPath();
+          ctx.moveTo(mx1, mapY + mapH - 4);
+          ctx.quadraticCurveTo((mx1 + mx2) / 2, mapY - (isCur ? 14 : 6), mx2, mapY + mapH - 4);
+          ctx.stroke();
+
+          lzArchHitZones.push({
+            x1: Math.min(mx1, mx2) - 4,
+            x2: Math.max(mx1, mx2) + Math.max(6, t.length * scaleX),
+            yTop: mapY - 12,
+            yBot: mapY + mapH,
+            tokIdx: i
+          });
+        }
+
+        // Highlight active search + lookahead span on minimap
+        const mSwX = mapX + tok.searchStart * scaleX;
+        const mSwW = Math.max(2, (tok.pos - tok.searchStart) * scaleX);
+        ctx.fillStyle = 'rgba(29, 91, 255, 0.25)';
+        ctx.fillRect(mSwX, mapY + 2, mSwW, mapH - 4);
+
+        const mLaX = mapX + tok.pos * scaleX;
+        const mLaW = Math.max(2, (tok.lookEnd - tok.pos) * scaleX);
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.32)';
+        ctx.fillRect(mLaX, mapY + 2, mLaW, mapH - 4);
+
+        ctx.fillStyle = '#435776';
+        ctx.font = '600 9.5px ui-monospace, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(`全序列缩略图 (悬停或点击任意弧线跳转溯源 · 共 ${N} 符号)`, mapX + 6, mapY + mapH - 8);
+        ctx.restore();
+      }
+
+      /* =========================================================================
+       * 14. CANVAS RENDERER C: 5-WAY COMPRESSION BENCHMARK & INFLATION ANALYZER
+       * ========================================================================= */
+      let benchBarZones = [];
+
+      function renderBenchmarkCanvas() {
+        const { ctx, w, h } = setupCanvas(dom.benchCanvas);
+        drawBlueprintGrid(ctx, w, h);
+        benchBarZones = [];
+
+        if (!state.huffEncoded || !state.lzEncoded || !state.deflateEncoded || state.origBytes.length === 0) {
+          return;
+        }
+
+        const rawBits = state.origBytes.length * 8;
+        const huffPayload = state.huffEncoded.payloadBits.length;
+        const huffHeader = state.huffEncoded.headerBits.length;
+        const huffTotal = huffPayload + huffHeader;
+
+        const lzPayload = state.lzEncoded.payloadBits.length;
+        const lzHeader = state.lzEncoded.headerBits.length;
+        const lzTotal = lzPayload + lzHeader;
+
+        const defPayload = state.deflateEncoded.payloadBits.length;
+        const defHeader = state.deflateEncoded.headerBits.length;
+        const defTotal = defPayload + defHeader;
+
+        const shannonBits = state.huffEncoded.tree.totalSymbols * state.huffEncoded.tree.entropy;
+
+        const rows = [
+          { label: '原始字节 (Raw UTF-8)', payload: rawBits, header: 0, total: rawBits, color: '#64748b', headColor: '#94a3b8' },
+          { label: '纯 Huffman (树+载荷)', payload: huffPayload, header: huffHeader, total: huffTotal, color: '#0891b2', headColor: '#67e8f9' },
+          { label: '纯 LZ77 (滑窗比特流)', payload: lzPayload, header: lzHeader, total: lzTotal, color: '#ea580c', headColor: '#fdba74' },
+          { label: 'DEFLATE (LZ77→Huff)', payload: defPayload, header: defHeader, total: defTotal, color: '#6d28d9', headColor: '#c4b5fd' },
+          { label: '香农熵下限 N·H(X)', payload: shannonBits, header: 0, total: shannonBits, color: '#059669', headColor: '#6ee7b7', isLimit: true }
+        ];
+
+        // Precompute exact metric strings and measure widths so zero clipping ever occurs
+        ctx.font = '700 10.5px ' + FONT_MONO;
+        let maxMetricW = 120;
+        rows.forEach((r, idx) => {
+          const savingPct = rawBits > 0 ? ((1 - r.total / rawBits) * 100) : 0;
+          const bytesVal = (r.total / 8).toFixed(1);
+          if (idx === 0) {
+            r.metricStr = `${Math.round(r.total)}b (${state.origBytes.length}B)`;
+          } else if (r.isLimit) {
+            r.metricStr = `${r.total.toFixed(1)}b (理论极值)`;
+          } else {
+            const sign = savingPct >= 0 ? '↓' : '↑膨胀 ';
+            r.metricStr = `${Math.round(r.total)}b (${bytesVal}B · ${sign}${Math.abs(savingPct).toFixed(1)}%)`;
+          }
+          r.savingPct = savingPct;
+          const mw = ctx.measureText(r.metricStr).width;
+          if (mw > maxMetricW) maxMetricW = mw;
+        });
+
+        const maxVal = Math.max(rawBits * 1.12, ...rows.map((r) => r.total)) * 1.05;
+        const leftPad = 152;
+        const rightPad = Math.min(Math.floor(w * 0.36), Math.max(138, Math.ceil(maxMetricW) + 18));
+        const topPad = 24;
+        const botPad = 22;
+        const chartW = Math.max(80, w - leftPad - rightPad);
+        const chartH = h - topPad - botPad;
+        const rowH = chartH / rows.length;
+        const barH = Math.min(22, rowH * 0.62);
+
+        const xOf = (bits) => leftPad + (bits / maxVal) * chartW;
+        const rawX = xOf(rawBits);
+
+        // Shade Inflation Zone (>100% of rawBits)
+        if (rawX < leftPad + chartW) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(220, 38, 38, 0.055)';
+          ctx.fillRect(rawX, topPad - 6, leftPad + chartW - rawX, chartH + 8);
+          ctx.strokeStyle = 'rgba(220, 38, 38, 0.45)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(rawX, topPad - 8);
+          ctx.lineTo(rawX, topPad + chartH + 4);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#b91c1c';
+          ctx.font = '700 9.5px ' + FONT_MONO;
+          ctx.textAlign = 'center';
+          const lblX = Math.max(leftPad + 68, Math.min(w - 86, rawX));
+          ctx.fillText('100% 原始线 · 右侧=反向膨胀', lblX, 13);
+          ctx.restore();
+        }
+
+        // Draw Shannon limit dashed reference line
+        const shanX = xOf(shannonBits);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(5, 150, 105, 0.5)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(shanX, topPad - 4);
+        ctx.lineTo(shanX, topPad + chartH + 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Draw bars
+        rows.forEach((r, idx) => {
+          const yCenter = topPad + idx * rowH + rowH / 2;
+          const by = yCenter - barH / 2;
+          const isInflated = !r.isLimit && idx > 0 && r.total > rawBits;
+
+          // Row label
+          ctx.save();
+          ctx.fillStyle = idx === 3 ? '#4c1d95' : '#1e3252';
+          ctx.font = (idx === 3 ? '700 ' : '600 ') + '11.5px ' + FONT_SANS;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(r.label, leftPad - 10, yCenter);
+
+          // Track background
+          drawRoundRect(ctx, leftPad, by, chartW, barH, 4);
+          ctx.fillStyle = 'rgba(208, 222, 240, 0.28)';
+          ctx.fill();
+
+          // Payload segment
+          const pW = Math.max(r.payload > 0 ? 3 : 0, (r.payload / maxVal) * chartW);
+          if (pW > 0) {
+            drawRoundRect(ctx, leftPad, by, pW, barH, 4);
+            ctx.fillStyle = isInflated ? '#dc2626' : r.color;
+            ctx.fill();
+          }
+
+          // Header segment (stacked with lighter/hatched tone)
+          const hW = (r.header / maxVal) * chartW;
+          if (hW > 0.5) {
+            ctx.fillStyle = isInflated ? '#fca5a5' : r.headColor;
+            ctx.fillRect(leftPad + pW, by, hW, barH);
+            ctx.strokeStyle = isInflated ? '#b91c1c' : r.color;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(leftPad + pW + 0.5, by + 0.5, Math.max(1, hW - 1), barH - 1);
+          }
+
+          ctx.fillStyle = isInflated ? '#b91c1c' : '#0e1e38';
+          ctx.font = '700 10.5px ' + FONT_MONO;
+          ctx.textAlign = 'left';
+          ctx.fillText(r.metricStr, leftPad + pW + hW + 7, yCenter);
+          ctx.restore();
+
+          benchBarZones.push({
+            y1: by,
+            y2: by + barH,
+            row: r,
+            savingPct: r.savingPct,
+            isInflated
+          });
+        });
+
+        // Legend bottom
+        ctx.save();
+        ctx.fillStyle = '#6f83a2';
+        ctx.font = '600 9.5px ' + FONT_MONO;
+        ctx.textAlign = 'left';
+        ctx.fillText('实色段 = 压缩净载荷 bits   浅色框段 = 自包含解码表头(树/参数) bits', leftPad, h - 7);
+        ctx.restore();
+
+        // Update DEFLATE ratio badge & Inflation / Entropy banners
+        const defSaving = rawBits > 0 ? (1 - defTotal / rawBits) * 100 : 0;
+        dom.deflateRatioBadge.textContent = defSaving >= 0
+          ? `DEFLATE 节省 ${defSaving.toFixed(1)}% (${(defTotal / 8).toFixed(1)}B / ${state.origBytes.length}B)`
+          : `DEFLATE 反向膨胀 +${Math.abs(defSaving).toFixed(1)}% (${(defTotal / 8).toFixed(1)}B > ${state.origBytes.length}B)`;
+        dom.deflateRatioBadge.style.color = defSaving >= 0 ? 'var(--violet)' : 'var(--crimson)';
+
+        const anyInflated = defTotal > rawBits || huffTotal > rawBits || lzTotal > rawBits;
+        if (defTotal > rawBits) {
+          dom.inflationBanner.classList.add('show');
+          dom.inflationText.innerHTML =
+            `<strong>反向膨胀预警（负压缩率 ${defSaving.toFixed(1)}%）：</strong>高熵/短样本缺乏重复模式（LZ77 匹配 ${state.lzEncoded.matchCount} 处）且符号分布均匀（H(X)=${state.huffEncoded.tree.entropy.toFixed(2)} b/sym），<strong>树结构表头（${defHeader} bits）+ 标记位开销</strong>超过了可消除冗余，由鸽巢原理必然产生膨胀！`;
+        } else if (anyInflated) {
+          dom.inflationBanner.classList.add('show');
+          const offenders = [];
+          if (huffTotal > rawBits) offenders.push(`纯 Huffman (${((huffTotal / rawBits - 1) * 100).toFixed(1)}%)`);
+          if (lzTotal > rawBits) offenders.push(`纯 LZ77 (+${((lzTotal / rawBits - 1) * 100).toFixed(1)}%)`);
+          dom.inflationText.innerHTML =
+            `<strong>局部膨胀观测：</strong>${offenders.join('、')}因自包含表头或无匹配标记位开销超过原始字节，而 DEFLATE 综合压缩节省 ${defSaving.toFixed(1)}%。`;
+        } else {
+          dom.inflationBanner.classList.remove('show');
+        }
+
+        // Did DEFLATE beat 0-order Shannon entropy limit? (Happens on DNA repeats & RLE!)
+        if (defTotal < shannonBits && shannonBits > 0) {
+          dom.entropyBeatBanner.classList.add('show');
+          dom.entropyBeatBanner.innerHTML =
+            `<strong>💡 突破零阶香农熵下限：</strong>DEFLATE 总计 ${defTotal} bits &lt; 零阶熵限 ${shannonBits.toFixed(1)} bits！因为 H(X) 仅度量独立同分布（0-order）符号频率，而 LZ77 进一步消除了字符间的<strong>上下文高阶重复相关性</strong>。`;
+        } else if (state.huffEncoded.tree.uniqueCount === 1) {
+          dom.entropyBeatBanner.classList.add('show');
+          dom.entropyBeatBanner.innerHTML =
+            `<strong>💡 单唯一符号与自重叠 RLE 极值边界：</strong>此时 H(X) = 0.000 bits/sym；哈夫曼安全处理单叶边界（分配 1-bit 码字 <code>0</code>），而 LZ77 凭借 <code>offset=1 &lt; length</code> 自重叠回环拷贝将全串压成极短三元组！`;
+        } else {
+          dom.entropyBeatBanner.classList.remove('show');
+        }
+      }
+
+      /* =========================================================================
+       * 15. DOM RENDERERS (RIBBON, MIN-HEAP, CODEBOOK, LZ77 RAIL, BITSTREAM, DECODER)
+       * ========================================================================= */
+      function renderSourceRibbon() {
+        const frag = document.createDocumentFragment();
+        const N = state.symbols.length;
+        const maxShow = 240;
+        const showCount = Math.min(N, maxShow);
+
+        // Compute LZ77 highlight spans if hovering a token
+        let lzSrcA = -1, lzSrcB = -1, lzDstA = -1, lzDstB = -1;
+        if (state.hoverLzTokenIdx !== null && state.lzEncoded) {
+          const tok = state.lzEncoded.tokens[state.hoverLzTokenIdx];
+          if (tok) {
+            if (tok.isMatch) {
+              lzSrcA = tok.pos - tok.offset;
+              lzSrcB = lzSrcA + tok.length;
+              lzDstA = tok.pos;
+              lzDstB = tok.pos + tok.length;
+            } else {
+              lzDstA = tok.pos;
+              lzDstB = tok.pos + 1;
+            }
+          }
+        }
+
+        // Compute Huffman highlight set if hovering a leaf symbol
+        let huffMatchPositions = null;
+        if (state.hoverSymKey !== null) {
+          huffMatchPositions = new Set();
+          if (state.huffTreeView === 'raw') {
+            for (let i = 0; i < showCount; i++) {
+              if (state.symbols[i] === state.hoverSymKey) huffMatchPositions.add(i);
+            }
+          } else if (state.deflateEncoded) {
+            for (const dt of state.deflateEncoded.dTokens) {
+              if (dt.key === state.hoverSymKey) {
+                for (let p = dt.srcStart; p < dt.srcStart + dt.srcLen && p < showCount; p++) {
+                  huffMatchPositions.add(p);
+                }
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < showCount; i++) {
+          const span = document.createElement('span');
+          span.className = 'src-cell';
+          span.dataset.idx = String(i);
+          span.textContent = formatSymbol(state.symbols[i], state.mode);
+
+          const inSrc = i >= lzSrcA && i < lzSrcB;
+          const inDst = i >= lzDstA && i < lzDstB;
+          if (inSrc && inDst) span.classList.add('hl-lz-both');
+          else if (inSrc) span.classList.add('hl-lz-src');
+          else if (inDst) span.classList.add('hl-lz-dst');
+          else if (huffMatchPositions && huffMatchPositions.has(i)) span.classList.add('hl-huff');
+
+          frag.appendChild(span);
+        }
+
+        if (N > maxShow) {
+          const more = document.createElement('span');
+          more.className = 'mono';
+          more.style.cssText = 'font-size:10.5px;color:var(--ink-muted);padding:2px 6px;';
+          more.textContent = `…(+${N - maxShow})`;
+          frag.appendChild(more);
+        }
+
+        dom.sourceRibbon.replaceChildren(frag);
+
+        if (state.hoverLzTokenIdx !== null && state.lzEncoded) {
+          const tok = state.lzEncoded.tokens[state.hoverLzTokenIdx];
+          dom.ribbonLegend.textContent = tok && tok.isMatch
+            ? `溯源 LZ77 #${tok.index}: 青=历史源[${tok.pos - tok.offset}..] · 橙=当前匹配[${tok.pos}..]`
+            : `LZ77 字面量 #${state.hoverLzTokenIdx}`;
+        } else if (state.hoverSymKey !== null) {
+          const count = huffMatchPositions ? huffMatchPositions.size : 0;
+          const label = state.huffTreeView === 'deflate'
+            ? formatDeflateSym(state.hoverSymKey, state.mode)
+            : formatSymbol(state.hoverSymKey, state.mode);
+          dom.ribbonLegend.textContent = `高亮符号 '${label}' · 命中 ${count} 处`;
+        } else {
+          dom.ribbonLegend.textContent = `${N} 符号 (${state.mode === 'byte' ? 'UTF-8 Bytes' : 'Unicode Chars'})`;
+        }
+      }
+
+      function renderHuffmanMetaAndTable() {
+        const tree = getCurrentHuffmanTree();
+        if (!tree) return;
+
+        const maxStep = Math.max(0, tree.steps.length - 1);
+        dom.huffStepText.textContent = `${state.huffStep}/${maxStep}`;
+        dom.prefixFreeBadge.textContent = tree.prefixFree ? 'PREFIX-FREE ✓' : 'PREFIX ERR';
+        dom.prefixFreeBadge.className = 'status-pill ' + (tree.prefixFree ? 'ok' : 'err');
+
+        // Render Min-Heap Priority Queue pills
+        const stepObj = tree.steps[Math.min(state.huffStep, maxStep)];
+        const heapFrag = document.createDocumentFragment();
+        const lbl = document.createElement('span');
+        lbl.className = 'heap-label';
+        lbl.textContent = `MIN-HEAP (${stepObj.heapSnapshot.length}):`;
+        heapFrag.appendChild(lbl);
+
+        const showHeap = stepObj.heapSnapshot.slice(0, 14);
+        showHeap.forEach((item, idx) => {
+          const pill = document.createElement('span');
+          pill.className = 'heap-node-pill';
+          if (state.huffStep < maxStep && idx < 2) pill.classList.add('next-merge');
+          if (item.id === stepObj.mergedParentId) pill.classList.add('merged-result');
+          pill.textContent = `${item.isLeaf ? item.label : '∑'}:${item.freq}`;
+          heapFrag.appendChild(pill);
+        });
+        if (stepObj.heapSnapshot.length > 14) {
+          const more = document.createElement('span');
+          more.className = 'heap-label';
+          more.textContent = `+${stepObj.heapSnapshot.length - 14}`;
+          heapFrag.appendChild(more);
+        }
+        dom.minHeapStrip.replaceChildren(heapFrag);
+
+        // Metrics (always show clear entropy metrics for active tree)
+        const rawBits = state.origBytes.length * 8;
+        const encodedObj = state.huffTreeView === 'deflate' ? state.deflateEncoded : state.huffEncoded;
+        const huffNetBits = tree.codebook.reduce((acc, row) => acc + row.freq * row.bitLen, 0);
+        const eff = tree.avgLen > 0 ? Math.min(100, (tree.entropy / tree.avgLen) * 100) : 0;
+
+        dom.mEntropy.textContent = `${tree.entropy.toFixed(3)} b/sym`;
+        dom.mEntropyTotal.textContent = `下限 ${(tree.totalSymbols * tree.entropy).toFixed(1)} bits`;
+        dom.mAvgLen.textContent = `${tree.avgLen.toFixed(3)} b/sym`;
+        dom.mHuffPayload.textContent = `树净载荷 ${huffNetBits} bits`;
+        dom.mRedundancy.textContent = `${tree.redundancy.toFixed(3)} b/sym`;
+        dom.mEfficiency.textContent = tree.entropy > 0 ? `编码效率 ${eff.toFixed(1)}%` : '单符号极值';
+        const fixedPerSym = tree.totalSymbols > 0 ? (rawBits / tree.totalSymbols) : 8;
+        dom.mFixedBits.textContent = `${fixedPerSym.toFixed(2)} b/sym`;
+        dom.mOrigBits.textContent = `原始 ${rawBits} bits`;
+        dom.mAlphabet.textContent = `${tree.uniqueCount} 种符号`;
+        dom.mTreeHeader.textContent = `表头 ${encodedObj ? encodedObj.headerBits.length : 0} bits`;
+
+        // Codebook Table
+        const tbodyFrag = document.createDocumentFragment();
+        for (const row of tree.codebook) {
+          const tr = document.createElement('tr');
+          tr.dataset.key = String(row.key);
+          if (state.hoverSymKey === row.key) tr.classList.add('hl');
+
+          const codeHtml = Array.from(row.code).map((ch) => `<span class="${ch === '0' ? 'b0' : 'b1'}">${ch}</span>`).join('');
+          tr.innerHTML = `
+            <td><strong>${escapeHtml(row.label)}</strong></td>
+            <td>${row.freq}</td>
+            <td>${(row.prob * 100).toFixed(1)}%</td>
+            <td>${row.selfInfo.toFixed(2)} b</td>
+            <td><span class="code-bits-chip">${codeHtml}</span></td>
+            <td>${row.bitLen}</td>
+          `;
+          tbodyFrag.appendChild(tr);
+        }
+        dom.codebookBody.replaceChildren(tbodyFrag);
+      }
+
+      function renderLZ77Rail() {
+        const lz = state.lzEncoded;
+        if (!lz) return;
+        const maxStep = Math.max(0, lz.tokens.length - 1);
+        dom.lzStepText.textContent = `${Math.min(state.lzStep, maxStep)}/${maxStep}`;
+        dom.lzRleCountBadge.textContent = `RLE 自重叠: ${lz.rleCount}`;
+        dom.lzSummaryText.textContent = `${lz.tokens.length} 三元组 · ${lz.matchCount} 次匹配 · ${lz.rleCount} 次自重叠`;
+
+        const frag = document.createDocumentFragment();
+        const activeIdx = state.hoverLzTokenIdx !== null ? state.hoverLzTokenIdx : Math.min(state.lzStep, maxStep);
+        lz.tokens.forEach((tok, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'lz-tok' + (tok.isRLE ? ' rle' : (tok.isMatch ? ' match' : '')) + (idx === activeIdx ? ' active' : '');
+          btn.dataset.tokIdx = String(idx);
+          const nc = tok.hasNext ? formatSymbol(tok.nextSym, state.mode) : '∅';
+          btn.textContent = `(${tok.offset},${tok.length},${nc})${tok.isRLE ? '⚡' : ''}`;
+          frag.appendChild(btn);
+        });
+        dom.lzTokenRail.replaceChildren(frag);
+      }
+
+      function getActiveEncodedBundle() {
+        if (state.activeCodec === 'huffman') return state.huffEncoded;
+        if (state.activeCodec === 'lz77') return state.lzEncoded;
+        return state.deflateEncoded;
+      }
+
+      function getWorkingPayloadBits() {
+        const bundle = getActiveEncodedBundle();
+        if (!bundle) return [];
+        const bits = bundle.payloadBits.slice();
+        for (const idx of state.flippedIndices) {
+          if (idx >= 0 && idx < bits.length) bits[idx] ^= 1;
+        }
+        return bits;
+      }
+
+      function renderBitstreamPanel() {
+        const bundle = getActiveEncodedBundle();
+        if (!bundle) return;
+
+        const payload = getWorkingPayloadBits();
+        const total = bundle.headerBits.length + payload.length;
+        dom.bsTotalBits.textContent = `总计: ${total} bits (${(total / 8).toFixed(1)} B)`;
+        dom.bsPayloadBits.textContent = `载荷: ${payload.length} bits`;
+
+        if (state.flippedIndices.size > 0) {
+          const list = Array.from(state.flippedIndices).sort((a, b) => a - b).slice(0, 5).map((i) => '#' + i).join(',');
+          dom.bsFlippedInfo.textContent = `⚡ 已篡改 ${state.flippedIndices.size} bit (${list}${state.flippedIndices.size > 5 ? '…' : ''})`;
+          dom.bsFlippedInfo.style.color = 'var(--crimson)';
+          dom.bsFlippedInfo.style.fontWeight = '700';
+          dom.restoreBitsBtn.disabled = false;
+        } else {
+          dom.bsFlippedInfo.textContent = '篡改: 0 bits (原始无损)';
+          dom.bsFlippedInfo.style.color = 'var(--ink-muted)';
+          dom.bsFlippedInfo.style.fontWeight = '500';
+          dom.restoreBitsBtn.disabled = true;
+        }
+
+        dom.bsHeaderLabel.innerHTML = `<strong>HEADER (${state.activeCodec.toUpperCase()} 自包含表头):</strong> ${bundle.headerBits.length} bits`;
+        const hStr = bundle.headerBits.slice(0, 48).join('');
+        dom.bsHeaderPreview.textContent = hStr + (bundle.headerBits.length > 48 ? '…' : '');
+
+        if (state.activeCodec === 'deflate') {
+          dom.bsColorLegend.textContent = '蓝/青=字面量 · 橙=匹配长 · 紫=偏移 · 绿=EOB · 红=已翻转';
+        } else if (state.activeCodec === 'huffman') {
+          dom.bsColorLegend.textContent = '交替色块=不同符号无前缀码字 · 红=已翻转';
+        } else {
+          dom.bsColorLegend.textContent = '蓝/青=字面量 · 紫=偏移 · 橙=长度 · 红=已翻转';
+        }
+
+        // Determine active cursor range from decoder step
+        let curStart = -1, curEnd = -1;
+        if (state.decodedResult && state.decStep > 0 && state.decStep <= state.decodedResult.trace.length) {
+          const tr = state.decodedResult.trace[state.decStep - 1];
+          if (tr) { curStart = tr.startBit; curEnd = tr.endBit; }
+        }
+
+        const frag = document.createDocumentFragment();
+        const maxRenderBits = 1600;
+        const limit = Math.min(payload.length, maxRenderBits);
+
+        for (let i = 0; i < limit; i++) {
+          const meta = bundle.bitMeta[i];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'bit-btn ' + (meta ? meta.groupClass : 'g0');
+          btn.dataset.bitIdx = String(i);
+          btn.textContent = payload[i] ? '1' : '0';
+          btn.title = `Bit #${i} (${meta ? meta.role : ''}) — 点击翻转 0↔1`;
+
+          if (state.flippedIndices.has(i)) btn.classList.add('flipped');
+          if (i >= curStart && i <= curEnd) btn.classList.add('active-cursor');
+          if (state.hoverSymKey !== null && meta && meta.symKey === state.hoverSymKey) {
+            btn.classList.add('hl-sym');
+          }
+          frag.appendChild(btn);
+        }
+
+        if (payload.length > maxRenderBits) {
+          const note = document.createElement('div');
+          note.className = 'bit-trunc-note';
+          note.textContent = `显示前 ${maxRenderBits} bits（共 ${payload.length} bits 均参与 100% 完整真编解码与 CRC32 校验）`;
+          frag.appendChild(note);
+        }
+
+        dom.bitGrid.replaceChildren(frag);
+      }
+
+      function renderDecoderPanel() {
+        const res = state.decodedResult;
+        const bundle = getActiveEncodedBundle();
+        if (!res || !bundle) return;
+
+        const totalSteps = res.trace.length;
+        const curSteps = Math.min(state.decStep, totalSteps);
+        const isComplete = curSteps >= totalSteps;
+
+        // Reconstruct symbols emitted up to curSteps
+        const partialSymbols = [];
+        for (let i = 0; i < curSteps; i++) {
+          const em = res.trace[i].emitted;
+          for (let j = 0; j < em.length; j++) partialSymbols.push(em[j]);
+        }
+        const partialBytes = isComplete ? state.decodedBytes : symbolsToBytes(partialSymbols, state.mode);
+        const partialCRC = isComplete ? state.decodedCRC32 : crc32Bytes(partialBytes);
+
+        dom.crcOrigHex.textContent = formatHex32(state.origCRC32);
+        dom.crcDecHex.textContent = formatHex32(partialCRC);
+
+        const isExactMatch = isComplete &&
+          partialCRC === state.origCRC32 &&
+          partialBytes.length === state.origBytes.length &&
+          bytesEqual(partialBytes, state.origBytes);
+
+        if (!isComplete) {
+          dom.verifyBanner.className = 'verify-banner running';
+          dom.verifyStatusBadge.className = 'status-pill warn';
+          dom.verifyStatusBadge.textContent = `⏳ 逐比特解码中 (${curSteps}/${totalSteps})`;
+          dom.globalVerifyPill.className = 'status-pill warn';
+          dom.globalVerifyPill.textContent = `DECODING ${curSteps}/${totalSteps}`;
+        } else if (isExactMatch) {
+          dom.verifyBanner.className = 'verify-banner pass';
+          dom.verifyStatusBadge.className = 'status-pill ok';
+          dom.verifyStatusBadge.textContent = '100% LOSSLESS VERIFIED ✓';
+          dom.globalVerifyPill.className = 'status-pill ok';
+          dom.globalVerifyPill.textContent = '✓ 100% LOSSLESS VERIFIED';
+        } else {
+          dom.verifyBanner.className = 'verify-banner fail';
+          dom.verifyStatusBadge.className = 'status-pill err';
+          dom.verifyStatusBadge.textContent = '✖ CRC32 MISMATCH · BIT-SLIP 雪崩！';
+          dom.globalVerifyPill.className = 'status-pill err';
+          dom.globalVerifyPill.textContent = '✖ CRC32 MISMATCH (BIT-SLIP)';
+        }
+
+        // Update trace readout
+        const consumed = curSteps > 0 ? (res.trace[curSteps - 1].endBit + 1) : 0;
+        dom.decProgressText.textContent = `${consumed} / ${bundle.payloadBits.length} bits · ${partialBytes.length} B`;
+
+        if (curSteps > 0) {
+          const tr = res.trace[curSteps - 1];
+          const tagClass = tr.kind === 'ERROR' ? 'err' : (tr.kind === 'RLE_MATCH' ? 'rle' : '');
+          dom.traceDetail.innerHTML = `<span class="trace-tag ${tagClass}">STEP ${curSteps} · BITS [${tr.startBit}..${tr.endBit}]</span> <span>${escapeHtml(tr.detail)}</span>`;
+        } else {
+          dom.traceDetail.textContent = '已重置到 Bit #0，点击「逐位解码」或「单步」观看逐比特真还原。';
+        }
+
+        // Compare decoded output against original bytes to highlight exact Bit-Slip divergence!
+        const origB = state.origBytes;
+        let firstDiffByte = -1;
+        let diffCount = 0;
+        const maxLen = Math.max(origB.length, partialBytes.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (i >= origB.length || i >= partialBytes.length || origB[i] !== partialBytes[i]) {
+            if (firstDiffByte === -1) firstDiffByte = i;
+            diffCount++;
+          }
+        }
+
+        if (state.flippedIndices.size > 0 && isComplete) {
+          dom.avalancheStats.classList.add('show');
+          const minFlipped = Math.min(...Array.from(state.flippedIndices));
+          dom.avFirstSlip.textContent = firstDiffByte >= 0
+            ? `Bit #${minFlipped} → Byte #${firstDiffByte}`
+            : `Bit #${minFlipped} (尾部未影响)`;
+          const blastPct = maxLen > 0 ? ((diffCount / maxLen) * 100).toFixed(1) : '0.0';
+          dom.avBlastRadius.textContent = `${blastPct}% (${diffCount}/${maxLen} B)`;
+          dom.avLenDrift.textContent = `${origB.length} B → ${partialBytes.length} B`;
+        } else {
+          dom.avalancheStats.classList.remove('show');
+        }
+
+        // Render decoded text with clean emerald prefix + truthful byte-run avalanche diff
+        if (firstDiffByte === -1 || state.flippedIndices.size === 0) {
+          const decodedText = textDecoder.decode(partialBytes);
+          dom.decodedOutputBox.innerHTML = `<span class="dec-ok">${escapeHtml(decodedText)}</span>${!isComplete ? '<span class="dec-cursor"></span>' : ''}`;
+        } else {
+          const goodSlice = partialBytes.slice(0, firstDiffByte);
+          const goodText = textDecoder.decode(goodSlice);
+          let html = `<span class="dec-ok">${escapeHtml(goodText)}</span><span class="dec-slip-marker">⚡ BIT-SLIP</span>`;
+
+          if (firstDiffByte >= partialBytes.length) {
+            html += `<span class="dec-bad">[EOF 提前截断，缺失 ${origB.length - partialBytes.length} B]</span>`;
+          } else {
+            // Group consecutive differing vs resynced bytes cleanly
+            let runStart = firstDiffByte;
+            let runIsDiff = (runStart >= origB.length || origB[runStart] !== partialBytes[runStart]);
+            for (let i = firstDiffByte + 1; i <= partialBytes.length; i++) {
+              const curDiff = i < partialBytes.length
+                ? (i >= origB.length || origB[i] !== partialBytes[i])
+                : !runIsDiff;
+              if (i === partialBytes.length || curDiff !== runIsDiff) {
+                const segText = textDecoder.decode(partialBytes.slice(runStart, i));
+                html += `<span class="${runIsDiff ? 'dec-bad' : 'dec-resync'}">${escapeHtml(segText)}</span>`;
+                runStart = i;
+                runIsDiff = curDiff;
+              }
+            }
+          }
+          if (!isComplete) html += '<span class="dec-cursor"></span>';
+          dom.decodedOutputBox.innerHTML = html;
+        }
+      }
+
+      function bytesEqual(a, b) {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      /* =========================================================================
+       * 16. FULL PIPELINE RECOMPUTATION (100% REAL ENCODE + DECODE)
+       * ========================================================================= */
+      function stopAllTimers() {
+        if (state.huffTimer) { clearInterval(state.huffTimer); state.huffTimer = null; }
+        if (state.lzTimer) { clearInterval(state.lzTimer); state.lzTimer = null; }
+        if (state.decTimer) { clearInterval(state.decTimer); state.decTimer = null; }
+        state.huffPlaying = false;
+        state.lzPlaying = false;
+        state.decPlaying = false;
+        dom.huffPlayBtn.textContent = '▶ 生长';
+        dom.lzPlayBtn.textContent = '▶ 慢放';
+        dom.decPlayBtn.textContent = '▶ 逐位解码';
+      }
+
+      function runTrueDecode(jumpToEnd = true) {
+        const bundle = getActiveEncodedBundle();
+        if (!bundle) return;
+        const workingPayload = getWorkingPayloadBits();
+        const maxOutCap = Math.max(state.symbols.length * 4 + 256, 1024);
+
+        let res;
+        if (state.activeCodec === 'huffman') {
+          res = decodePureHuffman(bundle.headerBits, workingPayload, state.mode, maxOutCap);
+        } else if (state.activeCodec === 'lz77') {
+          res = decodePureLZ77(bundle.headerBits, workingPayload, state.mode, maxOutCap);
+        } else {
+          res = decodeDeflate(bundle.headerBits, workingPayload, state.mode, maxOutCap);
+        }
+
+        state.decodedResult = res;
+        state.decodedBytes = symbolsToBytes(res.symbols, state.mode);
+        state.decodedCRC32 = crc32Bytes(state.decodedBytes);
+        state.decStep = jumpToEnd ? res.trace.length : 0;
+
+        renderBitstreamPanel();
+        renderDecoderPanel();
+        renderHuffmanCanvas();
+      }
+
+      function recomputeAll(autoAnimate = false) {
+        stopAllTimers();
+        state.flippedIndices.clear();
+        state.hoverSymKey = null;
+        state.hoverLzTokenIdx = null;
+        state.hoverSrcIdx = null;
+        state.huffZoom = 1;
+        state.huffPanX = 0;
+        state.huffPanY = 0;
+
+        const txt = state.text;
+        state.origBytes = textEncoder.encode(txt);
+        state.origCRC32 = crc32Bytes(state.origBytes);
+
+        if (state.mode === 'byte') {
+          state.symbols = Array.from(state.origBytes);
+        } else {
+          state.symbols = Array.from(txt).map((ch) => ch.codePointAt(0));
+        }
+
+        const uniqueSet = new Set(state.symbols);
+        const charCount = Array.from(txt).length;
+        dom.inputStats.textContent = `${charCount} chars · ${state.origBytes.length} UTF-8 B · ${uniqueSet.size} unique`;
+
+        // Run all 3 genuine codecs
+        state.huffEncoded = encodePureHuffman(state.symbols, state.mode);
+        state.lzEncoded = encodeLZ77(state.symbols, state.searchSize, state.lookaheadSize, state.mode);
+        state.deflateEncoded = encodeDeflate(state.symbols, state.lzEncoded, state.mode);
+
+        const activeTree = getCurrentHuffmanTree();
+        state.huffStep = autoAnimate ? 0 : Math.max(0, activeTree.steps.length - 1);
+
+        // Choose an interesting initial LZ77 token (first RLE match or first match if present!)
+        if (autoAnimate) {
+          state.lzStep = 0;
+        } else {
+          const rleIdx = state.lzEncoded.tokens.findIndex((t) => t.isRLE);
+          const matchIdx = state.lzEncoded.tokens.findIndex((t) => t.isMatch);
+          state.lzStep = rleIdx >= 0 ? rleIdx : (matchIdx >= 0 ? matchIdx : 0);
+        }
+
+        renderSourceRibbon();
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+        renderLZ77Rail();
+        renderLZ77Canvas();
+        renderBenchmarkCanvas();
+        runTrueDecode(!autoAnimate);
+
+        if (autoAnimate) {
+          startHuffmanPlay();
+          startLZPlay();
+          startDecPlay();
+        }
+      }
+
+      /* =========================================================================
+       * 17. ANIMATION CONTROLLERS (HUFFMAN / LZ77 / BIT-BY-BIT DECODER)
+       * ========================================================================= */
+      function startHuffmanPlay() {
+        const tree = getCurrentHuffmanTree();
+        if (!tree || tree.steps.length <= 1) return;
+        const maxStep = tree.steps.length - 1;
+        if (state.huffStep >= maxStep) state.huffStep = 0;
+        state.huffPlaying = true;
+        dom.huffPlayBtn.textContent = '⏸ 暂停';
+        const interval = tree.steps.length > 30 ? 110 : 260;
+        if (state.huffTimer) clearInterval(state.huffTimer);
+        state.huffTimer = setInterval(() => {
+          if (state.huffStep < maxStep) {
+            state.huffStep++;
+            AudioFX.playMergeMarimba(state.huffStep, maxStep);
+            renderHuffmanMetaAndTable();
+            renderHuffmanCanvas();
+          } else {
+            clearInterval(state.huffTimer);
+            state.huffTimer = null;
+            state.huffPlaying = false;
+            dom.huffPlayBtn.textContent = '▶ 生长';
+          }
+        }, interval);
+      }
+
+      function toggleHuffmanPlay() {
+        if (state.huffPlaying) {
+          clearInterval(state.huffTimer);
+          state.huffTimer = null;
+          state.huffPlaying = false;
+          dom.huffPlayBtn.textContent = '▶ 生长';
+        } else {
+          startHuffmanPlay();
+        }
+      }
+
+      function startLZPlay() {
+        const lz = state.lzEncoded;
+        if (!lz || lz.tokens.length <= 1) return;
+        const maxStep = lz.tokens.length - 1;
+        if (state.lzStep >= maxStep) state.lzStep = 0;
+        state.lzPlaying = true;
+        dom.lzPlayBtn.textContent = '⏸ 暂停';
+        const interval = lz.tokens.length > 60 ? 120 : 280;
+        if (state.lzTimer) clearInterval(state.lzTimer);
+        state.lzTimer = setInterval(() => {
+          if (state.lzStep < maxStep) {
+            state.lzStep++;
+            const tok = lz.tokens[state.lzStep];
+            AudioFX.playBitTick(tok && tok.isMatch ? 1 : 0);
+            renderLZ77Rail();
+            renderLZ77Canvas();
+          } else {
+            clearInterval(state.lzTimer);
+            state.lzTimer = null;
+            state.lzPlaying = false;
+            dom.lzPlayBtn.textContent = '▶ 慢放';
+          }
+        }, interval);
+      }
+
+      function toggleLZPlay() {
+        if (state.lzPlaying) {
+          clearInterval(state.lzTimer);
+          state.lzTimer = null;
+          state.lzPlaying = false;
+          dom.lzPlayBtn.textContent = '▶ 慢放';
+        } else {
+          startLZPlay();
+        }
+      }
+
+      function startDecPlay() {
+        if (!state.decodedResult || !state.decodedResult.trace.length) return;
+        const total = state.decodedResult.trace.length;
+        if (state.decStep >= total) state.decStep = 0;
+        state.decPlaying = true;
+        dom.decPlayBtn.textContent = '⏸ 暂停';
+        const interval = total > 80 ? 35 : 75;
+        if (state.decTimer) clearInterval(state.decTimer);
+        state.decTimer = setInterval(() => {
+          if (state.decStep < total) {
+            state.decStep++;
+            const tr = state.decodedResult.trace[state.decStep - 1];
+            AudioFX.playBitTick(tr && tr.kind === 'MATCH' ? 1 : 0);
+            renderBitstreamPanel();
+            renderDecoderPanel();
+            renderHuffmanCanvas();
+          } else {
+            clearInterval(state.decTimer);
+            state.decTimer = null;
+            state.decPlaying = false;
+            dom.decPlayBtn.textContent = '▶ 逐位解码';
+            if (state.decodedCRC32 === state.origCRC32 && bytesEqual(state.decodedBytes, state.origBytes)) {
+              AudioFX.playVerifyChord();
+            } else {
+              AudioFX.playFlipBuzz();
+            }
+          }
+        }, interval);
+      }
+
+      function toggleDecPlay() {
+        if (state.decPlaying) {
+          clearInterval(state.decTimer);
+          state.decTimer = null;
+          state.decPlaying = false;
+          dom.decPlayBtn.textContent = '▶ 逐位解码';
+        } else {
+          startDecPlay();
+        }
+      }
+
+      /* =========================================================================
+       * 18. EVENT WIRING & BIDIRECTIONAL INTERACTIVITY
+       * ========================================================================= */
+      // Preset chips
+      dom.presetRow.addEventListener('click', (e) => {
+        const chip = e.target.closest('.preset-chip');
+        if (!chip) return;
+        const key = chip.dataset.preset;
+        if (!PRESETS[key]) return;
+        state.preset = key;
+        state.text = PRESETS[key];
+        dom.sourceInput.value = state.text;
+        dom.presetRow.querySelectorAll('.preset-chip').forEach((c) => c.classList.toggle('active', c === chip));
+        recomputeAll(false);
+      });
+
+      dom.rerollNoiseBtn.addEventListener('click', () => {
+        noiseSeed = (noiseSeed * 1664525 + 1013904223) >>> 0;
+        PRESETS.noise = makeRandomNoise(76);
+        state.preset = 'noise';
+        state.text = PRESETS.noise;
+        dom.sourceInput.value = state.text;
+        dom.presetRow.querySelectorAll('.preset-chip').forEach((c) => c.classList.toggle('active', c.dataset.preset === 'noise'));
+        recomputeAll(false);
+      });
+
+      // Live text input
+      let inputDebounce = null;
+      dom.sourceInput.addEventListener('input', () => {
+        state.text = dom.sourceInput.value;
+        dom.presetRow.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
+        clearTimeout(inputDebounce);
+        inputDebounce = setTimeout(() => recomputeAll(false), 60);
+      });
+
+      // Byte vs Char mode
+      dom.modeByteBtn.addEventListener('click', () => {
+        if (state.mode === 'byte') return;
+        state.mode = 'byte';
+        dom.modeByteBtn.classList.add('active');
+        dom.modeCharBtn.classList.remove('active');
+        recomputeAll(false);
+      });
+      dom.modeCharBtn.addEventListener('click', () => {
+        if (state.mode === 'char') return;
+        state.mode = 'char';
+        dom.modeCharBtn.classList.add('active');
+        dom.modeByteBtn.classList.remove('active');
+        recomputeAll(false);
+      });
+
+      // Sound toggle (muted by default)
+      dom.soundToggleBtn.addEventListener('click', () => {
+        const next = !AudioFX.isEnabled();
+        AudioFX.setEnabled(next);
+        dom.soundToggleBtn.setAttribute('aria-pressed', String(next));
+        dom.soundToggleBtn.textContent = next ? '🔊 音效: 开启' : '🔇 音效: 静音';
+        if (next) AudioFX.playVerifyChord();
+      });
+
+      // Replay full pipeline demo
+      dom.replayAllBtn.addEventListener('click', () => {
+        recomputeAll(true);
+      });
+
+      // Huffman tree view switcher
+      dom.huffViewRawBtn.addEventListener('click', () => {
+        state.huffTreeView = 'raw';
+        dom.huffViewRawBtn.classList.add('active');
+        dom.huffViewDeflateBtn.classList.remove('active');
+        state.hoverSymKey = null;
+        const tree = getCurrentHuffmanTree();
+        state.huffStep = tree ? Math.max(0, tree.steps.length - 1) : 0;
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+        renderSourceRibbon();
+        renderBitstreamPanel();
+      });
+      dom.huffViewDeflateBtn.addEventListener('click', () => {
+        state.huffTreeView = 'deflate';
+        dom.huffViewDeflateBtn.classList.add('active');
+        dom.huffViewRawBtn.classList.remove('active');
+        state.hoverSymKey = null;
+        const tree = getCurrentHuffmanTree();
+        state.huffStep = tree ? Math.max(0, tree.steps.length - 1) : 0;
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+        renderSourceRibbon();
+        renderBitstreamPanel();
+      });
+
+      // Huffman step controls
+      dom.huffResetBtn.addEventListener('click', () => {
+        if (state.huffPlaying) toggleHuffmanPlay();
+        state.huffStep = 0;
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+      });
+      dom.huffPrevBtn.addEventListener('click', () => {
+        if (state.huffPlaying) toggleHuffmanPlay();
+        state.huffStep = Math.max(0, state.huffStep - 1);
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+      });
+      dom.huffPlayBtn.addEventListener('click', toggleHuffmanPlay);
+      dom.huffNextBtn.addEventListener('click', () => {
+        if (state.huffPlaying) toggleHuffmanPlay();
+        const tree = getCurrentHuffmanTree();
+        if (!tree) return;
+        const maxS = Math.max(0, tree.steps.length - 1);
+        if (state.huffStep < maxS) {
+          state.huffStep++;
+          AudioFX.playMergeMarimba(state.huffStep, maxS);
+        }
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+      });
+      dom.huffEndBtn.addEventListener('click', () => {
+        if (state.huffPlaying) toggleHuffmanPlay();
+        const tree = getCurrentHuffmanTree();
+        state.huffStep = tree ? Math.max(0, tree.steps.length - 1) : 0;
+        renderHuffmanMetaAndTable();
+        renderHuffmanCanvas();
+      });
+
+      // Huffman zoom/pan controls
+      dom.huffZoomInBtn.addEventListener('click', () => {
+        state.huffZoom = Math.min(2.6, state.huffZoom * 1.25);
+        renderHuffmanCanvas();
+      });
+      dom.huffZoomOutBtn.addEventListener('click', () => {
+        state.huffZoom = Math.max(0.55, state.huffZoom / 1.25);
+        renderHuffmanCanvas();
+      });
+      dom.huffFitBtn.addEventListener('click', () => {
+        state.huffZoom = 1;
+        state.huffPanX = 0;
+        state.huffPanY = 0;
+        renderHuffmanCanvas();
+      });
+
+      // Huffman Canvas mouse hover & drag pan
+      let huffDragging = false, huffDragX = 0, huffDragY = 0;
+      dom.huffCanvas.addEventListener('mousedown', (e) => {
+        huffDragging = true;
+        huffDragX = e.clientX;
+        huffDragY = e.clientY;
+      });
+      window.addEventListener('mouseup', () => { huffDragging = false; });
+      dom.huffCanvas.addEventListener('mousemove', (e) => {
+        const rect = dom.huffCanvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+
+        if (huffDragging) {
+          state.huffPanX += e.clientX - huffDragX;
+          state.huffPanY += e.clientY - huffDragY;
+          huffDragX = e.clientX;
+          huffDragY = e.clientY;
+          renderHuffmanCanvas();
+          return;
+        }
+
+        let found = null;
+        let bestD = Infinity;
+        for (const hn of huffHitNodes) {
+          const d = Math.hypot(mx - hn.screenX, my - hn.screenY);
+          if (d <= hn.r + 4 && d < bestD) { bestD = d; found = hn; }
+        }
+
+        if (found) {
+          dom.huffCanvas.style.cursor = 'pointer';
+          const n = found.node;
+          const tree = getCurrentHuffmanTree();
+          const p = tree && tree.totalSymbols > 0 ? (n.freq / tree.totalSymbols) : 0;
+          if (n.isLeaf) {
+            if (state.hoverSymKey !== n.key) {
+              state.hoverSymKey = n.key;
+              renderHuffmanCanvas();
+              renderSourceRibbon();
+              renderBitstreamPanel();
+              highlightCodebookRow(n.key);
+            }
+            dom.huffHud.innerHTML = `
+              <div class="hud-title">叶节点: ${escapeHtml(n.label)}</div>
+              <div>频次: <strong>${n.freq}</strong> · 概率 p = <strong>${(p * 100).toFixed(2)}%</strong></div>
+              <div>自信息 −log₂(p) = <strong>${p > 0 ? (-Math.log2(p)).toFixed(2) : '0.00'} bits</strong></div>
+              <div>无前缀码: <strong style="color:#fde68a;">${escapeHtml(n.code)}</strong> (${n.code.length} bits)</div>
+            `;
+          } else {
+            dom.huffHud.innerHTML = `
+              <div class="hud-title">合并内部节点</div>
+              <div>子树总频次: <strong>${n.freq}</strong> (${(p * 100).toFixed(1)}%)</div>
+              <div>左分支(0): ${n.left ? n.left.freq : '—'} · 右分支(1): ${n.right ? n.right.freq : '—'}</div>
+            `;
+          }
+          dom.huffHud.style.display = 'block';
+          dom.huffHud.style.left = Math.min(rect.width - 230, Math.max(8, mx + 12)) + 'px';
+          dom.huffHud.style.top = Math.min(rect.height - 96, Math.max(8, my - 12)) + 'px';
+        } else {
+          dom.huffCanvas.style.cursor = 'grab';
+          dom.huffHud.style.display = 'none';
+          if (state.hoverSymKey !== null) {
+            state.hoverSymKey = null;
+            renderHuffmanCanvas();
+            renderSourceRibbon();
+            renderBitstreamPanel();
+            highlightCodebookRow(null);
+          }
+        }
+      });
+      dom.huffCanvas.addEventListener('mouseleave', () => {
+        dom.huffHud.style.display = 'none';
+        if (state.hoverSymKey !== null) {
+          state.hoverSymKey = null;
+          renderHuffmanCanvas();
+          renderSourceRibbon();
+          renderBitstreamPanel();
+          highlightCodebookRow(null);
+        }
+      });
+
+      function highlightCodebookRow(key) {
+        dom.codebookBody.querySelectorAll('tr').forEach((tr) => {
+          tr.classList.toggle('hl', key !== null && tr.dataset.key === String(key));
+        });
+      }
+
+      // Codebook table hover linkage
+      dom.codebookBody.addEventListener('mouseover', (e) => {
+        const tr = e.target.closest('tr');
+        if (!tr) return;
+        const rawKey = tr.dataset.key;
+        const parsedKey = state.huffTreeView === 'raw' ? Number(rawKey) : rawKey;
+        if (state.hoverSymKey !== parsedKey) {
+          state.hoverSymKey = parsedKey;
+          highlightCodebookRow(parsedKey);
+          renderHuffmanCanvas();
+          renderSourceRibbon();
+          renderBitstreamPanel();
+        }
+      });
+      dom.codebookBody.addEventListener('mouseleave', () => {
+        if (state.hoverSymKey !== null) {
+          state.hoverSymKey = null;
+          highlightCodebookRow(null);
+          renderHuffmanCanvas();
+          renderSourceRibbon();
+          renderBitstreamPanel();
+        }
+      });
+
+      // LZ77 Sliders
+      dom.searchWinSlider.addEventListener('input', () => {
+        state.searchSize = Number(dom.searchWinSlider.value);
+        dom.searchWinVal.textContent = String(state.searchSize);
+        recomputeAll(false);
+      });
+      dom.lookaheadSlider.addEventListener('input', () => {
+        state.lookaheadSize = Number(dom.lookaheadSlider.value);
+        dom.lookaheadVal.textContent = String(state.lookaheadSize);
+        recomputeAll(false);
+      });
+
+      // LZ77 playback controls
+      dom.lzResetBtn.addEventListener('click', () => {
+        if (state.lzPlaying) toggleLZPlay();
+        state.lzStep = 0;
+        renderLZ77Rail();
+        renderLZ77Canvas();
+      });
+      dom.lzPrevBtn.addEventListener('click', () => {
+        if (state.lzPlaying) toggleLZPlay();
+        state.lzStep = Math.max(0, state.lzStep - 1);
+        renderLZ77Rail();
+        renderLZ77Canvas();
+      });
+      dom.lzPlayBtn.addEventListener('click', toggleLZPlay);
+      dom.lzNextBtn.addEventListener('click', () => {
+        if (state.lzPlaying) toggleLZPlay();
+        if (!state.lzEncoded) return;
+        state.lzStep = Math.min(state.lzEncoded.tokens.length - 1, state.lzStep + 1);
+        AudioFX.playBitTick(1);
+        renderLZ77Rail();
+        renderLZ77Canvas();
+      });
+      dom.lzEndBtn.addEventListener('click', () => {
+        if (state.lzPlaying) toggleLZPlay();
+        if (!state.lzEncoded) return;
+        state.lzStep = Math.max(0, state.lzEncoded.tokens.length - 1);
+        renderLZ77Rail();
+        renderLZ77Canvas();
+      });
+
+      // LZ77 Token Rail hover & click
+      dom.lzTokenRail.addEventListener('mouseover', (e) => {
+        const btn = e.target.closest('.lz-tok');
+        if (!btn) return;
+        const idx = Number(btn.dataset.tokIdx);
+        if (state.hoverLzTokenIdx !== idx) {
+          state.hoverLzTokenIdx = idx;
+          renderLZ77Canvas();
+          renderSourceRibbon();
+        }
+      });
+      dom.lzTokenRail.addEventListener('mouseleave', () => {
+        if (state.hoverLzTokenIdx !== null) {
+          state.hoverLzTokenIdx = null;
+          renderLZ77Canvas();
+          renderSourceRibbon();
+        }
+      });
+      dom.lzTokenRail.addEventListener('click', (e) => {
+        const btn = e.target.closest('.lz-tok');
+        if (!btn) return;
+        if (state.lzPlaying) toggleLZPlay();
+        state.lzStep = Number(btn.dataset.tokIdx);
+        AudioFX.playBitTick(1);
+        renderLZ77Rail();
+        renderLZ77Canvas();
+      });
+
+      // LZ77 Canvas hover & click arch trace
+      dom.lzCanvas.addEventListener('mousemove', (e) => {
+        const rect = dom.lzCanvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+
+        let hit = null;
+        for (let i = lzArchHitZones.length - 1; i >= 0; i--) {
+          const z = lzArchHitZones[i];
+          if (mx >= z.x1 && mx <= z.x2 && my >= z.yTop && my <= z.yBot) {
+            hit = z;
+            break;
+          }
+        }
+
+        if (hit && state.lzEncoded) {
+          dom.lzCanvas.style.cursor = 'pointer';
+          const tok = state.lzEncoded.tokens[hit.tokIdx];
+          if (state.hoverLzTokenIdx !== hit.tokIdx) {
+            state.hoverLzTokenIdx = hit.tokIdx;
+            renderLZ77Canvas();
+            renderLZ77Rail();
+            renderSourceRibbon();
+          }
+          const matchedSub = state.symbols.slice(tok.pos, tok.pos + tok.length).map((s) => formatSymbol(s, state.mode)).join('');
+          const srcRange = `[${tok.pos - tok.offset}..${tok.pos - tok.offset + tok.length})`;
+          dom.lzHud.innerHTML = `
+            <div class="hud-title">LZ77 匹配弧线 #${tok.index} · (${tok.offset}, ${tok.length}, ${tok.hasNext ? escapeHtml(formatSymbol(tok.nextSym, state.mode)) : '∅'})</div>
+            <div>历史溯源区间: <strong>${srcRange}</strong> → 当前位 [${tok.pos}..${tok.pos + tok.length})</div>
+            <div>还原片段: <strong style="color:#fde68a;">"${escapeHtml(matchedSub)}"</strong></div>
+            ${tok.isRLE ? '<div style="color:#fdba74;font-weight:700;">⚡ 自重叠 RLE (offset &lt; length)：解码时逐字回环拷贝</div>' : ''}
+          `;
+          dom.lzHud.style.display = 'block';
+          dom.lzHud.style.left = Math.min(rect.width - 265, Math.max(8, mx + 12)) + 'px';
+          dom.lzHud.style.top = Math.min(rect.height - 96, Math.max(8, my - 12)) + 'px';
+        } else {
+          dom.lzCanvas.style.cursor = 'default';
+          dom.lzHud.style.display = 'none';
+          if (state.hoverLzTokenIdx !== null) {
+            state.hoverLzTokenIdx = null;
+            renderLZ77Canvas();
+            renderLZ77Rail();
+            renderSourceRibbon();
+          }
+        }
+      });
+      dom.lzCanvas.addEventListener('mouseleave', () => {
+        dom.lzHud.style.display = 'none';
+        if (state.hoverLzTokenIdx !== null) {
+          state.hoverLzTokenIdx = null;
+          renderLZ77Canvas();
+          renderLZ77Rail();
+          renderSourceRibbon();
+        }
+      });
+      dom.lzCanvas.addEventListener('click', (e) => {
+        const rect = dom.lzCanvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        for (let i = lzArchHitZones.length - 1; i >= 0; i--) {
+          const z = lzArchHitZones[i];
+          if (mx >= z.x1 && mx <= z.x2 && my >= z.yTop && my <= z.yBot) {
+            if (state.lzPlaying) toggleLZPlay();
+            state.lzStep = z.tokIdx;
+            renderLZ77Rail();
+            renderLZ77Canvas();
+            break;
+          }
+        }
+      });
+
+      // Benchmark Canvas Hover HUD
+      dom.benchCanvas.addEventListener('mousemove', (e) => {
+        const rect = dom.benchCanvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const hit = benchBarZones.find((z) => my >= z.y1 && my <= z.y2);
+        if (hit) {
+          const r = hit.row;
+          dom.benchHud.innerHTML = `
+            <div class="hud-title">${escapeHtml(r.label)}</div>
+            <div>净载荷: <strong>${r.payload.toFixed(1)} bits</strong> · 自包含表头: <strong>${r.header} bits</strong></div>
+            <div>总计: <strong>${r.total.toFixed(1)} bits (${(r.total / 8).toFixed(2)} B)</strong></div>
+          `;
+          dom.benchHud.style.display = 'block';
+          dom.benchHud.style.left = Math.min(rect.width - 240, Math.max(8, mx + 12)) + 'px';
+          dom.benchHud.style.top = Math.min(rect.height - 76, Math.max(8, my - 10)) + 'px';
+        } else {
+          dom.benchHud.style.display = 'none';
+        }
+      });
+      dom.benchCanvas.addEventListener('mouseleave', () => {
+        dom.benchHud.style.display = 'none';
+      });
+
+      // Source Ribbon reverse hover linkage
+      dom.sourceRibbon.addEventListener('mouseover', (e) => {
+        const cell = e.target.closest('.src-cell');
+        if (!cell) return;
+        const idx = Number(cell.dataset.idx);
+        const sym = state.symbols[idx];
+        if (state.huffTreeView === 'raw') {
+          state.hoverSymKey = sym;
+          highlightCodebookRow(sym);
+        }
+        if (state.lzEncoded) {
+          const tokIdx = state.lzEncoded.tokens.findIndex((t) => idx >= t.pos && idx < t.pos + t.consumed);
+          if (tokIdx >= 0) state.hoverLzTokenIdx = tokIdx;
+        }
+        renderHuffmanCanvas();
+        renderLZ77Canvas();
+        renderLZ77Rail();
+        renderBitstreamPanel();
+      });
+      dom.sourceRibbon.addEventListener('mouseleave', () => {
+        state.hoverSymKey = null;
+        state.hoverLzTokenIdx = null;
+        highlightCodebookRow(null);
+        renderHuffmanCanvas();
+        renderLZ77Canvas();
+        renderLZ77Rail();
+        renderBitstreamPanel();
+      });
+
+      // Active Codec switcher for Bitstream & Verifier
+      function setActiveCodec(codec) {
+        if (state.activeCodec === codec) return;
+        if (state.decPlaying) toggleDecPlay();
+        state.activeCodec = codec;
+        state.flippedIndices.clear();
+        dom.codecDeflateBtn.classList.toggle('active', codec === 'deflate');
+        dom.codecHuffBtn.classList.toggle('active', codec === 'huffman');
+        dom.codecLzBtn.classList.toggle('active', codec === 'lz77');
+        runTrueDecode(true);
+      }
+      dom.codecDeflateBtn.addEventListener('click', () => setActiveCodec('deflate'));
+      dom.codecHuffBtn.addEventListener('click', () => setActiveCodec('huffman'));
+      dom.codecLzBtn.addEventListener('click', () => setActiveCodec('lz77'));
+
+      // 1-Bit Flip Avalanche Controls
+      dom.bitGrid.addEventListener('click', (e) => {
+        const btn = e.target.closest('.bit-btn');
+        if (!btn) return;
+        const idx = Number(btn.dataset.bitIdx);
+        if (state.flippedIndices.has(idx)) {
+          state.flippedIndices.delete(idx);
+        } else {
+          state.flippedIndices.add(idx);
+        }
+        if (state.decPlaying) toggleDecPlay();
+        runTrueDecode(true);
+        if (state.flippedIndices.size > 0) AudioFX.playFlipBuzz();
+        else AudioFX.playVerifyChord();
+      });
+
+      dom.flipRandomBitBtn.addEventListener('click', () => {
+        const bundle = getActiveEncodedBundle();
+        if (!bundle || !bundle.payloadBits.length) return;
+        const maxOutCap = Math.max(state.symbols.length * 4 + 256, 1024);
+        const startPos = Math.floor(bundle.payloadBits.length * 0.05);
+        const endPos = Math.max(startPos + 1, Math.floor(bundle.payloadBits.length * 0.48));
+        const span = Math.max(1, endPos - startPos);
+
+        let bestIdx = startPos + Math.floor(Math.random() * span);
+        let bestScore = -1;
+        const trials = Math.min(20, span);
+
+        for (let t = 0; t < trials; t++) {
+          const cand = startPos + Math.floor(Math.random() * span);
+          const testBits = bundle.payloadBits.slice();
+          testBits[cand] ^= 1;
+          let res;
+          if (state.activeCodec === 'huffman') res = decodePureHuffman(bundle.headerBits, testBits, state.mode, maxOutCap);
+          else if (state.activeCodec === 'lz77') res = decodePureLZ77(bundle.headerBits, testBits, state.mode, maxOutCap);
+          else res = decodeDeflate(bundle.headerBits, testBits, state.mode, maxOutCap);
+
+          const decB = symbolsToBytes(res.symbols, state.mode);
+          const maxL = Math.max(state.origBytes.length, decB.length);
+          let diffs = 0;
+          for (let i = 0; i < maxL; i++) {
+            if (i >= state.origBytes.length || i >= decB.length || state.origBytes[i] !== decB[i]) diffs++;
+          }
+          if (diffs > bestScore) {
+            bestScore = diffs;
+            bestIdx = cand;
+            if (diffs >= Math.max(16, Math.floor(state.origBytes.length * 0.4))) break;
+          }
+        }
+
+        state.flippedIndices.clear();
+        state.flippedIndices.add(bestIdx);
+        if (state.decPlaying) toggleDecPlay();
+        runTrueDecode(true);
+        const flippedEl = dom.bitGrid.querySelector('.bit-btn.flipped');
+        if (flippedEl) flippedEl.scrollIntoView({ block: 'nearest' });
+        AudioFX.playFlipBuzz();
+      });
+
+      dom.restoreBitsBtn.addEventListener('click', () => {
+        state.flippedIndices.clear();
+        if (state.decPlaying) toggleDecPlay();
+        runTrueDecode(true);
+        AudioFX.playVerifyChord();
+      });
+
+      // Decoder step controls
+      dom.decResetBtn.addEventListener('click', () => {
+        if (state.decPlaying) toggleDecPlay();
+        state.decStep = 0;
+        renderBitstreamPanel();
+        renderDecoderPanel();
+        renderHuffmanCanvas();
+      });
+      dom.decPlayBtn.addEventListener('click', toggleDecPlay);
+      dom.decStepBtn.addEventListener('click', () => {
+        if (state.decPlaying) toggleDecPlay();
+        if (!state.decodedResult) return;
+        if (state.decStep < state.decodedResult.trace.length) {
+          state.decStep++;
+          AudioFX.playBitTick(1);
+        }
+        renderBitstreamPanel();
+        renderDecoderPanel();
+        renderHuffmanCanvas();
+      });
+      dom.decEndBtn.addEventListener('click', () => {
+        if (state.decPlaying) toggleDecPlay();
+        if (!state.decodedResult) return;
+        state.decStep = state.decodedResult.trace.length;
+        renderBitstreamPanel();
+        renderDecoderPanel();
+        renderHuffmanCanvas();
+        if (state.decodedCRC32 === state.origCRC32 && bytesEqual(state.decodedBytes, state.origBytes)) {
+          AudioFX.playVerifyChord();
+        }
+      });
+
+      // Responsive Canvas ResizeObserver
+      const ro = new ResizeObserver(() => {
+        renderHuffmanCanvas();
+        renderLZ77Canvas();
+        renderBenchmarkCanvas();
+      });
+      ro.observe(dom.huffStage);
+      ro.observe(dom.lzStage);
+      ro.observe(dom.benchStage);
+
+      // Boot Workstation
+      dom.sourceInput.value = state.text;
+      recomputeAll(false);
+    })();
+  </script>
+</body>
+</html>

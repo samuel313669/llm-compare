@@ -1,0 +1,4365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>一致性哈希环与数据分片迁移观测沙盒 · Consistent Hash Ring</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg-void: #050812;
+    --bg-deep: #090f1f;
+    --bg-panel: rgba(11, 18, 34, 0.9);
+    --bg-card: rgba(15, 24, 46, 0.84);
+    --bg-card-hover: rgba(22, 34, 62, 0.92);
+    --bg-elevated: rgba(20, 31, 56, 0.94);
+    --border-subtle: rgba(100, 155, 235, 0.16);
+    --border-bright: rgba(56, 189, 248, 0.36);
+    --text-primary: #eef4ff;
+    --text-secondary: #9fb2d4;
+    --text-muted: #6c81a8;
+    --accent-cyan: #22d3ee;
+    --accent-emerald: #34d399;
+    --accent-gold: #fbbf24;
+    --accent-amber: #f59e0b;
+    --accent-crimson: #f43f5e;
+    --accent-violet: #a78bfa;
+    --accent-sky: #38bdf8;
+    --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --scrollbar-thumb: rgba(96, 145, 220, 0.42);
+    --scrollbar-track: rgba(9, 15, 31, 0.55);
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    background: var(--bg-void);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  canvas {
+    display: block;
+  }
+
+  button, input {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--accent-cyan);
+    outline-offset: 2px;
+  }
+
+  .tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Main Mission-Control Grid Shell */
+  .app-shell {
+    display: grid;
+    grid-template-rows: 52px minmax(0, 1fr) 174px;
+    grid-template-columns: minmax(560px, 1fr) 486px;
+    grid-template-areas:
+      "topbar topbar"
+      "stage  sidebar"
+      "dock   dock";
+    inline-size: 100%;
+    block-size: 100dvh;
+    min-block-size: 740px;
+    background:
+      radial-gradient(circle at 32% 45%, rgba(28, 60, 118, 0.24), transparent 52%),
+      radial-gradient(circle at 86% 18%, rgba(88, 45, 140, 0.14), transparent 44%),
+      linear-gradient(180deg, #060a16 0%, #050812 100%);
+    overflow: clip;
+  }
+
+  /* Top Command Header */
+  .topbar {
+    grid-area: topbar;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-inline: 14px;
+    background: rgba(8, 13, 27, 0.94);
+    border-block-end: 1px solid var(--border-subtle);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    z-index: 10;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-inline-size: 0;
+  }
+
+  .brand-emblem {
+    inline-size: 30px;
+    block-size: 30px;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, #22d3ee, #34d399, #a78bfa, #fb7185, #fbbf24, #22d3ee);
+    padding: 2.5px;
+    flex: 0 0 auto;
+    box-shadow: 0 0 14px rgba(34, 211, 238, 0.42);
+    display: grid;
+    place-items: center;
+  }
+
+  .brand-emblem-inner {
+    inline-size: 100%;
+    block-size: 100%;
+    border-radius: 50%;
+    background: #070d1d;
+    display: grid;
+    place-items: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--accent-cyan);
+  }
+
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+  }
+
+  .brand-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #f4f8ff;
+    white-space: nowrap;
+  }
+
+  .brand-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+
+  .action-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: nowrap;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: rgba(18, 29, 54, 0.86);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: rgba(29, 46, 82, 0.95);
+    border-color: var(--border-bright);
+    transform: translateY(-0.5px);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  .btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .btn-scale {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(6, 182, 212, 0.24));
+    border-color: rgba(52, 211, 153, 0.52);
+    color: #b8ffea;
+    box-shadow: 0 0 14px rgba(16, 185, 129, 0.16);
+  }
+
+  .btn-scale:hover:not(:disabled) {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.36), rgba(6, 182, 212, 0.34));
+    border-color: rgba(52, 211, 153, 0.85);
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.3);
+  }
+
+  .btn-fail {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.22), rgba(225, 29, 72, 0.16));
+    border-color: rgba(244, 63, 94, 0.52);
+    color: #ffc5d0;
+  }
+
+  .btn-fail:hover:not(:disabled) {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.34), rgba(225, 29, 72, 0.28));
+    border-color: rgba(244, 63, 94, 0.85);
+    box-shadow: 0 0 16px rgba(244, 63, 94, 0.26);
+  }
+
+  .btn-zipf {
+    border-color: rgba(251, 146, 60, 0.38);
+    color: #fed7aa;
+  }
+
+  .btn-zipf.active {
+    background: linear-gradient(135deg, rgba(249, 115, 22, 0.36), rgba(239, 68, 68, 0.3));
+    border-color: #fb923c;
+    color: #fff3e0;
+    box-shadow: 0 0 16px rgba(249, 115, 22, 0.38);
+  }
+
+  .btn-bounded {
+    border-color: rgba(56, 189, 248, 0.38);
+    color: #bae6fd;
+  }
+
+  .btn-bounded.active {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.36), rgba(45, 212, 191, 0.3));
+    border-color: #38bdf8;
+    color: #e0f7ff;
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.36);
+  }
+
+  .btn-audio.active {
+    background: rgba(167, 139, 250, 0.26);
+    border-color: rgba(167, 139, 250, 0.72);
+    color: #ede9fe;
+  }
+
+  .btn-ghost {
+    background: rgba(14, 22, 42, 0.7);
+    color: var(--text-secondary);
+  }
+
+  .divider-v {
+    inline-size: 1px;
+    block-size: 22px;
+    background: var(--border-subtle);
+    margin-inline: 2px;
+  }
+
+  /* Left Stage: Astrolabe Observatory */
+  .stage-panel {
+    grid-area: stage;
+    display: grid;
+    grid-template-rows: 46px minmax(0, 1fr);
+    min-inline-size: 0;
+    min-block-size: 0;
+    border-inline-end: 1px solid var(--border-subtle);
+    position: relative;
+  }
+
+  /* Parameter Control Ribbon */
+  .param-ribbon {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-inline: 10px;
+    background: rgba(10, 16, 31, 0.88);
+    border-block-end: 1px solid var(--border-subtle);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .btn-ico {
+    inline-size: 13px;
+    block-size: 13px;
+    flex: 0 0 auto;
+    display: inline-block;
+  }
+
+  .param-ribbon::-webkit-scrollbar {
+    display: none;
+  }
+
+  .param-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+  }
+
+  .param-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    background: rgba(6, 10, 22, 0.88);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 3px 7px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+
+  .seg-btn:hover {
+    color: var(--text-primary);
+    background: rgba(56, 189, 248, 0.1);
+  }
+
+  .seg-btn.active {
+    background: linear-gradient(135deg, rgba(34, 211, 238, 0.28), rgba(59, 130, 246, 0.28));
+    color: #e0f7ff;
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+  }
+
+  .vnode-control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 180px;
+    min-inline-size: 170px;
+  }
+
+  .vnode-value-pill {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--accent-gold);
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    padding: 1px 6px;
+    border-radius: 999px;
+    min-inline-size: 38px;
+    text-align: center;
+  }
+
+  /* Modern Web Guidance Brand-Consistent Range Slider */
+  input[type="range"].ring-slider {
+    --slider-track-size: 5px;
+    --slider-thumb-size: 15px;
+    --slider-track-radius: 999px;
+    --slider-thumb-radius: 50%;
+    --slider-track-color: rgba(71, 98, 148, 0.55);
+    --slider-fill-color: #fbbf24;
+    --slider-thumb-color: #fef08a;
+    --attr-min: 1;
+    --attr-max: 200;
+    --control-value: 32;
+    --slider-progress: calc(
+      (var(--control-value) - var(--attr-min)) /
+      (var(--attr-max) - var(--attr-min)) * 100%
+    );
+
+    appearance: none;
+    inline-size: 100%;
+    min-inline-size: 62px;
+    block-size: 24px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type="range"].ring-slider::-webkit-slider-runnable-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: linear-gradient(
+      to right,
+      var(--slider-fill-color) var(--slider-progress),
+      var(--slider-track-color) var(--slider-progress)
+    );
+  }
+
+  input[type="range"].ring-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+    border: 2px solid #92400e;
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+    box-shadow: 0 0 10px rgba(251, 191, 36, 0.72);
+  }
+
+  input[type="range"].ring-slider::-moz-range-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-track-color);
+  }
+
+  input[type="range"].ring-slider::-moz-range-progress {
+    block-size: var(--slider-track-size);
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-fill-color);
+  }
+
+  input[type="range"].ring-slider::-moz-range-thumb {
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    border: 2px solid #92400e;
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+    box-shadow: 0 0 10px rgba(251, 191, 36, 0.72);
+  }
+
+  input[type="range"].ring-slider:focus-visible {
+    outline: 2px solid var(--accent-gold);
+    outline-offset: 2px;
+  }
+
+  .vnode-presets {
+    display: inline-flex;
+    gap: 3px;
+  }
+
+  .mini-chip {
+    border: 1px solid var(--border-subtle);
+    background: rgba(12, 20, 40, 0.85);
+    color: var(--text-secondary);
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .mini-chip:hover {
+    border-color: var(--accent-gold);
+    color: #fef3c7;
+  }
+
+  .mini-chip.active {
+    background: rgba(251, 191, 36, 0.2);
+    border-color: rgba(251, 191, 36, 0.65);
+    color: #fde68a;
+  }
+
+  /* Astrolabe Canvas Stage */
+  .canvas-stage {
+    position: relative;
+    inline-size: 100%;
+    block-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: clip;
+    user-select: none;
+  }
+
+  #ringCanvas {
+    inline-size: 100%;
+    block-size: 100%;
+    cursor: grab;
+  }
+
+  #ringCanvas.dragging {
+    cursor: grabbing;
+  }
+
+  /* Floating Top-Left Astrolabe HUD */
+  .hud-top-left {
+    position: absolute;
+    inset-block-start: 10px;
+    inset-inline-start: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+    max-inline-size: 310px;
+  }
+
+  .hud-pill {
+    background: rgba(8, 14, 29, 0.82);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  }
+
+  .hud-stat-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .hud-stat strong {
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+  }
+
+  .hud-banner {
+    background: rgba(14, 22, 43, 0.9);
+    border: 1px solid rgba(251, 191, 36, 0.42);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 11.5px;
+    color: #fef3c7;
+    box-shadow: 0 0 18px rgba(251, 191, 36, 0.14);
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+
+  .hud-banner.danger {
+    border-color: rgba(244, 63, 94, 0.65);
+    color: #ffe4e6;
+    box-shadow: 0 0 18px rgba(244, 63, 94, 0.24);
+  }
+
+  .hud-banner.spill {
+    border-color: rgba(56, 189, 248, 0.62);
+    color: #e0f2fe;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+  }
+
+  /* Floating Top-Right Legend */
+  .hud-top-right {
+    position: absolute;
+    inset-block-start: 10px;
+    inset-inline-end: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    pointer-events: none;
+  }
+
+  .legend-card {
+    background: rgba(8, 14, 29, 0.78);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+  }
+
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-swatch {
+    inline-size: 10px;
+    block-size: 3px;
+    border-radius: 2px;
+  }
+
+  /* Floating Bottom-Left Custom Key Probe Dock */
+  .probe-dock {
+    position: absolute;
+    inset-block-end: 10px;
+    inset-inline-start: 12px;
+    inset-inline-end: 126px;
+    max-inline-size: 620px;
+    background: rgba(9, 15, 31, 0.88);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  .probe-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .probe-tag {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent-gold);
+    white-space: nowrap;
+  }
+
+  .probe-input {
+    flex: 1 1 150px;
+    min-inline-size: 110px;
+    background: rgba(5, 9, 20, 0.92);
+    border: 1px solid rgba(100, 155, 235, 0.28);
+    border-radius: 5px;
+    padding: 3.5px 8px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: #fff;
+  }
+
+  .probe-input:focus {
+    border-color: var(--accent-gold);
+  }
+
+  .probe-readout {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+  }
+
+  .probe-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(18, 30, 56, 0.9);
+    border: 1px solid rgba(100, 155, 235, 0.22);
+    color: var(--text-primary);
+  }
+
+  .node-dot {
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    flex: 0 0 auto;
+  }
+
+  /* Floating Bottom-Right Zoom Controls */
+  .zoom-controls {
+    position: absolute;
+    inset-block-end: 10px;
+    inset-inline-end: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .zoom-btn-group {
+    display: inline-flex;
+    background: rgba(9, 15, 31, 0.88);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .zoom-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    padding: 5px 9px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    border-inline-end: 1px solid var(--border-subtle);
+  }
+
+  .zoom-btn:last-child {
+    border-inline-end: 0;
+  }
+
+  .zoom-btn:hover {
+    background: rgba(56, 189, 248, 0.16);
+  }
+
+  .zoom-hint {
+    font-size: 10px;
+    color: var(--text-muted);
+    background: rgba(7, 12, 24, 0.72);
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  /* Floating Sector Hover Tooltip */
+  .sector-tooltip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 20;
+    min-inline-size: 224px;
+    max-inline-size: 270px;
+    background: rgba(7, 12, 26, 0.95);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    font-size: 11.5px;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.1s ease, transform 0.1s ease;
+  }
+
+  .sector-tooltip.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .tt-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-block-end: 5px;
+    padding-block-end: 4px;
+    border-block-end: 1px solid var(--border-subtle);
+    font-weight: 700;
+  }
+
+  .tt-grid {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    font-size: 11px;
+  }
+
+  .tt-k {
+    color: var(--text-muted);
+  }
+
+  .tt-v {
+    text-align: end;
+    font-family: var(--font-mono);
+    color: var(--text-primary);
+  }
+
+  /* Right Sidebar: 3-Way Comparison Arena + Node Roster */
+  .sidebar-panel {
+    grid-area: sidebar;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px 10px;
+    background: rgba(8, 13, 26, 0.92);
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: clip;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 486px auto 660px;
+  }
+
+  @supports not (content-visibility: auto) {
+    .sidebar-panel {
+      contain: layout style paint;
+    }
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-block-end: 5px;
+  }
+
+  .section-title {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .section-meta {
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+  }
+
+  .arena-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .algo-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    position: relative;
+    transition: border-color 0.22s ease, box-shadow 0.22s ease;
+  }
+
+  .algo-card.avalanche {
+    border-color: rgba(244, 63, 94, 0.85);
+    box-shadow: 0 0 22px rgba(244, 63, 94, 0.28), inset 0 0 18px rgba(244, 63, 94, 0.1);
+    animation: avalanchePulse 0.9s ease-out;
+  }
+
+  .algo-card.ring-gold {
+    border-color: rgba(251, 191, 36, 0.72);
+    box-shadow: 0 0 18px rgba(251, 191, 36, 0.18);
+  }
+
+  .algo-card.jump-warn {
+    border-color: rgba(251, 146, 60, 0.72);
+    box-shadow: 0 0 16px rgba(249, 115, 22, 0.18);
+  }
+
+  @keyframes avalanchePulse {
+    0% { box-shadow: 0 0 34px rgba(244, 63, 94, 0.75), inset 0 0 28px rgba(244, 63, 94, 0.35); }
+    100% { box-shadow: 0 0 22px rgba(244, 63, 94, 0.28), inset 0 0 18px rgba(244, 63, 94, 0.1); }
+  }
+
+  .algo-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .algo-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-inline-size: 0;
+  }
+
+  .algo-idx {
+    inline-size: 18px;
+    block-size: 18px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 10.5px;
+    font-weight: 800;
+    font-family: var(--font-mono);
+    flex: 0 0 auto;
+  }
+
+  .algo-idx.mod { background: rgba(244, 63, 94, 0.22); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.5); }
+  .algo-idx.ring { background: rgba(251, 191, 36, 0.2); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.5); }
+  .algo-idx.jump { background: rgba(167, 139, 250, 0.22); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.5); }
+
+  .algo-name {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
+  .algo-badge {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(30, 45, 78, 0.9);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-subtle);
+    white-space: nowrap;
+  }
+
+  .algo-badge.hot {
+    background: rgba(244, 63, 94, 0.25);
+    border-color: rgba(244, 63, 94, 0.65);
+    color: #fecdd3;
+  }
+
+  .algo-badge.good {
+    background: rgba(16, 185, 129, 0.2);
+    border-color: rgba(52, 211, 153, 0.5);
+    color: #a7f3d0;
+  }
+
+  .algo-badge.warn {
+    background: rgba(245, 158, 11, 0.2);
+    border-color: rgba(251, 191, 36, 0.55);
+    color: #fde68a;
+  }
+
+  .algo-badge.spill {
+    background: rgba(14, 165, 233, 0.22);
+    border-color: rgba(56, 189, 248, 0.55);
+    color: #bae6fd;
+  }
+
+  .algo-metrics {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-family: var(--font-mono);
+  }
+
+  .mig-pct {
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+
+  .mig-pct.safe { color: var(--accent-emerald); }
+  .mig-pct.gold { color: var(--accent-gold); }
+  .mig-pct.danger { color: var(--accent-crimson); text-shadow: 0 0 12px rgba(244, 63, 94, 0.55); }
+  .mig-pct.neutral { color: var(--text-primary); }
+
+  .mig-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+
+  .cv-pill {
+    margin-inline-start: auto;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(10, 18, 36, 0.9);
+    border: 1px solid var(--border-subtle);
+  }
+
+  /* Migration Ratio Visual Strip */
+  .mig-strip-track {
+    inline-size: 100%;
+    block-size: 5px;
+    border-radius: 999px;
+    background: rgba(30, 44, 74, 0.85);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .mig-strip-fill {
+    block-size: 100%;
+    border-radius: 999px;
+    transition: inline-size 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Per-Node Mini Bar Chart inside each Algo Card */
+  .mini-bars-wrap {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    block-size: 56px;
+    padding: 4px 5px 3px;
+    background: rgba(6, 11, 23, 0.65);
+    border: 1px solid rgba(100, 155, 235, 0.1);
+    border-radius: 6px;
+  }
+
+  .cap-line {
+    position: absolute;
+    inset-inline: 4px;
+    border-block-start: 1.5px dashed rgba(56, 189, 248, 0.88);
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  .cap-line-label {
+    position: absolute;
+    inset-inline-end: 2px;
+    inset-block-start: -13px;
+    font-size: 9px;
+    font-family: var(--font-mono);
+    color: #7dd3fc;
+    background: rgba(6, 11, 23, 0.9);
+    padding: 0 3px;
+    border-radius: 2px;
+  }
+
+  .mini-bar-col {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    block-size: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    position: relative;
+  }
+
+  .mini-bar-track {
+    flex: 1 1 auto;
+    inline-size: 100%;
+    min-block-size: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .mini-bar-fill {
+    inline-size: 100%;
+    max-inline-size: 38px;
+    border-radius: 3px 3px 1px 1px;
+    min-block-size: 3px;
+    transition: block-size 0.25s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
+    position: relative;
+  }
+
+  .mini-bar-fill.overloaded {
+    box-shadow: 0 0 10px rgba(244, 63, 94, 0.78);
+    outline: 1px solid rgba(254, 205, 211, 0.8);
+  }
+
+  .mini-bar-val {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-secondary);
+    line-height: 1.1;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  .mini-bar-lbl {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-muted);
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-inline-size: 100%;
+    flex: 0 0 auto;
+  }
+
+  /* Physical Node Cluster & Weight Roster */
+  .nodes-section {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 8px 10px;
+  }
+
+  .nodes-list {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-inline-end: 2px;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .nodes-list, .timeline-list {
+      scrollbar-width: auto;
+    }
+    .nodes-list::-webkit-scrollbar, .timeline-list::-webkit-scrollbar {
+      inline-size: 6px;
+      block-size: 6px;
+    }
+    .nodes-list::-webkit-scrollbar-thumb, .timeline-list::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 999px;
+    }
+    .nodes-list::-webkit-scrollbar-track, .timeline-list::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
+  }
+
+  .node-row {
+    display: grid;
+    grid-template-columns: 10px minmax(64px, auto) 1fr auto auto;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    background: rgba(9, 16, 33, 0.85);
+    border: 1px solid rgba(100, 155, 235, 0.14);
+    transition: border-color 0.15s ease, background 0.15s ease;
+    cursor: pointer;
+  }
+
+  .node-row:hover, .node-row.focused {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(17, 29, 56, 0.94);
+  }
+
+  .node-row.down {
+    opacity: 0.72;
+    border-color: rgba(244, 63, 94, 0.45);
+    background: rgba(45, 11, 22, 0.55);
+  }
+
+  .node-row.overloaded {
+    border-color: rgba(249, 115, 22, 0.72);
+    background: rgba(55, 22, 12, 0.55);
+  }
+
+  .node-name-col {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+  }
+
+  .node-id {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .node-vcount {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+  }
+
+  .node-load-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 72px;
+  }
+
+  .node-load-text {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-secondary);
+  }
+
+  .node-load-track {
+    inline-size: 100%;
+    block-size: 4px;
+    background: rgba(30, 44, 74, 0.85);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .node-load-bar {
+    block-size: 100%;
+    border-radius: 999px;
+    transition: inline-size 0.25s ease;
+  }
+
+  .weight-group {
+    display: inline-flex;
+    background: rgba(5, 9, 20, 0.88);
+    border: 1px solid var(--border-subtle);
+    border-radius: 5px;
+    padding: 1px;
+    gap: 1px;
+  }
+
+  .w-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 2px 5px;
+    border-radius: 3px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .w-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .w-btn.active {
+    background: rgba(251, 191, 36, 0.24);
+    color: #fde68a;
+  }
+
+  .node-ops {
+    display: inline-flex;
+    gap: 4px;
+  }
+
+  .op-btn {
+    border: 1px solid var(--border-subtle);
+    background: rgba(16, 26, 48, 0.9);
+    color: var(--text-secondary);
+    border-radius: 5px;
+    padding: 3px 7px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .op-btn.fail:hover:not(:disabled) {
+    background: rgba(244, 63, 94, 0.26);
+    border-color: rgba(244, 63, 94, 0.72);
+    color: #fecdd3;
+  }
+
+  .op-btn.heal {
+    background: rgba(16, 185, 129, 0.22);
+    border-color: rgba(52, 211, 153, 0.6);
+    color: #a7f3d0;
+  }
+
+  .op-btn.heal:hover {
+    background: rgba(16, 185, 129, 0.36);
+  }
+
+  .op-btn.remove {
+    padding: 3px 6px;
+    color: var(--text-muted);
+  }
+
+  .op-btn.remove:hover:not(:disabled) {
+    border-color: rgba(244, 63, 94, 0.6);
+    color: #fda4af;
+  }
+
+  .op-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .status-pill {
+    font-size: 9px;
+    font-family: var(--font-mono);
+    padding: 0.5px 4px;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+
+  .status-pill.down { background: rgba(244, 63, 94, 0.3); color: #fecdd3; }
+  .status-pill.hot { background: rgba(249, 115, 22, 0.3); color: #fed7aa; }
+  .status-pill.cap { background: rgba(14, 165, 233, 0.28); color: #bae6fd; }
+
+  /* Bottom Telemetry Dock: Event Timeline + Dual CV/Migration Charts */
+  .bottom-dock {
+    grid-area: dock;
+    display: grid;
+    grid-template-columns: minmax(340px, 0.92fr) minmax(300px, 1fr) minmax(300px, 1fr);
+    gap: 10px;
+    padding: 8px 12px;
+    background: rgba(7, 12, 24, 0.96);
+    border-block-start: 1px solid var(--border-subtle);
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: clip;
+  }
+
+  .dock-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+    min-block-size: 0;
+  }
+
+  .timeline-list {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .event-item {
+    display: grid;
+    grid-template-columns: 28px minmax(92px, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 7px;
+    border-radius: 5px;
+    background: rgba(8, 14, 30, 0.85);
+    border: 1px solid rgba(100, 155, 235, 0.12);
+    font-size: 11px;
+  }
+
+  .event-item.latest {
+    border-color: rgba(251, 191, 36, 0.45);
+    background: rgba(25, 32, 56, 0.92);
+  }
+
+  .ev-step {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    font-weight: 700;
+  }
+
+  .ev-label {
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ev-stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .ev-tag-mod { color: #fda4af; }
+  .ev-tag-ring { color: #fde68a; }
+  .ev-tag-jump { color: #c4b5fd; }
+
+  .chart-canvas-wrap {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    min-block-size: 0;
+    position: relative;
+  }
+
+  .chart-canvas-wrap canvas {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
+  .chart-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10px;
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+  }
+
+  .cl-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .cl-dot {
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+  }
+
+  /* Responsive fallback for narrow or short screens */
+  @media (max-width: 1160px), (max-height: 720px) {
+    .app-shell {
+      block-size: auto;
+      min-block-size: 100dvh;
+      overflow: visible;
+      grid-template-rows: auto minmax(500px, 68dvh) auto auto;
+      grid-template-columns: 1fr;
+      grid-template-areas:
+        "topbar"
+        "stage"
+        "sidebar"
+        "dock";
+    }
+    .topbar {
+      flex-wrap: wrap;
+      padding-block: 8px;
+    }
+    .action-toolbar {
+      flex-wrap: wrap;
+    }
+    .stage-panel {
+      border-inline-end: 0;
+      border-block-end: 1px solid var(--border-subtle);
+    }
+    .bottom-dock {
+      grid-template-columns: 1fr;
+      grid-auto-rows: 175px;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- TOP COMMAND BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-emblem" aria-hidden="true">
+        <div class="brand-emblem-inner">2³²</div>
+      </div>
+      <div class="brand-text">
+        <h1 class="brand-title">一致性哈希环与分片迁移观测沙盒</h1>
+        <span class="brand-sub">CONSISTENT HASH RING · VNODES · JUMP HASH · BOUNDED LOAD</span>
+      </div>
+    </div>
+
+    <div class="action-toolbar" role="toolbar" aria-label="集群扩缩容与容灾操作">
+      <button id="btnScaleOut" class="btn btn-scale" type="button" title="新增 1 台物理节点并实时对比三算法迁移率">
+        <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+        <span>扩容加 1 台</span>
+      </button>
+      <button id="btnFailNode" class="btn btn-fail" type="button" title="模拟 1 台在线节点突发宕机，触发顺时针容灾接管与红弧脉冲">
+        <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"/></svg>
+        <span>模拟宕机</span>
+      </button>
+      <div class="divider-v" aria-hidden="true"></div>
+      <button id="btnZipf" class="btn btn-zipf" type="button" aria-pressed="false" title="注入秒杀幂律热点请求打爆单机">
+        <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 1.8C8.5 5 5.2 6.2 5.2 9.4a3.3 3.3 0 0 0 6.6 0c0-1.9-1-3.3-1.8-4.3-.1 1.4-1 2.1-1.6 2.1.6-1.5.7-3.4.1-5.4z"/></svg>
+        <span>Zipf 热点攻击</span>
+      </button>
+      <button id="btnBounded" class="btn btn-bounded" type="button" aria-pressed="false" title="开启 Google Bounded Load (c=1.25) 顺时针溢出分流">
+        <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8L2.8 4v3.8c0 3.3 2.2 5.6 5.2 6.5 3-.9 5.2-3.2 5.2-6.5V4L8 1.8z"/><path d="M5.7 8.2l1.6 1.6 3.1-3.3"/></svg>
+        <span>Bounded Load (c=1.25)</span>
+      </button>
+      <div class="divider-v" aria-hidden="true"></div>
+      <button id="btnReset" class="btn btn-ghost" type="button" title="一键重置回初始 N=4 均匀基线对比">
+        <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 6"/><path d="M3 2.8V6h3.2"/></svg>
+        <span>重置基线</span>
+      </button>
+      <button id="btnAudio" class="btn btn-ghost btn-audio" type="button" aria-pressed="false" title="Web Audio 合成节点上线泛音、宕机警报与迁移叮咚声">
+        <span id="audioIcon" style="display:inline-flex;align-items:center;"><svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.6L8.5 3.3v9.4L5.1 9.8H2.5z"/><path d="M11 6l3 4M14 6l-3 4"/></svg></span><span id="audioLabel">声效静音</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- LEFT OBSERVATORY STAGE -->
+  <main class="stage-panel">
+    <section class="param-ribbon" aria-label="哈希算法与环参数配置">
+      <div class="param-group">
+        <span class="param-label">哈希函数</span>
+        <div class="seg-group" id="hashAlgoGroup" role="group" aria-label="选择 32 位哈希算法">
+          <button type="button" class="seg-btn active" data-hash="murmur3">Murmur3</button>
+          <button type="button" class="seg-btn" data-hash="fnv1a">FNV-1a</button>
+        </div>
+      </div>
+
+      <div class="param-group">
+        <span class="param-label">真实键量</span>
+        <div class="seg-group" id="keyCountGroup" role="group" aria-label="选择真实键总数">
+          <button type="button" class="seg-btn" data-keys="500">500</button>
+          <button type="button" class="seg-btn active" data-keys="2000">2,000</button>
+          <button type="button" class="seg-btn" data-keys="5000">5,000</button>
+        </div>
+      </div>
+
+      <div class="param-group">
+        <span class="param-label">多副本</span>
+        <div class="seg-group" id="replicaGroup" role="group" aria-label="选择物理副本数">
+          <button type="button" class="seg-btn" data-replicas="1">R=1</button>
+          <button type="button" class="seg-btn active" data-replicas="2">R=2</button>
+          <button type="button" class="seg-btn" data-replicas="3">R=3</button>
+        </div>
+      </div>
+
+      <div class="vnode-control">
+        <label class="param-label" for="vnodesSlider">虚拟节点</label>
+        <input
+          id="vnodesSlider"
+          class="ring-slider"
+          type="range"
+          min="1"
+          max="200"
+          step="1"
+          value="32"
+          aria-label="单节点基准虚拟节点数"
+          aria-valuetext="每单位权重 32 个虚拟节点"
+        >
+        <span id="vnodesValue" class="vnode-value-pill">32</span>
+        <div class="vnode-presets" aria-label="虚拟节点快捷预设">
+          <button type="button" class="mini-chip" data-vn="1">1</button>
+          <button type="button" class="mini-chip active" data-vn="32">32</button>
+          <button type="button" class="mini-chip" data-vn="128">128</button>
+          <button type="button" class="mini-chip" data-vn="200">200</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="canvas-stage" aria-label="360度分布式一致性哈希环星盘">
+      <canvas id="ringCanvas"></canvas>
+
+      <!-- Floating Top-Left Ring Telemetry -->
+      <div class="hud-top-left">
+        <div class="hud-pill">
+          <div class="hud-stat-row">
+            <span class="hud-stat">在线 <strong id="hudActiveNodes">4/4</strong></span>
+            <span class="hud-stat">VNodes <strong id="hudTotalVnodes">128</strong></span>
+            <span class="hud-stat">理论扩容 <strong id="hudTheoryMig">20.0%</strong></span>
+          </div>
+        </div>
+        <div id="hudBanner" class="hud-banner">
+          基线就绪：2,000 条真实 Key 按 Murmur3 精准落环，点击「扩容加 1 台」观测黄金迁移 vs 取模雪崩
+        </div>
+      </div>
+
+      <!-- Floating Top-Right Ring Visual Legend -->
+      <div class="hud-top-right">
+        <div class="legend-card">
+          <div class="legend-item"><span class="legend-swatch" style="background:#fbbf24"></span><span>受波及弧段 / 黄金迁移粒子</span></div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span><span>节点宕机 / 脉冲红弧接管</span></div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#38bdf8"></span><span>Bounded Load 顺时针溢出</span></div>
+          <div class="legend-item"><span class="legend-swatch" style="background:#fef08a"></span><span>自定义 Key 探针 &amp; 副本链</span></div>
+        </div>
+      </div>
+
+      <!-- Floating Bottom-Left Custom Key Probe -->
+      <div class="probe-dock" role="region" aria-label="自定义 Key 探针追踪">
+        <div class="probe-input-row">
+          <span class="probe-tag" style="display:inline-flex;align-items:center;gap:4px;">
+            <svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><path d="M8 1.2v2.2M8 12.6v2.2M1.2 8h2.2M12.6 8h2.2"/></svg>
+            <span>Key 探针</span>
+          </span>
+          <input
+            id="probeInput"
+            class="probe-input"
+            type="text"
+            value="user:1001"
+            placeholder="输入任意 Key，如 order:4029 / seckill:hot-001"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="输入待探测 Key 名称"
+          >
+          <button type="button" class="mini-chip probe-preset" data-key="user:1001">user:1001</button>
+          <button type="button" class="mini-chip probe-preset" data-key="order:4029">order:4029</button>
+          <button type="button" class="mini-chip probe-preset" data-key="seckill:hot-001">热点Key</button>
+          <button type="button" class="mini-chip" id="btnRandomProbe" title="随机抽取当前键集中的一个真实 Key">随机</button>
+          <button type="button" class="mini-chip" id="btnClearProbe" title="隐藏或清除探针激光">清除</button>
+        </div>
+        <div id="probeReadout" class="probe-readout"></div>
+      </div>
+
+      <!-- Floating Bottom-Right Zoom HUD -->
+      <div class="zoom-controls">
+        <div class="zoom-btn-group" role="group" aria-label="星盘缩放控制">
+          <button type="button" class="zoom-btn" id="btnZoomOut" title="缩小星盘">−</button>
+          <button type="button" class="zoom-btn" id="btnZoomReset" title="重置缩放与视角">1.0×</button>
+          <button type="button" class="zoom-btn" id="btnZoomIn" title="放大星盘">＋</button>
+        </div>
+        <div class="zoom-hint">滚轮缩放 · 拖拽平移 · 悬停扇区查看归属明细</div>
+      </div>
+
+      <!-- Floating Hover Sector Tooltip -->
+      <div id="sectorTooltip" class="sector-tooltip" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <!-- RIGHT SIDEBAR: 3-WAY COMPARISON ARENA & PHYSICAL NODE WEIGHT PANEL -->
+  <aside class="sidebar-panel" aria-label="三算法迁移动态对照与物理节点面板">
+    <section class="arena-stack" aria-label="三路真哈希同场对照竞技场">
+      <div class="section-head">
+        <h2 class="section-title">三算法实时迁移动态对照</h2>
+        <span id="arenaWorkloadBadge" class="section-meta">均匀负载 · 2,000 Keys</span>
+      </div>
+
+      <!-- 1. Traditional Modulo -->
+      <article id="cardMod" class="algo-card">
+        <div class="algo-top">
+          <div class="algo-name-wrap">
+            <span class="algo-idx mod">1</span>
+            <span class="algo-name">传统取模 hash(k) % N</span>
+          </div>
+          <span id="modBadge" class="algo-badge">等待扩缩容事件</span>
+        </div>
+        <div class="algo-metrics">
+          <span id="modMigPct" class="mig-pct neutral">0.0%</span>
+          <span id="modMigCount" class="mig-sub">迁移 0 / 2,000</span>
+          <span id="modCv" class="cv-pill">CV 0.0%</span>
+        </div>
+        <div class="mig-strip-track" aria-hidden="true">
+          <div id="modMigStrip" class="mig-strip-fill" style="inline-size: 0%; background: linear-gradient(90deg, #f43f5e, #fb923c);"></div>
+        </div>
+        <div id="modBars" class="mini-bars-wrap" aria-label="传统取模节点负载柱状图"></div>
+      </article>
+
+      <!-- 2. Consistent Hash Ring + VNodes -->
+      <article id="cardRing" class="algo-card">
+        <div class="algo-top">
+          <div class="algo-name-wrap">
+            <span class="algo-idx ring">2</span>
+            <span class="algo-name">一致性哈希环 + VNodes</span>
+          </div>
+          <span id="ringBadge" class="algo-badge good">v=32 · 局部迁移</span>
+        </div>
+        <div class="algo-metrics">
+          <span id="ringMigPct" class="mig-pct safe">0.0%</span>
+          <span id="ringMigCount" class="mig-sub">迁移 0 / 2,000</span>
+          <span id="ringCv" class="cv-pill">CV 0.0%</span>
+        </div>
+        <div class="mig-strip-track" aria-hidden="true">
+          <div id="ringMigStrip" class="mig-strip-fill" style="inline-size: 0%; background: linear-gradient(90deg, #fbbf24, #34d399);"></div>
+        </div>
+        <div id="ringBars" class="mini-bars-wrap" aria-label="一致性哈希环节点负载柱状图"></div>
+      </article>
+
+      <!-- 3. Google Jump Consistent Hash -->
+      <article id="cardJump" class="algo-card">
+        <div class="algo-top">
+          <div class="algo-name-wrap">
+            <span class="algo-idx jump">3</span>
+            <span class="algo-name">Jump Consistent Hash</span>
+          </div>
+          <span id="jumpBadge" class="algo-badge">0 B 内存 · 尾端增删最优</span>
+        </div>
+        <div class="algo-metrics">
+          <span id="jumpMigPct" class="mig-pct safe">0.0%</span>
+          <span id="jumpMigCount" class="mig-sub">迁移 0 / 2,000</span>
+          <span id="jumpCv" class="cv-pill">CV 0.0%</span>
+        </div>
+        <div class="mig-strip-track" aria-hidden="true">
+          <div id="jumpMigStrip" class="mig-strip-fill" style="inline-size: 0%; background: linear-gradient(90deg, #a78bfa, #38bdf8);"></div>
+        </div>
+        <div id="jumpBars" class="mini-bars-wrap" aria-label="Jump Hash 节点负载柱状图"></div>
+      </article>
+    </section>
+
+    <!-- Physical Nodes & Heterogeneous Weight Matrix -->
+    <section class="nodes-section" aria-label="物理节点容灾与异构权重控制">
+      <div class="section-head">
+        <h2 class="section-title">物理节点 &amp; 异构权重 (1×/2×/4×)</h2>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="btnHealAll" class="mini-chip" type="button" style="display:none;border-color:rgba(52,211,153,0.6);color:#a7f3d0;">全部恢复</button>
+          <span id="nodeRosterMeta" class="section-meta">4 台在线</span>
+        </div>
+      </div>
+      <div id="nodesList" class="nodes-list"></div>
+    </section>
+  </aside>
+
+  <!-- BOTTOM TELEMETRY DOCK -->
+  <footer class="bottom-dock">
+    <!-- Event Timeline -->
+    <section class="dock-card" aria-label="扩缩容事件时间轴">
+      <div class="section-head">
+        <h2 class="section-title">扩缩容与容灾事件轴</h2>
+        <span id="eventCountMeta" class="section-meta">1 条记录</span>
+      </div>
+      <div id="timelineList" class="timeline-list"></div>
+    </section>
+
+    <!-- History Migration & CV Chart -->
+    <section class="dock-card" aria-label="三算法事件迁移率对照图">
+      <div class="section-head">
+        <h2 class="section-title">事件迁移率对照 (%)</h2>
+        <div class="chart-legend">
+          <span class="cl-item"><span class="cl-dot" style="background:#f43f5e"></span>取模</span>
+          <span class="cl-item"><span class="cl-dot" style="background:#fbbf24"></span>哈希环</span>
+          <span class="cl-item"><span class="cl-dot" style="background:#a78bfa"></span>Jump</span>
+        </div>
+      </div>
+      <div class="chart-canvas-wrap">
+        <canvas id="historyChart"></canvas>
+      </div>
+    </section>
+
+    <!-- Real-Time VNodes (1->200) CV% Convergence Curve -->
+    <section class="dock-card" aria-label="虚拟节点数量与变异系数收敛曲线">
+      <div class="section-head">
+        <h2 class="section-title">VNodes (1→200) CV% 实算收敛曲线</h2>
+        <div class="chart-legend">
+          <span class="cl-item"><span class="cl-dot" style="background:#fbbf24"></span>环 CV%</span>
+          <span class="cl-item"><span class="cl-dot" style="background:#a78bfa"></span>Jump 基线</span>
+        </div>
+      </div>
+      <div class="chart-canvas-wrap">
+        <canvas id="cvChart"></canvas>
+      </div>
+    </section>
+  </footer>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+   * 1. AUTHENTIC HASHING ALGORITHMS (ZERO MOCKING)
+   *    - MurmurHash3_x86_32 (canonical 32-bit with fmix32 avalanche)
+   *    - FNV-1a 32-bit (canonical XOR-then-prime multiply)
+   *    - Google Jump Consistent Hash (Lamping & Veach 2014, 64-bit BigInt)
+   * ========================================================================= */
+  const TEXT_ENCODER = new TextEncoder();
+  const UINT32_MAX_PLUS_1 = 4294967296; // 2^32
+  const TWO_PI = Math.PI * 2;
+  const HALF_PI = Math.PI / 2;
+
+  const JUMP_MULT = 2862933555777941757n;
+  const MASK_64 = 0xffffffffffffffffn;
+  const TWO_POW_31 = 2147483648;
+
+  function murmur3_32(str, seed = 0x9747b28c) {
+    const data = TEXT_ENCODER.encode(str);
+    const len = data.length;
+    let h1 = seed >>> 0;
+    const c1 = 0xcc9e2d51;
+    const c2 = 0x1b873593;
+    const nblocks = len >> 2;
+
+    for (let i = 0; i < nblocks; i++) {
+      const idx = i << 2;
+      let k1 =
+        (data[idx] & 0xff) |
+        ((data[idx + 1] & 0xff) << 8) |
+        ((data[idx + 2] & 0xff) << 16) |
+        ((data[idx + 3] & 0xff) << 24);
+      k1 = Math.imul(k1, c1);
+      k1 = (k1 << 15) | (k1 >>> 17);
+      k1 = Math.imul(k1, c2);
+
+      h1 ^= k1;
+      h1 = (h1 << 13) | (h1 >>> 19);
+      h1 = (Math.imul(h1, 5) + 0xe6546b64) | 0;
+    }
+
+    const tail = nblocks << 2;
+    let k1 = 0;
+    switch (len & 3) {
+      case 3:
+        k1 ^= (data[tail + 2] & 0xff) << 16;
+      case 2:
+        k1 ^= (data[tail + 1] & 0xff) << 8;
+      case 1:
+        k1 ^= data[tail] & 0xff;
+        k1 = Math.imul(k1, c1);
+        k1 = (k1 << 15) | (k1 >>> 17);
+        k1 = Math.imul(k1, c2);
+        h1 ^= k1;
+    }
+
+    h1 ^= len;
+    h1 ^= h1 >>> 16;
+    h1 = Math.imul(h1, 0x85ebca6b);
+    h1 ^= h1 >>> 13;
+    h1 = Math.imul(h1, 0xc2b2ae35);
+    h1 ^= h1 >>> 16;
+    return h1 >>> 0;
+  }
+
+  function fnv1a_32(str, seed = 0x811c9dc5) {
+    const data = TEXT_ENCODER.encode(str);
+    let h = seed >>> 0;
+    for (let i = 0; i < data.length; i++) {
+      h ^= data[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  function hash32(str, algo, secondary = false) {
+    if (algo === 'fnv1a') {
+      return secondary ? fnv1a_32(str, 0x9e3779b9) : fnv1a_32(str, 0x811c9dc5);
+    }
+    return secondary ? murmur3_32(str, 0x5bd1e995) : murmur3_32(str, 0x9747b28c);
+  }
+
+  function jumpConsistentHash(hi32, lo32, numBuckets) {
+    if (numBuckets <= 1) return 0;
+    let key = ((BigInt(hi32 >>> 0) << 32n) | BigInt(lo32 >>> 0)) & MASK_64;
+    let b = -1;
+    let j = 0;
+    while (j < numBuckets) {
+      b = j;
+      key = (key * JUMP_MULT + 1n) & MASK_64;
+      const denom = Number((key >> 33n) + 1n);
+      j = Math.floor((b + 1) * (TWO_POW_31 / denom));
+    }
+    return b;
+  }
+
+  function hashToAngle(h) {
+    // 0 -> -PI/2 (12 o'clock), increasing clockwise
+    return (h / UINT32_MAX_PLUS_1) * TWO_PI - HALF_PI;
+  }
+
+  function hashToDeg(h) {
+    return (h / UINT32_MAX_PLUS_1) * 360;
+  }
+
+  function toHex32(h) {
+    return '0x' + (h >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  }
+
+  /* =========================================================================
+   * 2. WEB AUDIO SYNTHESIS ENGINE (MUTED BY DEFAULT)
+   * ========================================================================= */
+  class SoundEngine {
+    constructor() {
+      this.enabled = false;
+      this.ctx = null;
+      this.lastSparkleAt = 0;
+    }
+
+    ensureContext() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) this.ctx = new AudioCtx();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    }
+
+    toggle() {
+      this.enabled = !this.enabled;
+      if (this.enabled) {
+        this.ensureContext();
+        this.playUiClick(620);
+      }
+      return this.enabled;
+    }
+
+    playUiClick(freq = 540) {
+      if (!this.enabled) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.25, now + 0.055);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.075);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.08);
+    }
+
+    // Node online harmonic overtone triad
+    playNodeOnline() {
+      if (!this.enabled) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const freqs = [392.0, 523.25, 659.25, 783.99];
+      freqs.forEach((f, i) => {
+        const t = now + i * 0.048;
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        overtone.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        overtone.frequency.setValueAtTime(f * 2, t);
+        gain.gain.setValueAtTime(0.0008, t);
+        gain.gain.linearRampToValueAtTime(0.055 / (1 + i * 0.15), t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.42);
+        osc.connect(gain);
+        overtone.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        overtone.start(t);
+        osc.stop(t + 0.45);
+        overtone.stop(t + 0.45);
+      });
+    }
+
+    // Node failure dual-tone alert
+    playNodeFail() {
+      if (!this.enabled) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      [0, 0.15].forEach((offset, idx) => {
+        const t = now + offset;
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(idx === 0 ? 440 : 311.13, t);
+        osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 330 : 196, t + 0.13);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1100, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.075, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.145);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.16);
+      });
+    }
+
+    // Migration / overflow sparkle ding-dong burst
+    playMigrationSparkles(intensity = 0.5, isSpill = false) {
+      if (!this.enabled) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      if (now - this.lastSparkleAt < 0.12) return;
+      this.lastSparkleAt = now;
+      const pentatonic = isSpill
+        ? [587.33, 659.25, 783.99, 987.77, 1174.66]
+        : [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+      const notes = Math.max(2, Math.min(6, Math.round(2 + intensity * 5)));
+      for (let i = 0; i < notes; i++) {
+        const t = now + i * 0.042;
+        const f = pentatonic[(i * 2 + Math.floor(intensity * 10)) % pentatonic.length];
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        gain.gain.setValueAtTime(0.0008, t);
+        gain.gain.linearRampToValueAtTime(0.032, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.22);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.24);
+      }
+    }
+  }
+
+  const sound = new SoundEngine();
+
+  /* =========================================================================
+   * 3. REALISTIC KEY DATASET & CLUSTER STATE
+   * ========================================================================= */
+  const NODE_PALETTE = [
+    '#22d3ee', // Cyan
+    '#34d399', // Emerald
+    '#a78bfa', // Violet
+    '#fb7185', // Coral Rose
+    '#fbbf24', // Amber Gold
+    '#60a5fa', // Sky Blue
+    '#f472b6', // Magenta
+    '#a3e635', // Lime
+    '#fb923c', // Tangerine
+    '#2dd4bf', // Teal Mint
+    '#818cf8', // Indigo
+    '#fda4af'  // Peach
+  ];
+
+  const MAX_NODES = 12;
+  const BOUNDED_C = 1.25;
+  const KEY_PREFIXES = ['user', 'order', 'session', 'sku', 'cart', 'pay', 'feed', 'cache', 'item', 'acct'];
+  const VNODE_SWEEP_POINTS = [1, 2, 4, 8, 16, 32, 64, 100, 150, 200];
+
+  // Pre-build deterministic 5,000 real key names + pre-hashed lookup cache
+  const MASTER_KEYS = [];
+  for (let i = 0; i < 5000; i++) {
+    let name;
+    if (i < 16) {
+      name = `seckill:hot-${String(i + 1).padStart(3, '0')}`;
+    } else {
+      const prefix = KEY_PREFIXES[i % KEY_PREFIXES.length];
+      const num = 1000 + i;
+      name = `${prefix}:${num}`;
+    }
+    const hm1 = murmur3_32(name, 0x9747b28c);
+    const hm2 = murmur3_32(name, 0x5bd1e995);
+    const hf1 = fnv1a_32(name, 0x811c9dc5);
+    const hf2 = fnv1a_32(name, 0x9e3779b9);
+    // Deterministic radial jitter inside the orbital key belt
+    const jitter = ((hm2 & 0xffff) / 65535 - 0.5);
+    MASTER_KEYS.push({
+      idx: i,
+      name,
+      hm1, hm2,
+      hf1, hf2,
+      jitter,
+      isFlashKey: i < 16
+    });
+  }
+
+  const state = {
+    hashAlgo: 'murmur3',
+    keyCount: 2000,
+    replicas: 2,
+    vnodes: 32,
+    zipfEnabled: false,
+    boundedEnabled: false,
+    boundedC: BOUNDED_C,
+    nodes: [],
+    nextNodeSeq: 1,
+    focusedNodeId: null,
+
+    // Active ring topology & sectors
+    ringVnodes: [],       // sorted active virtual nodes
+    ghostVnodes: [],      // failed nodes' virtual nodes for visual display
+    sectors: [],          // 1-to-1 with ringVnodes: { startAngle, endAngle, spanFrac, vn, node, keyCount, traffic }
+
+    // Per-key authentic assignments (for current active keyCount)
+    keys: [],             // active slice with computed hash, angle, owners, traffic, spilled
+    totalTraffic: 2000,
+    hotVictimNodeId: null,
+
+    // 3-algorithm stats
+    stats: {
+      mod: { migrated: 0, pct: 0, cv: 0, loads: {}, keyCounts: {}, expected: {} },
+      ring: { migrated: 0, pct: 0, cv: 0, loads: {}, keyCounts: {}, expected: {}, caps: {}, spilledReq: 0, peakRatio: 1, spillFlows: [], failoverMode: null },
+      jump: { migrated: 0, pct: 0, cv: 0, loads: {}, keyCounts: {}, expected: {}, note: '0 B 内存 · 尾端增删最优', warn: false }
+    },
+
+    // Probe state
+    probeKey: 'user:1001',
+    probeResult: null,
+
+    // Event history & vnodes sweep cache
+    events: [],
+    stepCounter: 0,
+    sweepData: { ring: [], jumpCv: 0 },
+
+    // Viewport transform for interactive astrolabe
+    view: {
+      zoom: 1.0,
+      panX: 0,
+      panY: 0,
+      dragging: false,
+      lastX: 0,
+      lastY: 0,
+      hoverSectorIdx: -1,
+      mouseX: 0,
+      mouseY: 0,
+      mouseInside: false
+    },
+
+    // Visual transient FX
+    fx: {
+      goldenArcs: [],      // { startAngle, endAngle, alpha, born }
+      crimsonArcs: [],     // { fromAngle, toAngle, alpha, born }
+      particles: [],       // { fromAngle, toAngle, t, speed, color, size, type }
+      pulseRings: [],      // { angle, color, r, alpha }
+      avalancheTimer: 0,
+      lastFrameTs: 0
+    }
+  };
+
+  /* =========================================================================
+   * 4. CORE CONSISTENT HASHING, MULTI-REPLICA, ZIPF & BOUNDED LOAD ENGINE
+   * ========================================================================= */
+  function getActiveNodes() {
+    return state.nodes.filter(n => n.status === 'alive');
+  }
+
+  function getNodeById(id) {
+    return state.nodes.find(n => n.id === id) || null;
+  }
+
+  function vnodeLabel(nodeId, vIdx) {
+    return `vn-${vIdx}@${nodeId}`;
+  }
+
+  function getKeyHash1(k) {
+    return state.hashAlgo === 'fnv1a' ? k.hf1 : k.hm1;
+  }
+
+  function getKeyHash2(k) {
+    return state.hashAlgo === 'fnv1a' ? k.hf2 : k.hm2;
+  }
+
+  function binarySearchRing(ring, targetHash) {
+    let lo = 0;
+    let hi = ring.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ring[mid].hash < targetHash) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === ring.length ? 0 : lo;
+  }
+
+  function getDistinctReplicas(ring, startIdx, replicaCount, maxActive) {
+    const target = Math.min(replicaCount, maxActive);
+    const replicas = [];
+    const seen = new Set();
+    const len = ring.length;
+    for (let step = 0; step < len && replicas.length < target; step++) {
+      const vn = ring[(startIdx + step) % len];
+      if (!seen.has(vn.nodeId)) {
+        seen.add(vn.nodeId);
+        replicas.push(vn);
+      }
+    }
+    return replicas;
+  }
+
+  function computeWeightedCV(activeNodes, loadsMap, useWeights) {
+    const n = activeNodes.length;
+    if (n <= 1) return 0;
+    let totalLoad = 0;
+    let totalWeight = 0;
+    for (const node of activeNodes) {
+      totalLoad += loadsMap[node.id] || 0;
+      totalWeight += useWeights ? node.weight : 1;
+    }
+    if (totalLoad <= 0) return 0;
+    // Normalized ratio r_i = load_i / expected_i; mean of r_i weighted or unweighted
+    const ratios = [];
+    let mean = 0;
+    for (const node of activeNodes) {
+      const expected = totalLoad * ((useWeights ? node.weight : 1) / totalWeight);
+      const ratio = expected > 0 ? (loadsMap[node.id] || 0) / expected : 1;
+      ratios.push(ratio);
+      mean += ratio;
+    }
+    mean /= n;
+    let variance = 0;
+    for (let i = 0; i < n; i++) {
+      const d = ratios[i] - mean;
+      variance += d * d;
+    }
+    const sd = Math.sqrt(variance / n);
+    return mean > 0 ? (sd / mean) * 100 : 0;
+  }
+
+  function buildRingVnodes(activeNodes, baseVnodes, algo) {
+    const ring = [];
+    for (const node of activeNodes) {
+      const count = baseVnodes * node.weight;
+      for (let v = 0; v < count; v++) {
+        const label = vnodeLabel(node.id, v);
+        const h = hash32(label, algo, false);
+        ring.push({
+          label,
+          nodeId: node.id,
+          color: node.color,
+          vIdx: v,
+          hash: h,
+          angle: hashToAngle(h),
+          deg: hashToDeg(h)
+        });
+      }
+    }
+    ring.sort((a, b) => a.hash - b.hash);
+    return ring;
+  }
+
+  function buildGhostVnodes(failedNodes, baseVnodes, algo) {
+    const ghosts = [];
+    for (const node of failedNodes) {
+      const count = baseVnodes * node.weight;
+      for (let v = 0; v < count; v++) {
+        const label = vnodeLabel(node.id, v);
+        const h = hash32(label, algo, false);
+        ghosts.push({
+          label,
+          nodeId: node.id,
+          color: node.color,
+          vIdx: v,
+          hash: h,
+          angle: hashToAngle(h)
+        });
+      }
+    }
+    return ghosts;
+  }
+
+  function computeZipfWeights(keySlice, ring, activeNodes) {
+    // When Zipf OFF: every key carries load 1.
+    // When Zipf ON: realistic power-law P(r) ~ 1/r^1.18 PLUS concentrated flash-sale burst
+    // targeting a real primary node so a single physical machine gets slammed >2.5x average!
+    const K = keySlice.length;
+    if (!state.zipfEnabled) {
+      state.hotVictimNodeId = null;
+      let total = 0;
+      for (let i = 0; i < K; i++) {
+        keySlice[i].traffic = 1;
+        keySlice[i].isHot = false;
+        total += 1;
+      }
+      return total;
+    }
+
+    // Choose victim node deterministically (first active node, e.g. node-01) and find real keys owned by it
+    const victimNode = activeNodes[0];
+    state.hotVictimNodeId = victimNode ? victimNode.id : null;
+
+    // Identify keys landing on victimNode to concentrate flash-sale Zipf spike
+    const victimKeys = [];
+    for (let i = 0; i < K; i++) {
+      const k = keySlice[i];
+      const idx = binarySearchRing(ring, k.hash1);
+      if (ring[idx].nodeId === state.hotVictimNodeId) {
+        victimKeys.push(i);
+      }
+    }
+
+    // Base Zipf background + flash-sale hotspot burst on top ~14 keys of victim node
+    let total = 0;
+    const hotSet = new Set(victimKeys.slice(0, Math.min(14, victimKeys.length)));
+    const targetBurstTotal = Math.round(K * (1.85 + Math.min(activeNodes.length, 6) * 0.14));
+    let burstHarmonic = 0;
+    const hotArr = Array.from(hotSet);
+    for (let r = 1; r <= hotArr.length; r++) {
+      burstHarmonic += 1 / Math.pow(r, 1.15);
+    }
+
+    for (let i = 0; i < K; i++) {
+      keySlice[i].traffic = 1;
+      keySlice[i].isHot = false;
+      total += 1;
+    }
+
+    // Distribute flash-sale Zipf requests across real keys landing on victim node
+    for (let r = 0; r < hotArr.length; r++) {
+      const ki = hotArr[r];
+      const add = Math.max(8, Math.round((targetBurstTotal / burstHarmonic) / Math.pow(r + 1, 1.15)));
+      keySlice[ki].traffic += add;
+      keySlice[ki].isHot = true;
+      total += add;
+    }
+
+    // Also give a light Zipf tail to 40 general popular keys across the cluster
+    for (let r = 0; r < Math.min(40, K); r++) {
+      const ki = (r * 37 + 19) % K;
+      if (!hotSet.has(ki)) {
+        const add = Math.max(2, Math.round(45 / Math.pow(r + 1, 0.92)));
+        keySlice[ki].traffic += add;
+        if (add >= 14) keySlice[ki].isHot = true;
+        total += add;
+      }
+    }
+
+    return total;
+  }
+
+  function recomputeCluster(eventMeta = null) {
+    const activeNodes = getActiveNodes();
+    const failedNodes = state.nodes.filter(n => n.status === 'down');
+    const N = activeNodes.length;
+    if (N === 0) return;
+
+    // 1. Snapshot previous owners BEFORE recalculating (for 100% authentic migration counts!)
+    const prevKeyCount = state.keys.length;
+    const sameKeySet = eventMeta && eventMeta.type !== 'reset' && eventMeta.type !== 'keyCount' && prevKeyCount === state.keyCount;
+    const prevMod = sameKeySet ? state.keys.map(k => k.modNodeId) : null;
+    const prevRingPrimary = sameKeySet ? state.keys.map(k => k.ringPrimaryId) : null;
+    const prevRingReplicas = sameKeySet ? state.keys.map(k => k.ringReplicaIds) : null;
+    const prevRingVnodeAngle = sameKeySet ? state.keys.map(k => k.ringVnodeAngle) : null;
+    const prevJump = sameKeySet ? state.keys.map(k => k.jumpNodeId) : null;
+
+    // 2. Build active ring + ghost vnodes
+    const ring = buildRingVnodes(activeNodes, state.vnodes, state.hashAlgo);
+    const ghosts = buildGhostVnodes(failedNodes, state.vnodes, state.hashAlgo);
+    state.ringVnodes = ring;
+    state.ghostVnodes = ghosts;
+
+    // 3. Build sectors (ring[i] owns clockwise arc from ring[i-1].angle to ring[i].angle)
+    const sectors = new Array(ring.length);
+    for (let i = 0; i < ring.length; i++) {
+      const vn = ring[i];
+      const prevVn = ring[(i - 1 + ring.length) % ring.length];
+      let spanHash;
+      if (ring.length === 1) {
+        spanHash = UINT32_MAX_PLUS_1;
+      } else {
+        spanHash = vn.hash >= prevVn.hash
+          ? (vn.hash - prevVn.hash)
+          : (UINT32_MAX_PLUS_1 - prevVn.hash + vn.hash);
+      }
+      sectors[i] = {
+        idx: i,
+        vn,
+        node: getNodeById(vn.nodeId),
+        startHash: prevVn.hash,
+        endHash: vn.hash,
+        startAngle: prevVn.angle,
+        endAngle: vn.angle,
+        startDeg: prevVn.deg,
+        endDeg: vn.deg,
+        spanFrac: spanHash / UINT32_MAX_PLUS_1,
+        keyCount: 0,
+        traffic: 0,
+        backupIds: []
+      };
+    }
+
+    // Precompute clockwise distinct physical backups per sector
+    for (let i = 0; i < sectors.length; i++) {
+      const reps = getDistinctReplicas(ring, i, state.replicas, N);
+      sectors[i].backupIds = reps.slice(1).map(r => r.nodeId);
+    }
+    state.sectors = sectors;
+
+    // 4. Build active key slice with authentic hashes
+    const keySlice = new Array(state.keyCount);
+    for (let i = 0; i < state.keyCount; i++) {
+      const mk = MASTER_KEYS[i];
+      const h1 = getKeyHash1(mk);
+      const h2 = getKeyHash2(mk);
+      keySlice[i] = {
+        idx: mk.idx,
+        name: mk.name,
+        hash1: h1,
+        hash2: h2,
+        angle: hashToAngle(h1),
+        jitter: mk.jitter,
+        traffic: 1,
+        isHot: false,
+        modNodeId: '',
+        ringPrimaryId: '',
+        ringServedId: '',
+        ringVnodeIdx: 0,
+        ringVnodeAngle: 0,
+        ringReplicaIds: [],
+        jumpNodeId: '',
+        spilled: false,
+        spilledToId: null
+      };
+    }
+
+    // 5. Compute authentic traffic weights (uniform or Zipf flash-sale burst)
+    const totalTraffic = computeZipfWeights(keySlice, ring, activeNodes);
+    state.totalTraffic = totalTraffic;
+
+    // 6. Initialize load accumulators
+    const modLoads = {}, modKeyCounts = {}, modExpected = {};
+    const ringLoads = {}, ringKeyCounts = {}, ringExpected = {}, ringCaps = {};
+    const jumpLoads = {}, jumpKeyCounts = {}, jumpExpected = {};
+
+    let totalWeight = 0;
+    for (const node of activeNodes) {
+      totalWeight += node.weight;
+      modLoads[node.id] = 0; modKeyCounts[node.id] = 0;
+      ringLoads[node.id] = 0; ringKeyCounts[node.id] = 0;
+      jumpLoads[node.id] = 0; jumpKeyCounts[node.id] = 0;
+    }
+
+    for (const node of activeNodes) {
+      const uniformExp = totalTraffic / N;
+      const weightedExp = totalTraffic * (node.weight / totalWeight);
+      modExpected[node.id] = uniformExp;
+      jumpExpected[node.id] = uniformExp;
+      ringExpected[node.id] = weightedExp;
+      ringCaps[node.id] = Math.ceil(state.boundedC * weightedExp);
+    }
+
+    // 7. Assign every single key across all 3 algorithms authentically
+    const spillMap = new Map(); // "from->to" => { fromNodeId, toNodeId, amount, fromAngle, toAngle }
+    let spilledReqTotal = 0;
+
+    // Order processing for Bounded Load: process normal keys + hot keys deterministically
+    for (let i = 0; i < keySlice.length; i++) {
+      const k = keySlice[i];
+
+      // (1) Traditional Modulo: hash(k) % N
+      const modNode = activeNodes[k.hash1 % N];
+      k.modNodeId = modNode.id;
+      modKeyCounts[modNode.id]++;
+      modLoads[modNode.id] += k.traffic;
+
+      // (3) Google Jump Consistent Hash
+      const jBucket = jumpConsistentHash(k.hash1, k.hash2, N);
+      const jumpNode = activeNodes[jBucket];
+      k.jumpNodeId = jumpNode.id;
+      jumpKeyCounts[jumpNode.id]++;
+      jumpLoads[jumpNode.id] += k.traffic;
+
+      // (2) Consistent Hash Ring (+ VNodes + Distinct Replicas + Optional Bounded Load)
+      const sIdx = binarySearchRing(ring, k.hash1);
+      const reps = getDistinctReplicas(ring, sIdx, state.replicas, N);
+      const primaryVn = reps[0];
+      k.ringVnodeIdx = sIdx;
+      k.ringVnodeAngle = primaryVn.angle;
+      k.ringPrimaryId = primaryVn.nodeId;
+      k.ringServedId = primaryVn.nodeId;
+      k.ringReplicaIds = reps.map(r => r.nodeId);
+
+      sectors[sIdx].keyCount++;
+      sectors[sIdx].traffic += k.traffic;
+
+      if (!state.boundedEnabled) {
+        ringKeyCounts[primaryVn.nodeId]++;
+        ringLoads[primaryVn.nodeId] += k.traffic;
+      } else {
+        // Authentic Google Bounded Load (c = 1.25): clockwise overflow spill per request unit
+        let remaining = k.traffic;
+        const visited = new Set();
+        let primaryAssigned = false;
+        const len = ring.length;
+        for (let step = 0; step < len && remaining > 0; step++) {
+          const candVn = ring[(sIdx + step) % len];
+          const cid = candVn.nodeId;
+          if (visited.has(cid)) continue;
+          visited.add(cid);
+
+          const avail = ringCaps[cid] - ringLoads[cid];
+          if (avail > 0) {
+            const take = Math.min(remaining, avail);
+            ringLoads[cid] += take;
+            remaining -= take;
+
+            if (!primaryAssigned) {
+              ringKeyCounts[cid]++;
+              k.ringServedId = cid;
+              primaryAssigned = true;
+            }
+            if (cid !== primaryVn.nodeId) {
+              k.spilled = true;
+              k.spilledToId = cid;
+              spilledReqTotal += take;
+              const flowKey = `${primaryVn.nodeId}->${cid}`;
+              let f = spillMap.get(flowKey);
+              if (!f) {
+                f = {
+                  fromNodeId: primaryVn.nodeId,
+                  toNodeId: cid,
+                  fromAngle: primaryVn.angle,
+                  toAngle: candVn.angle,
+                  amount: 0
+                };
+                spillMap.set(flowKey, f);
+              }
+              f.amount += take;
+            }
+          }
+        }
+        // Fallback safety if rounding left 1 unit (should not occur since sum(caps) >= c * total)
+        if (remaining > 0) {
+          ringLoads[primaryVn.nodeId] += remaining;
+          if (!primaryAssigned) ringKeyCounts[primaryVn.nodeId]++;
+        }
+      }
+    }
+
+    state.keys = keySlice;
+
+    // 8. Authentic per-key migration counts & visual FX generation
+    let migMod = 0, migRing = 0, migJump = 0;
+    let zeroLossPromotions = 0;
+    let coldTakeovers = 0;
+    const migratedSectorIndices = new Set();
+    const migratedSamples = [];
+    const failoverArcs = [];
+
+    if (sameKeySet && prevMod && prevRingPrimary && prevJump) {
+      for (let i = 0; i < keySlice.length; i++) {
+        const k = keySlice[i];
+        if (prevMod[i] !== k.modNodeId) migMod++;
+        if (prevJump[i] !== k.jumpNodeId) migJump++;
+        if (prevRingPrimary[i] !== k.ringPrimaryId) {
+          migRing++;
+          migratedSectorIndices.add(k.ringVnodeIdx);
+          if (migratedSamples.length < 180 || (i % 7 === 0 && migratedSamples.length < 260)) {
+            migratedSamples.push({
+              fromAngle: prevRingVnodeAngle[i],
+              toAngle: k.ringVnodeAngle,
+              keyAngle: k.angle,
+              newNodeId: k.ringPrimaryId,
+              oldNodeId: prevRingPrimary[i]
+            });
+          }
+          if (eventMeta && eventMeta.type === 'fail' && prevRingPrimary[i] === eventMeta.nodeId) {
+            if (prevRingReplicas[i] && prevRingReplicas[i].includes(k.ringPrimaryId)) {
+              zeroLossPromotions++;
+            } else {
+              coldTakeovers++;
+            }
+            if (failoverArcs.length < 36) {
+              failoverArcs.push({
+                fromAngle: prevRingVnodeAngle[i],
+                toAngle: k.ringVnodeAngle,
+                alpha: 1.0,
+                born: performance.now()
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Peak load ratio on Consistent Ring
+    let peakRatio = 0;
+    for (const node of activeNodes) {
+      const exp = ringExpected[node.id] || 1;
+      const ratio = (ringLoads[node.id] || 0) / exp;
+      if (ratio > peakRatio) peakRatio = ratio;
+    }
+
+    // Compute CVs
+    const modCv = computeWeightedCV(activeNodes, modLoads, false);
+    const ringCv = computeWeightedCV(activeNodes, ringLoads, true);
+    const jumpCv = computeWeightedCV(activeNodes, jumpLoads, false);
+
+    // Jump Hash contextual engineering trade-off annotation
+    const hasHeteroWeights = activeNodes.some(n => n.weight !== 1);
+    let jumpNote = '0 B 内存 · 尾端增删最优';
+    let jumpWarn = false;
+    if (eventMeta && (eventMeta.type === 'fail' || eventMeta.type === 'remove') && !eventMeta.wasTail) {
+      jumpNote = '⚠ 非尾端移除: 槽位前移触发级联重映射';
+      jumpWarn = true;
+    } else if (hasHeteroWeights) {
+      jumpNote = '0 B 内存 · 仅支持无权均匀槽位';
+      jumpWarn = false;
+    } else if (eventMeta && eventMeta.type === 'scaleOut') {
+      jumpNote = `尾端扩容最优 · 理论 ${(100 / N).toFixed(1)}%`;
+    }
+
+    let failoverMode = null;
+    if (eventMeta && eventMeta.type === 'fail') {
+      failoverMode = {
+        zeroLoss: zeroLossPromotions,
+        coldMiss: coldTakeovers,
+        nodeId: eventMeta.nodeId
+      };
+    }
+
+    const totalK = keySlice.length;
+    state.stats = {
+      mod: {
+        migrated: migMod,
+        pct: totalK ? (migMod / totalK) * 100 : 0,
+        cv: modCv,
+        loads: modLoads,
+        keyCounts: modKeyCounts,
+        expected: modExpected
+      },
+      ring: {
+        migrated: migRing,
+        pct: totalK ? (migRing / totalK) * 100 : 0,
+        cv: ringCv,
+        loads: ringLoads,
+        keyCounts: ringKeyCounts,
+        expected: ringExpected,
+        caps: ringCaps,
+        spilledReq: spilledReqTotal,
+        peakRatio,
+        spillFlows: Array.from(spillMap.values()),
+        failoverMode
+      },
+      jump: {
+        migrated: migJump,
+        pct: totalK ? (migJump / totalK) * 100 : 0,
+        cv: jumpCv,
+        loads: jumpLoads,
+        keyCounts: jumpKeyCounts,
+        expected: jumpExpected,
+        note: jumpNote,
+        warn: jumpWarn
+      }
+    };
+
+    // 9. Spawn visual animations & synthesized audio
+    triggerTransitionFx(eventMeta, migratedSectorIndices, migratedSamples, failoverArcs);
+
+    // 10. Recompute Probe Result
+    updateProbeResult();
+
+    // 11. Recompute VNodes(1->200) real convergence sweep curve
+    if (!eventMeta || ['init', 'reset', 'scaleOut', 'fail', 'recover', 'remove', 'weight', 'hashAlgo', 'keyCount', 'zipf'].includes(eventMeta.type)) {
+      recomputeVnodeSweep(activeNodes);
+    }
+
+    // 12. Record timeline event
+    if (eventMeta && !eventMeta.silent) {
+      pushEventRecord(eventMeta);
+    }
+
+    // 13. Update DOM & charts
+    renderAllUI(eventMeta);
+  }
+
+  function triggerTransitionFx(eventMeta, migratedSectorIndices, migratedSamples, failoverArcs) {
+    const now = performance.now();
+    const isFail = eventMeta && eventMeta.type === 'fail';
+
+    // Golden affected arc flashes
+    if (migratedSectorIndices.size > 0 && !isFail) {
+      state.fx.goldenArcs = [];
+      for (const sIdx of migratedSectorIndices) {
+        const sec = state.sectors[sIdx];
+        if (sec) {
+          state.fx.goldenArcs.push({
+            startAngle: sec.startAngle,
+            endAngle: sec.endAngle,
+            alpha: 1.0,
+            born: now
+          });
+        }
+      }
+    }
+
+    // Crimson pulsing failover arcs
+    if (isFail && failoverArcs.length > 0) {
+      state.fx.crimsonArcs = failoverArcs;
+    }
+
+    // Golden or crimson migration particles
+    const maxParticles = Math.min(110, migratedSamples.length);
+    for (let i = 0; i < maxParticles; i++) {
+      const sample = migratedSamples[Math.floor((i / maxParticles) * migratedSamples.length)];
+      state.fx.particles.push({
+        fromAngle: sample.keyAngle,
+        toAngle: sample.toAngle,
+        t: -Math.random() * 0.18,
+        speed: 0.72 + Math.random() * 0.55,
+        color: isFail ? '#fb7185' : '#fde047',
+        size: isFail ? 3.2 : 2.8,
+        type: isFail ? 'fail' : 'migrate'
+      });
+    }
+    if (state.fx.particles.length > 260) {
+      state.fx.particles.splice(0, state.fx.particles.length - 260);
+    }
+
+    // Bounded load spill burst particles
+    if (state.boundedEnabled && state.stats.ring.spillFlows.length > 0) {
+      for (const flow of state.stats.ring.spillFlows) {
+        const count = Math.min(14, Math.max(3, Math.round(flow.amount / 40)));
+        for (let i = 0; i < count; i++) {
+          state.fx.particles.push({
+            fromAngle: flow.fromAngle,
+            toAngle: flow.toAngle,
+            t: -Math.random() * 0.5,
+            speed: 0.6 + Math.random() * 0.4,
+            color: '#38bdf8',
+            size: 2.6,
+            type: 'spill'
+          });
+        }
+      }
+    }
+
+    // Modulo avalanche visual alarm flash
+    if (state.stats.mod.pct >= 40) {
+      state.fx.avalancheTimer = 1.0;
+    }
+
+    // Trigger Web Audio synth
+    if (eventMeta) {
+      if (eventMeta.type === 'scaleOut' || eventMeta.type === 'recover') {
+        sound.playNodeOnline();
+        if (state.stats.ring.migrated > 0) {
+          sound.playMigrationSparkles(state.stats.ring.pct / 100, false);
+        }
+      } else if (eventMeta.type === 'fail' || eventMeta.type === 'remove') {
+        sound.playNodeFail();
+      } else if (eventMeta.type === 'bounded' && state.boundedEnabled) {
+        sound.playMigrationSparkles(0.8, true);
+      } else if (['weight', 'hashAlgo', 'vnodes'].includes(eventMeta.type) && state.stats.ring.migrated > 0) {
+        sound.playMigrationSparkles(Math.min(1, state.stats.ring.pct / 50), false);
+      } else if (eventMeta.type === 'zipf' && state.zipfEnabled) {
+        sound.playNodeFail();
+      }
+    }
+  }
+
+  function recomputeVnodeSweep(activeNodes) {
+    // Authentic sweep computing real CV% across VNODE_SWEEP_POINTS for current keys & hash algo
+    const points = [];
+    const sampleKeys = state.keys;
+    const N = activeNodes.length;
+    if (N <= 1) {
+      state.sweepData = { ring: VNODE_SWEEP_POINTS.map(v => ({ v, cv: 0 })), jumpCv: 0 };
+      return;
+    }
+    for (const v of VNODE_SWEEP_POINTS) {
+      const ring = buildRingVnodes(activeNodes, v, state.hashAlgo);
+      const loads = {};
+      for (const node of activeNodes) loads[node.id] = 0;
+      for (let i = 0; i < sampleKeys.length; i++) {
+        const k = sampleKeys[i];
+        const idx = binarySearchRing(ring, k.hash1);
+        loads[ring[idx].nodeId] += 1; // uniform key distribution CV sweep
+      }
+      const cv = computeWeightedCV(activeNodes, loads, true);
+      points.push({ v, cv });
+    }
+    // Jump uniform CV baseline
+    const jLoads = {};
+    for (const node of activeNodes) jLoads[node.id] = 0;
+    for (let i = 0; i < sampleKeys.length; i++) {
+      const b = jumpConsistentHash(sampleKeys[i].hash1, sampleKeys[i].hash2, N);
+      jLoads[activeNodes[b].id] += 1;
+    }
+    const jumpUniformCv = computeWeightedCV(activeNodes, jLoads, false);
+    state.sweepData = { ring: points, jumpCv: jumpUniformCv };
+  }
+
+  function updateProbeResult() {
+    const raw = (state.probeKey || '').trim();
+    const activeNodes = getActiveNodes();
+    if (!raw || activeNodes.length === 0 || state.ringVnodes.length === 0) {
+      state.probeResult = null;
+      return;
+    }
+    const h1 = hash32(raw, state.hashAlgo, false);
+    const h2 = hash32(raw, state.hashAlgo, true);
+    const angle = hashToAngle(h1);
+    const deg = hashToDeg(h1);
+
+    const sIdx = binarySearchRing(state.ringVnodes, h1);
+    const reps = getDistinctReplicas(state.ringVnodes, sIdx, state.replicas, activeNodes.length);
+    const modNode = activeNodes[h1 % activeNodes.length];
+    const jumpNode = activeNodes[jumpConsistentHash(h1, h2, activeNodes.length)];
+
+    // Check if this key exists in current dataset and suffered bounded load overflow
+    let spillToNode = null;
+    if (state.boundedEnabled) {
+      const match = state.keys.find(k => k.name === raw);
+      if (match && match.spilled && match.spilledToId) {
+        spillToNode = getNodeById(match.spilledToId);
+      } else {
+        // Check if primary node is currently at cap
+        const pId = reps[0].nodeId;
+        if ((state.stats.ring.loads[pId] || 0) >= (state.stats.ring.caps[pId] || Infinity)) {
+          // Find next clockwise under-cap physical node
+          const len = state.ringVnodes.length;
+          for (let step = 1; step < len; step++) {
+            const cand = state.ringVnodes[(sIdx + step) % len];
+            if (cand.nodeId !== pId && (state.stats.ring.loads[cand.nodeId] || 0) < (state.stats.ring.caps[cand.nodeId] || Infinity)) {
+              spillToNode = getNodeById(cand.nodeId);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    state.probeResult = {
+      key: raw,
+      hash1: h1,
+      hex: toHex32(h1),
+      angle,
+      deg,
+      sectorIdx: sIdx,
+      hitVnode: reps[0],
+      replicas: reps,
+      modNode,
+      jumpNode,
+      spillToNode
+    };
+  }
+
+  function pushEventRecord(meta) {
+    state.stepCounter++;
+    const rec = {
+      step: state.stepCounter,
+      type: meta.type,
+      label: meta.label,
+      modPct: state.stats.mod.pct,
+      ringPct: state.stats.ring.pct,
+      jumpPct: state.stats.jump.pct,
+      modCv: state.stats.mod.cv,
+      ringCv: state.stats.ring.cv,
+      jumpCv: state.stats.jump.cv
+    };
+    state.events.push(rec);
+    if (state.events.length > 30) state.events.shift();
+  }
+
+  /* =========================================================================
+   * 5. CLUSTER MUTATION ACTIONS
+   * ========================================================================= */
+  function createNodeObj(seq) {
+    const id = `node-${String(seq).padStart(2, '0')}`;
+    const color = NODE_PALETTE[(seq - 1) % NODE_PALETTE.length];
+    return { id, color, weight: 1, status: 'alive' };
+  }
+
+  function initBaseline(isReset = false) {
+    state.hashAlgo = 'murmur3';
+    state.keyCount = 2000;
+    state.replicas = 2;
+    state.vnodes = 32;
+    state.zipfEnabled = false;
+    state.boundedEnabled = false;
+    state.focusedNodeId = null;
+    state.nextNodeSeq = 1;
+    state.nodes = [];
+    for (let i = 0; i < 4; i++) {
+      state.nodes.push(createNodeObj(state.nextNodeSeq++));
+    }
+    state.events = [];
+    state.stepCounter = 0;
+    state.fx.goldenArcs = [];
+    state.fx.crimsonArcs = [];
+    state.fx.particles = [];
+    state.fx.avalancheTimer = 0;
+    state.view.zoom = 1.0;
+    state.view.panX = 0;
+    state.view.panY = 0;
+    state.probeKey = 'user:1001';
+
+    syncControlStates();
+    recomputeCluster({ type: isReset ? 'reset' : 'init', label: '初始基线 (N=4, v=32)' });
+    if (isReset) sound.playUiClick(480);
+  }
+
+  function actionScaleOut() {
+    if (state.nodes.length >= MAX_NODES) return;
+    const prevActive = getActiveNodes().length;
+    const newNode = createNodeObj(state.nextNodeSeq++);
+    state.nodes.push(newNode);
+    const nextActive = prevActive + 1;
+    recomputeCluster({
+      type: 'scaleOut',
+      nodeId: newNode.id,
+      label: `+扩容 ${newNode.id} (N=${prevActive}→${nextActive})`
+    });
+  }
+
+  function actionFailNode(targetId = null) {
+    const active = getActiveNodes();
+    if (active.length <= 1) return;
+    let node;
+    if (targetId) {
+      node = active.find(n => n.id === targetId);
+    } else {
+      // Pick a non-tail active node (index 1 if available) so user sees both Ring zero-loss failover & Jump non-tail trade-off
+      node = active.length > 2 ? active[1] : active[0];
+    }
+    if (!node) return;
+    const wasTail = active[active.length - 1].id === node.id;
+    node.status = 'down';
+    recomputeCluster({
+      type: 'fail',
+      nodeId: node.id,
+      wasTail,
+      label: `⚡宕机 ${node.id}${wasTail ? ' (尾槽)' : ' (中间节点)'}`
+    });
+  }
+
+  function actionRecoverNode(nodeId) {
+    const node = getNodeById(nodeId);
+    if (!node || node.status === 'alive') return;
+    node.status = 'alive';
+    recomputeCluster({
+      type: 'recover',
+      nodeId: node.id,
+      label: `↻恢复 ${node.id}`
+    });
+  }
+
+  function actionHealAll() {
+    const downNodes = state.nodes.filter(n => n.status === 'down');
+    if (downNodes.length === 0) return;
+    downNodes.forEach(n => { n.status = 'alive'; });
+    recomputeCluster({
+      type: 'recover',
+      label: `↻全部恢复 (${downNodes.length} 台)`
+    });
+  }
+
+  function actionRemoveNode(nodeId) {
+    const active = getActiveNodes();
+    const target = getNodeById(nodeId);
+    if (!target) return;
+    if (target.status === 'alive' && active.length <= 1) return;
+    const wasTail = active.length > 0 && active[active.length - 1].id === nodeId;
+    state.nodes = state.nodes.filter(n => n.id !== nodeId);
+    if (state.focusedNodeId === nodeId) state.focusedNodeId = null;
+    recomputeCluster({
+      type: 'remove',
+      nodeId,
+      wasTail,
+      label: `−缩容移除 ${nodeId}`
+    });
+  }
+
+  function actionSetWeight(nodeId, weight) {
+    const node = getNodeById(nodeId);
+    if (!node || node.weight === weight) return;
+    const prevW = node.weight;
+    node.weight = weight;
+    recomputeCluster({
+      type: 'weight',
+      nodeId,
+      label: `⚖权重 ${nodeId} ${prevW}×→${weight}×`
+    });
+  }
+
+  function actionSetVnodes(v, commitEvent = false) {
+    const clamped = Math.max(1, Math.min(200, Math.round(v)));
+    const changed = state.vnodes !== clamped;
+    state.vnodes = clamped;
+    syncSliderVisual();
+    if (changed || commitEvent) {
+      recomputeCluster({
+        type: 'vnodes',
+        silent: !commitEvent,
+        label: `虚拟节点 v=${clamped}`
+      });
+    }
+  }
+
+  function actionSetHashAlgo(algo) {
+    if (state.hashAlgo === algo) return;
+    state.hashAlgo = algo;
+    syncControlStates();
+    recomputeCluster({
+      type: 'hashAlgo',
+      label: `哈希切至 ${algo === 'murmur3' ? 'Murmur3' : 'FNV-1a'}`
+    });
+  }
+
+  function actionSetKeyCount(count) {
+    if (state.keyCount === count) return;
+    state.keyCount = count;
+    syncControlStates();
+    recomputeCluster({
+      type: 'keyCount',
+      label: `键集规模 ${count.toLocaleString()}`
+    });
+  }
+
+  function actionSetReplicas(r) {
+    if (state.replicas === r) return;
+    state.replicas = r;
+    syncControlStates();
+    sound.playUiClick(580 + r * 60);
+    recomputeCluster({
+      type: 'replicas',
+      label: `副本因子 R=${r}`
+    });
+  }
+
+  function actionToggleZipf() {
+    state.zipfEnabled = !state.zipfEnabled;
+    syncControlStates();
+    recomputeCluster({
+      type: 'zipf',
+      label: state.zipfEnabled ? '🔥注入 Zipf 秒杀热点' : '关闭 Zipf 热点攻击'
+    });
+  }
+
+  function actionToggleBounded() {
+    state.boundedEnabled = !state.boundedEnabled;
+    syncControlStates();
+    recomputeCluster({
+      type: 'bounded',
+      label: state.boundedEnabled ? `◈ 开启 Bounded Load (c=${state.boundedC})` : '关闭 Bounded Load'
+    });
+  }
+
+  /* =========================================================================
+   * 6. DOM RENDERING & TELEMETRY BINDING
+   * ========================================================================= */
+  const dom = {
+    btnScaleOut: document.getElementById('btnScaleOut'),
+    btnFailNode: document.getElementById('btnFailNode'),
+    btnZipf: document.getElementById('btnZipf'),
+    btnBounded: document.getElementById('btnBounded'),
+    btnReset: document.getElementById('btnReset'),
+    btnAudio: document.getElementById('btnAudio'),
+    audioIcon: document.getElementById('audioIcon'),
+    audioLabel: document.getElementById('audioLabel'),
+    vnodesSlider: document.getElementById('vnodesSlider'),
+    vnodesValue: document.getElementById('vnodesValue'),
+    hudActiveNodes: document.getElementById('hudActiveNodes'),
+    hudTotalVnodes: document.getElementById('hudTotalVnodes'),
+    hudTheoryMig: document.getElementById('hudTheoryMig'),
+    hudBanner: document.getElementById('hudBanner'),
+    arenaWorkloadBadge: document.getElementById('arenaWorkloadBadge'),
+    probeInput: document.getElementById('probeInput'),
+    probeReadout: document.getElementById('probeReadout'),
+    sectorTooltip: document.getElementById('sectorTooltip'),
+    btnZoomReset: document.getElementById('btnZoomReset'),
+
+    cardMod: document.getElementById('cardMod'),
+    modBadge: document.getElementById('modBadge'),
+    modMigPct: document.getElementById('modMigPct'),
+    modMigCount: document.getElementById('modMigCount'),
+    modCv: document.getElementById('modCv'),
+    modMigStrip: document.getElementById('modMigStrip'),
+    modBars: document.getElementById('modBars'),
+
+    cardRing: document.getElementById('cardRing'),
+    ringBadge: document.getElementById('ringBadge'),
+    ringMigPct: document.getElementById('ringMigPct'),
+    ringMigCount: document.getElementById('ringMigCount'),
+    ringCv: document.getElementById('ringCv'),
+    ringMigStrip: document.getElementById('ringMigStrip'),
+    ringBars: document.getElementById('ringBars'),
+
+    cardJump: document.getElementById('cardJump'),
+    jumpBadge: document.getElementById('jumpBadge'),
+    jumpMigPct: document.getElementById('jumpMigPct'),
+    jumpMigCount: document.getElementById('jumpMigCount'),
+    jumpCv: document.getElementById('jumpCv'),
+    jumpMigStrip: document.getElementById('jumpMigStrip'),
+    jumpBars: document.getElementById('jumpBars'),
+
+    nodesList: document.getElementById('nodesList'),
+    nodeRosterMeta: document.getElementById('nodeRosterMeta'),
+    btnHealAll: document.getElementById('btnHealAll'),
+    timelineList: document.getElementById('timelineList'),
+    eventCountMeta: document.getElementById('eventCountMeta'),
+
+    ringCanvas: document.getElementById('ringCanvas'),
+    historyChart: document.getElementById('historyChart'),
+    cvChart: document.getElementById('cvChart')
+  };
+
+  function syncSliderVisual() {
+    dom.vnodesSlider.value = String(state.vnodes);
+    dom.vnodesSlider.style.setProperty('--attr-min', dom.vnodesSlider.min || '1');
+    dom.vnodesSlider.style.setProperty('--attr-max', dom.vnodesSlider.max || '200');
+    dom.vnodesSlider.style.setProperty('--control-value', String(state.vnodes));
+    dom.vnodesSlider.setAttribute('aria-valuetext', `每单位权重 ${state.vnodes} 个虚拟节点`);
+    dom.vnodesValue.textContent = String(state.vnodes);
+    document.querySelectorAll('.vnode-presets .mini-chip').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.dataset.vn) === state.vnodes);
+    });
+  }
+
+  function syncControlStates() {
+    document.querySelectorAll('#hashAlgoGroup .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.hash === state.hashAlgo);
+    });
+    document.querySelectorAll('#keyCountGroup .seg-btn').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.keys) === state.keyCount);
+    });
+    document.querySelectorAll('#replicaGroup .seg-btn').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.replicas) === state.replicas);
+    });
+    dom.btnZipf.classList.toggle('active', state.zipfEnabled);
+    dom.btnZipf.setAttribute('aria-pressed', String(state.zipfEnabled));
+    dom.btnBounded.classList.toggle('active', state.boundedEnabled);
+    dom.btnBounded.setAttribute('aria-pressed', String(state.boundedEnabled));
+    dom.probeInput.value = state.probeKey;
+    syncSliderVisual();
+  }
+
+  function cvColorStyle(cv) {
+    if (cv <= 10) return 'color:#34d399;border-color:rgba(52,211,153,0.42);';
+    if (cv <= 25) return 'color:#fbbf24;border-color:rgba(251,191,36,0.42);';
+    return 'color:#fb7185;border-color:rgba(244,63,94,0.52);';
+  }
+
+  function renderMiniBars(container, activeNodes, loadsMap, expectedMap, options = {}) {
+    const { showCapLine = false, capsMap = null } = options;
+    let maxVal = 1;
+    for (const node of activeNodes) {
+      const v = loadsMap[node.id] || 0;
+      if (v > maxVal) maxVal = v;
+      if (showCapLine && capsMap && (capsMap[node.id] || 0) > maxVal) {
+        maxVal = capsMap[node.id];
+      }
+    }
+    const scaleMax = maxVal * 1.12;
+    let html = '';
+
+    if (showCapLine && capsMap && activeNodes.length > 0) {
+      const refCap = capsMap[activeNodes[0].id] || 0;
+      const uniformCaps = activeNodes.every(n => n.weight === activeNodes[0].weight);
+      if (uniformCaps && refCap > 0) {
+        const frac = Math.min(0.98, Math.max(0.08, refCap / scaleMax));
+        // Track starts 15px from bottom (padding 3 + lbl 10 + gap 2) and has height ~26px
+        const bottomPx = (15 + frac * 26).toFixed(1);
+        html += `<div class="cap-line" style="inset-block-end:${bottomPx}px"><span class="cap-line-label">Cap ${state.boundedC}× (${refCap})</span></div>`;
+      }
+    }
+
+    for (const node of activeNodes) {
+      const val = loadsMap[node.id] || 0;
+      const exp = expectedMap[node.id] || 1;
+      const ratio = val / exp;
+      const heightPct = Math.max(8, Math.min(100, (val / scaleMax) * 100));
+      const isOverloaded = ratio > 1.38 && state.zipfEnabled && !showCapLine;
+      const barColor = isOverloaded ? '#f43f5e' : node.color;
+      const shortName = node.id.replace('node-', 'N');
+      const dispVal = val >= 1000 ? (val / 1000).toFixed(1) + 'k' : String(val);
+      html += `
+        <div class="mini-bar-col" title="${node.id}: 负载 ${val.toLocaleString()} (${(ratio * 100).toFixed(0)}% 基准)">
+          <span class="mini-bar-val">${dispVal}</span>
+          <div class="mini-bar-track">
+            <div class="mini-bar-fill ${isOverloaded ? 'overloaded' : ''}" style="block-size:${heightPct.toFixed(1)}%;background:${barColor};"></div>
+          </div>
+          <span class="mini-bar-lbl">${shortName}</span>
+        </div>`;
+    }
+    container.innerHTML = html;
+  }
+
+  function renderProbeReadout() {
+    const p = state.probeResult;
+    if (!p) {
+      dom.probeReadout.innerHTML = '<span style="color:var(--text-muted)">探针已关闭：输入任意 Key 即可追踪十六进制哈希角、命中虚拟节点与全部互异物理副本链</span>';
+      return;
+    }
+    const repHtml = p.replicas.map((r, i) => {
+      const role = i === 0 ? '主' : `备${i}`;
+      return `<span class="probe-chip"><span class="node-dot" style="background:${r.color}"></span>${role}:${r.nodeId}</span>`;
+    }).join('<span style="color:var(--text-muted)">→</span>');
+
+    const spillHtml = p.spillToNode
+      ? `<span class="probe-chip" style="border-color:rgba(56,189,248,0.65);color:#7dd3fc;">溢出⇢${p.spillToNode.id}</span>`
+      : '';
+
+    dom.probeReadout.innerHTML = `
+      <span class="probe-chip" style="border-color:rgba(251,191,36,0.5);color:#fde68a;">${p.hex} · ${p.deg.toFixed(2)}°</span>
+      <span class="probe-chip">命中 ${p.hitVnode.label}</span>
+      ${repHtml}
+      ${spillHtml}
+      <span style="color:var(--text-muted)">| Mod:<strong style="color:${p.modNode.color}">${p.modNode.id}</strong> · Jump:<strong style="color:${p.jumpNode.color}">${p.jumpNode.id}</strong></span>
+    `;
+  }
+
+  function renderBanner(eventMeta) {
+    const { mod, ring, jump } = state.stats;
+    const activeCount = getActiveNodes().length;
+    dom.hudBanner.className = 'hud-banner';
+
+    if (!eventMeta || eventMeta.type === 'init' || eventMeta.type === 'reset') {
+      dom.hudBanner.textContent = `基线就绪：${state.keyCount.toLocaleString()} 条真实 Key 按 ${state.hashAlgo === 'murmur3' ? 'Murmur3' : 'FNV-1a'} 落环 · 点击「扩容加 1 台」见证局部黄金迁移 vs 取模 80% 雪崩`;
+      return;
+    }
+
+    if (eventMeta.type === 'scaleOut') {
+      const theory = (100 / activeCount).toFixed(1);
+      dom.hudBanner.textContent = `扩容 ${eventMeta.nodeId}：哈希环仅迁 ${ring.pct.toFixed(1)}% (理论 1/N=${theory}%) · Jump ${jump.pct.toFixed(1)}% · 传统取模雪崩 ${mod.pct.toFixed(1)}%！`;
+      return;
+    }
+
+    if (eventMeta.type === 'fail') {
+      dom.hudBanner.classList.add('danger');
+      const fm = ring.failoverMode;
+      if (state.replicas >= 2 && fm) {
+        dom.hudBanner.textContent = `⚡ ${eventMeta.nodeId} 宕机：R=${state.replicas} 顺时针红弧零丢失接管 ${fm.zeroLoss.toLocaleString()} 键 (仅迁 ${ring.pct.toFixed(1)}%) · 取模震荡 ${mod.pct.toFixed(1)}%`;
+      } else {
+        dom.hudBanner.textContent = `⚡ ${eventMeta.nodeId} 宕机 (R=1 无副本冷接管 ${ring.migrated.toLocaleString()} 键, ${ring.pct.toFixed(1)}%) · 建议开启 R=2/3 零丢失容灾`;
+      }
+      return;
+    }
+
+    if (eventMeta.type === 'zipf' && state.zipfEnabled) {
+      dom.hudBanner.classList.add('danger');
+      dom.hudBanner.textContent = `🔥 Zipf 秒杀热点打爆 ${state.hotVictimNodeId}：峰值负载达 ${ring.peakRatio.toFixed(2)}× 均值 (CV ${ring.cv.toFixed(1)}%)！${state.boundedEnabled ? '已由 Bounded Load 压平' : '点击「Bounded Load」顺时针溢出分流'}`;
+      return;
+    }
+
+    if (eventMeta.type === 'bounded') {
+      if (state.boundedEnabled) {
+        dom.hudBanner.classList.add('spill');
+        dom.hudBanner.textContent = `◈ Bounded Load (c=${state.boundedC}) 生效：溢出分流 ${ring.spilledReq.toLocaleString()} 次请求，峰值压平至 ${ring.peakRatio.toFixed(2)}× (CV ${ring.cv.toFixed(1)}%)`;
+      } else {
+        dom.hudBanner.textContent = `已关闭 Bounded Load：峰值节点负载回升至 ${ring.peakRatio.toFixed(2)}× 均值 (CV ${ring.cv.toFixed(1)}%)`;
+      }
+      return;
+    }
+
+    if (eventMeta.type === 'hashAlgo') {
+      dom.hudBanner.textContent = `切换 ${state.hashAlgo === 'murmur3' ? 'Murmur3 (强雪崩)' : 'FNV-1a (弱后缀雪崩)'}：哈希环 CV = ${ring.cv.toFixed(1)}%，观察虚拟节点在环上的散列聚簇差异`;
+      return;
+    }
+
+    if (eventMeta.type === 'weight') {
+      dom.hudBanner.textContent = `${eventMeta.label}：虚拟节点按硬件权重比例重排，受波及弧段局部迁移 ${ring.pct.toFixed(1)}% (${ring.migrated.toLocaleString()} 键)`;
+      return;
+    }
+
+    dom.hudBanner.textContent = `${eventMeta.label} · 哈希环 CV ${ring.cv.toFixed(1)}% · 迁移 ${ring.pct.toFixed(1)}% (取模 ${mod.pct.toFixed(1)}% · Jump ${jump.pct.toFixed(1)}%)`;
+  }
+
+  function renderNodeRoster(activeNodes) {
+    const { ring } = state.stats;
+    const totalDown = state.nodes.length - activeNodes.length;
+    dom.nodeRosterMeta.textContent = `${activeNodes.length}/${state.nodes.length} 在线`;
+    dom.btnHealAll.style.display = totalDown > 0 ? 'inline-flex' : 'none';
+    dom.btnScaleOut.disabled = state.nodes.length >= MAX_NODES;
+    dom.btnFailNode.disabled = activeNodes.length <= 1;
+
+    let html = '';
+    for (const node of state.nodes) {
+      const isAlive = node.status === 'alive';
+      const vCount = isAlive ? state.vnodes * node.weight : 0;
+      const load = isAlive ? (ring.loads[node.id] || 0) : 0;
+      const keys = isAlive ? (ring.keyCounts[node.id] || 0) : 0;
+      const exp = isAlive ? (ring.expected[node.id] || 1) : 1;
+      const ratio = isAlive ? load / exp : 0;
+      const sharePct = isAlive && state.totalTraffic > 0 ? (load / state.totalTraffic) * 100 : 0;
+      const isOverloaded = isAlive && ratio > 1.38;
+      const isCapped = isAlive && state.boundedEnabled && load >= (ring.caps[node.id] || Infinity) - 1 && ring.spilledReq > 0;
+      const barWidth = isAlive ? Math.min(100, ratio * 55) : 0;
+
+      let statusBadge = '';
+      if (!isAlive) statusBadge = '<span class="status-pill down">DOWN</span>';
+      else if (isOverloaded) statusBadge = `<span class="status-pill hot">${ratio.toFixed(1)}×过载</span>`;
+      else if (isCapped) statusBadge = `<span class="status-pill cap">1.25×限流</span>`;
+
+      const disableKill = isAlive && activeNodes.length <= 1;
+      const loadStr = state.zipfEnabled ? `${load.toLocaleString()} QPS` : `${keys.toLocaleString()} 键`;
+
+      html += `
+        <div class="node-row ${!isAlive ? 'down' : ''} ${isOverloaded ? 'overloaded' : ''} ${state.focusedNodeId === node.id ? 'focused' : ''}" data-node-id="${node.id}">
+          <span class="node-dot" style="background:${isAlive ? node.color : '#f43f5e'};box-shadow:0 0 8px ${isAlive ? node.color : '#f43f5e'}"></span>
+          <div class="node-name-col">
+            <span class="node-id">${node.id} ${statusBadge}</span>
+            <span class="node-vcount">${isAlive ? `${vCount} vnodes` : '已离线宕机'}</span>
+          </div>
+          <div class="node-load-col">
+            <div class="node-load-text">
+              <span>${loadStr}</span>
+              <span>${sharePct.toFixed(1)}%</span>
+            </div>
+            <div class="node-load-track">
+              <div class="node-load-bar" style="inline-size:${barWidth.toFixed(1)}%;background:${isOverloaded ? '#f43f5e' : node.color};"></div>
+            </div>
+          </div>
+          <div class="weight-group" role="group" aria-label="${node.id} 硬件权重">
+            ${[1, 2, 4].map(w => `<button type="button" class="w-btn ${node.weight === w ? 'active' : ''}" data-action="weight" data-node="${node.id}" data-weight="${w}">${w}×</button>`).join('')}
+          </div>
+          <div class="node-ops">
+            ${isAlive
+              ? `<button type="button" class="op-btn fail" data-action="fail" data-node="${node.id}" ${disableKill ? 'disabled title="至少保留 1 台在线节点"' : 'title="模拟此节点宕机"'}>宕机</button>`
+              : `<button type="button" class="op-btn heal" data-action="recover" data-node="${node.id}" title="恢复节点上线">恢复</button>`
+            }
+            <button type="button" class="op-btn remove" data-action="remove" data-node="${node.id}" ${disableKill ? 'disabled' : ''} title="彻底移除该节点">×</button>
+          </div>
+        </div>
+      `;
+    }
+    dom.nodesList.innerHTML = html;
+  }
+
+  function renderTimeline() {
+    dom.eventCountMeta.textContent = `${state.events.length} 条记录`;
+    let html = '';
+    for (let i = state.events.length - 1; i >= 0; i--) {
+      const ev = state.events[i];
+      const isLatest = i === state.events.length - 1;
+      html += `
+        <div class="event-item ${isLatest ? 'latest' : ''}">
+          <span class="ev-step">#${ev.step}</span>
+          <span class="ev-label" title="${ev.label}">${ev.label}</span>
+          <span class="ev-stats">
+            <span class="ev-tag-mod" title="传统取模迁移率">Mod ${ev.modPct.toFixed(1)}%</span>
+            <span class="ev-tag-ring" title="一致性哈希环迁移率">Ring ${ev.ringPct.toFixed(1)}%</span>
+            <span class="ev-tag-jump" title="Jump Hash 迁移率">Jump ${ev.jumpPct.toFixed(1)}%</span>
+          </span>
+        </div>`;
+    }
+    dom.timelineList.innerHTML = html;
+  }
+
+  function renderAllUI(eventMeta) {
+    const activeNodes = getActiveNodes();
+    const N = activeNodes.length;
+    const { mod, ring, jump } = state.stats;
+
+    // Top-left Canvas HUD
+    dom.hudActiveNodes.textContent = `${N}/${state.nodes.length}`;
+    dom.hudTotalVnodes.textContent = String(state.ringVnodes.length);
+    dom.hudTheoryMig.textContent = `${(100 / (N + 1)).toFixed(1)}%`;
+    renderBanner(eventMeta);
+
+    // Workload badge
+    dom.arenaWorkloadBadge.textContent = state.zipfEnabled
+      ? `Zipf 热点 · ${state.totalTraffic.toLocaleString()} QPS`
+      : `均匀负载 · ${state.keyCount.toLocaleString()} Keys`;
+
+    // 1. Modulo Card
+    const isModAvalanche = mod.pct >= 45;
+    dom.cardMod.classList.remove('avalanche');
+    if (isModAvalanche) {
+      void dom.cardMod.offsetWidth; // trigger re-pulse
+      dom.cardMod.classList.add('avalanche');
+    }
+    dom.modMigPct.textContent = `${mod.pct.toFixed(1)}%`;
+    dom.modMigPct.className = `mig-pct ${isModAvalanche ? 'danger' : (mod.pct > 0 ? 'gold' : 'neutral')}`;
+    dom.modMigCount.textContent = `迁移 ${mod.migrated.toLocaleString()} / ${state.keyCount.toLocaleString()}`;
+    dom.modCv.textContent = `CV ${mod.cv.toFixed(1)}%`;
+    dom.modCv.style.cssText = cvColorStyle(mod.cv);
+    dom.modMigStrip.style.inlineSize = `${Math.min(100, mod.pct).toFixed(1)}%`;
+    if (isModAvalanche) {
+      dom.modBadge.textContent = `💥 全网雪崩迁移 ${mod.pct.toFixed(0)}%+`;
+      dom.modBadge.className = 'algo-badge hot';
+    } else if (mod.pct > 0) {
+      dom.modBadge.textContent = `重映射 ${mod.migrated.toLocaleString()} 键`;
+      dom.modBadge.className = 'algo-badge warn';
+    } else {
+      dom.modBadge.textContent = `N=${N} · 扩容必雪崩`;
+      dom.modBadge.className = 'algo-badge';
+    }
+    renderMiniBars(dom.modBars, activeNodes, mod.loads, mod.expected);
+
+    // 2. Consistent Ring Card
+    dom.cardRing.classList.toggle('ring-gold', ring.pct > 0 && ring.pct < 45);
+    dom.ringMigPct.textContent = `${ring.pct.toFixed(1)}%`;
+    dom.ringMigPct.className = `mig-pct ${ring.pct > 0 ? 'gold' : 'safe'}`;
+    dom.ringMigCount.textContent = `迁移 ${ring.migrated.toLocaleString()} / ${state.keyCount.toLocaleString()}`;
+    dom.ringCv.textContent = `CV ${ring.cv.toFixed(1)}%`;
+    dom.ringCv.style.cssText = cvColorStyle(ring.cv);
+    dom.ringMigStrip.style.inlineSize = `${Math.min(100, ring.pct).toFixed(1)}%`;
+    if (state.boundedEnabled && ring.spilledReq > 0) {
+      dom.ringBadge.textContent = `溢出分流 ${ring.spilledReq.toLocaleString()} · 峰 ${ring.peakRatio.toFixed(2)}×`;
+      dom.ringBadge.className = 'algo-badge spill';
+    } else if (ring.failoverMode && state.replicas >= 2) {
+      dom.ringBadge.textContent = `R=${state.replicas} 零丢失热接管`;
+      dom.ringBadge.className = 'algo-badge good';
+    } else if (ring.pct > 0) {
+      dom.ringBadge.textContent = `v=${state.vnodes} · 理论 ${(100 / N).toFixed(1)}%`;
+      dom.ringBadge.className = 'algo-badge good';
+    } else {
+      dom.ringBadge.textContent = `v=${state.vnodes} · 局部弧段迁移`;
+      dom.ringBadge.className = 'algo-badge good';
+    }
+    renderMiniBars(dom.ringBars, activeNodes, ring.loads, ring.expected, {
+      showCapLine: state.boundedEnabled,
+      capsMap: ring.caps
+    });
+
+    // 3. Jump Consistent Hash Card
+    dom.cardJump.classList.toggle('jump-warn', jump.warn);
+    dom.jumpMigPct.textContent = `${jump.pct.toFixed(1)}%`;
+    dom.jumpMigPct.className = `mig-pct ${jump.pct >= 45 ? 'danger' : (jump.pct > 0 ? 'gold' : 'safe')}`;
+    dom.jumpMigCount.textContent = `迁移 ${jump.migrated.toLocaleString()} / ${state.keyCount.toLocaleString()}`;
+    dom.jumpCv.textContent = `CV ${jump.cv.toFixed(1)}%`;
+    dom.jumpCv.style.cssText = cvColorStyle(jump.cv);
+    dom.jumpMigStrip.style.inlineSize = `${Math.min(100, jump.pct).toFixed(1)}%`;
+    dom.jumpBadge.textContent = jump.note;
+    dom.jumpBadge.className = `algo-badge ${jump.warn ? 'warn' : ''}`;
+    renderMiniBars(dom.jumpBars, activeNodes, jump.loads, jump.expected);
+
+    // Probe, Nodes, Timeline, Charts
+    renderProbeReadout();
+    renderNodeRoster(activeNodes);
+    renderTimeline();
+    drawHistoryChart();
+    drawCvChart();
+  }
+
+  /* =========================================================================
+   * 7. CENTRAL ASTROLABE 360° HASH RING CANVAS RENDERER (60 FPS)
+   * ========================================================================= */
+  const ringCtx = dom.ringCanvas.getContext('2d');
+  const canvasMetrics = { w: 800, h: 600, dpr: 1, cx: 400, cy: 300, baseR: 210 };
+
+  function resizeCanvasToParent(canvas, ctx) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(100, Math.floor(rect.width));
+    const h = Math.max(80, Math.floor(rect.height));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w, h, dpr };
+  }
+
+  function syncAllCanvases() {
+    const m = resizeCanvasToParent(dom.ringCanvas, ringCtx);
+    canvasMetrics.w = m.w;
+    canvasMetrics.h = m.h;
+    canvasMetrics.dpr = m.dpr;
+    canvasMetrics.cx = m.w * 0.5;
+    // Balanced vertical center so 0° (top) and 180° (bottom above probe dock) both have generous breathing room
+    canvasMetrics.cy = m.h * 0.44;
+    canvasMetrics.baseR = Math.max(105, Math.min(m.w * 0.295, m.h * 0.305));
+    drawHistoryChart();
+    drawCvChart();
+  }
+
+  function normalizeAngleClockwise(a) {
+    let x = a + HALF_PI; // shift so 12 o'clock (-PI/2) is 0
+    x = ((x % TWO_PI) + TWO_PI) % TWO_PI;
+    return x;
+  }
+
+  function drawClockwiseArc(ctx, cx, cy, radius, startAngle, endAngle) {
+    const s = normalizeAngleClockwise(startAngle);
+    const e = normalizeAngleClockwise(endAngle);
+    let sweep = e - s;
+    if (sweep <= 0) sweep += TWO_PI;
+    ctx.arc(cx, cy, radius, startAngle, startAngle + sweep, false);
+  }
+
+  function interpolateAngleCW(a1, a2, t) {
+    const s = normalizeAngleClockwise(a1);
+    const e = normalizeAngleClockwise(a2);
+    let diff = e - s;
+    if (diff < 0) diff += TWO_PI;
+    return a1 + diff * t;
+  }
+
+  function interpolateShortestAngle(a1, a2, t) {
+    let diff = a2 - a1;
+    while (diff > Math.PI) diff -= TWO_PI;
+    while (diff < -Math.PI) diff += TWO_PI;
+    return a1 + diff * t;
+  }
+
+  function drawRingFrame(ts) {
+    const dt = Math.min(0.05, (ts - (state.fx.lastFrameTs || ts)) / 1000);
+    state.fx.lastFrameTs = ts;
+
+    const ctx = ringCtx;
+    const { w, h, cx: baseCx, cy: baseCy, baseR } = canvasMetrics;
+    const cx = baseCx + state.view.panX;
+    const cy = baseCy + state.view.panY;
+    const R = baseR * state.view.zoom;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 1. Subtle deep-space astrolabe background aura
+    const bgGrad = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * 1.65);
+    bgGrad.addColorStop(0, 'rgba(22, 46, 94, 0.28)');
+    bgGrad.addColorStop(0.55, 'rgba(11, 20, 42, 0.18)');
+    bgGrad.addColorStop(1, 'rgba(5, 8, 18, 0)');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. Astrolabe concentric coordinate rings & crosshairs
+    ctx.save();
+    ctx.strokeStyle = 'rgba(72, 118, 195, 0.12)';
+    ctx.lineWidth = 1;
+    [0.42, 0.68, 0.88, 1.13, 1.25].forEach(mult => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * mult, 0, TWO_PI);
+      ctx.stroke();
+    });
+
+    // Crosshairs (0°/90°/180°/270°)
+    ctx.setLineDash([3, 6]);
+    ctx.strokeStyle = 'rgba(90, 140, 220, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(cx - R * 1.28, cy);
+    ctx.lineTo(cx + R * 1.28, cy);
+    ctx.moveTo(cx, cy - R * 1.28);
+    ctx.lineTo(cx, cy + R * 1.28);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Degree tick compass around outer bezel (every 5°, major every 15°, cardinal every 90°)
+    const tickInner = R * 1.13;
+    for (let deg = 0; deg < 360; deg += 5) {
+      const ang = (deg / 360) * TWO_PI - HALF_PI;
+      const isCardinal = deg % 90 === 0;
+      const isMajor = deg % 15 === 0;
+      const len = isCardinal ? 12 : (isMajor ? 7 : 4);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * tickInner, cy + Math.sin(ang) * tickInner);
+      ctx.lineTo(cx + Math.cos(ang) * (tickInner + len), cy + Math.sin(ang) * (tickInner + len));
+      ctx.strokeStyle = isCardinal ? 'rgba(56, 189, 248, 0.68)' : (isMajor ? 'rgba(130, 170, 235, 0.35)' : 'rgba(90, 125, 185, 0.2)');
+      ctx.lineWidth = isCardinal ? 1.5 : 1;
+      ctx.stroke();
+    }
+
+    // Cardinal 0°/90°/180°/270° & 32-bit Hex labels
+    const cardinals = [
+      { deg: 0, label: '0° · 0x00000000', ang: -HALF_PI, ox: 0, oy: -16, align: 'center' },
+      { deg: 90, label: '90° · 0x40000000', ang: 0, ox: 18, oy: 4, align: 'left' },
+      { deg: 180, label: '180° · 0x80000000', ang: HALF_PI, ox: 0, oy: 20, align: 'center' },
+      { deg: 270, label: '270° · 0xC0000000', ang: Math.PI, ox: -18, oy: 4, align: 'right' }
+    ];
+    ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillStyle = 'rgba(156, 198, 250, 0.86)';
+    for (const c of cardinals) {
+      ctx.textAlign = c.align;
+      const lx = cx + Math.cos(c.ang) * (tickInner + 4) + c.ox;
+      const ly = cy + Math.sin(c.ang) * (tickInner + 4) + c.oy;
+      ctx.fillText(c.label, lx, ly);
+    }
+    ctx.restore();
+
+    // 3. Draw Clockwise Ownership Arcs on the Main Ring
+    const sectors = state.sectors;
+    const hoverIdx = state.view.hoverSectorIdx;
+    const focusedId = state.focusedNodeId;
+    const arcThickness = Math.max(8, Math.min(20, 12 * Math.sqrt(state.view.zoom)));
+    const heatPulse = 0.5 + 0.5 * Math.sin(ts * 0.008);
+
+    for (let i = 0; i < sectors.length; i++) {
+      const sec = sectors[i];
+      const isHovered = i === hoverIdx;
+      const isNodeFocused = focusedId && sec.vn.nodeId === focusedId;
+      const isDimmed = focusedId && sec.vn.nodeId !== focusedId;
+      const isHotVictimArc = state.zipfEnabled && !state.boundedEnabled && state.hotVictimNodeId === sec.vn.nodeId;
+
+      ctx.save();
+      ctx.beginPath();
+      if (sectors.length === 1) {
+        ctx.arc(cx, cy, R, 0, TWO_PI);
+      } else {
+        drawClockwiseArc(ctx, cx, cy, R, sec.startAngle, sec.endAngle);
+      }
+      ctx.strokeStyle = isHotVictimArc ? '#fb7185' : sec.vn.color;
+      ctx.globalAlpha = isDimmed ? 0.22 : (isHovered || isNodeFocused || isHotVictimArc ? 1.0 : 0.78);
+      ctx.lineWidth = isHovered ? arcThickness + 6 : (isNodeFocused ? arcThickness + 3 : (isHotVictimArc ? arcThickness + 2 + heatPulse * 2.5 : arcThickness));
+      ctx.lineCap = 'butt';
+      if (isHovered || isNodeFocused || isHotVictimArc) {
+        ctx.shadowColor = isHotVictimArc ? '#f43f5e' : sec.vn.color;
+        ctx.shadowBlur = isHovered ? 20 : (isHotVictimArc ? 14 + heatPulse * 10 : 12);
+      }
+      ctx.stroke();
+
+      // Hover radial translucent wedge fill
+      if (isHovered) {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        if (sectors.length === 1) {
+          ctx.arc(cx, cy, R + arcThickness * 0.6, 0, TWO_PI);
+        } else {
+          drawClockwiseArc(ctx, cx, cy, R + arcThickness * 0.6, sec.startAngle, sec.endAngle);
+        }
+        ctx.closePath();
+        ctx.fillStyle = sec.vn.color;
+        ctx.globalAlpha = 0.14;
+        ctx.shadowBlur = 0;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. Golden Migration Highlight Arcs (fade gracefully)
+    for (let i = state.fx.goldenArcs.length - 1; i >= 0; i--) {
+      const ga = state.fx.goldenArcs[i];
+      ga.alpha -= dt * 0.42;
+      if (ga.alpha <= 0.01) {
+        state.fx.goldenArcs.splice(i, 1);
+        continue;
+      }
+      ctx.save();
+      ctx.beginPath();
+      drawClockwiseArc(ctx, cx, cy, R, ga.startAngle, ga.endAngle);
+      ctx.strokeStyle = `rgba(253, 224, 71, ${ga.alpha.toFixed(3)})`;
+      ctx.lineWidth = arcThickness + 8 * ga.alpha;
+      ctx.shadowColor = '#fbbf24';
+      ctx.shadowBlur = 22 * ga.alpha;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. Pulsing Crimson Failover Takeover Arcs
+    const pulseWave = 0.55 + 0.45 * Math.sin(ts * 0.012);
+    for (let i = state.fx.crimsonArcs.length - 1; i >= 0; i--) {
+      const ca = state.fx.crimsonArcs[i];
+      ca.alpha -= dt * 0.28;
+      if (ca.alpha <= 0.01) {
+        state.fx.crimsonArcs.splice(i, 1);
+        continue;
+      }
+      const a = ca.alpha * (0.65 + 0.35 * pulseWave);
+      ctx.save();
+      ctx.beginPath();
+      drawClockwiseArc(ctx, cx, cy, R + arcThickness * 0.72, ca.fromAngle, ca.toAngle);
+      ctx.strokeStyle = `rgba(244, 63, 94, ${a.toFixed(3)})`;
+      ctx.lineWidth = 4.2;
+      ctx.shadowColor = '#f43f5e';
+      ctx.shadowBlur = 18 * a;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6. Bounded Load Continuous Clockwise Overflow Spill Arcs + Directional Arrowheads
+    if (state.boundedEnabled && state.stats.ring.spillFlows.length > 0) {
+      const dashOffset = -(ts * 0.06);
+      for (let fi = 0; fi < state.stats.ring.spillFlows.length; fi++) {
+        const flow = state.stats.ring.spillFlows[fi];
+        const spillR = R * (0.855 - (fi % 3) * 0.032);
+        ctx.save();
+        ctx.beginPath();
+        drawClockwiseArc(ctx, cx, cy, spillR, flow.fromAngle, flow.toAngle);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
+        ctx.lineWidth = Math.min(4.5, 1.8 + Math.log10(flow.amount + 10) * 1.0);
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = dashOffset;
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 12;
+        ctx.stroke();
+
+        // Clockwise arrowhead at target angle
+        const ax = cx + Math.cos(flow.toAngle) * spillR;
+        const ay = cy + Math.sin(flow.toAngle) * spillR;
+        const tangent = flow.toAngle + HALF_PI;
+        ctx.setLineDash([]);
+        ctx.translate(ax, ay);
+        ctx.rotate(tangent);
+        ctx.beginPath();
+        ctx.moveTo(5, 0);
+        ctx.lineTo(-4, -3.5);
+        ctx.lineTo(-4, 3.5);
+        ctx.closePath();
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 7. Orbital Real Key Starfield Belt (all 500/2000/5000 real keys at exact hash angles!)
+    const keys = state.keys;
+    const beltRadius = R * 1.068;
+    const beltSpread = Math.max(8, R * 0.048);
+    const keyDotSize = keys.length > 3000 ? 1.45 : (keys.length > 1000 ? 1.8 : 2.3);
+    const nodeColorCache = {};
+    for (const n of state.nodes) nodeColorCache[n.id] = n.color;
+
+    ctx.save();
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const kr = beltRadius + k.jitter * beltSpread;
+      const kx = cx + Math.cos(k.angle) * kr;
+      const ky = cy + Math.sin(k.angle) * kr;
+      const ownerColor = nodeColorCache[k.ringServedId] || '#94a3b8';
+
+      if (k.isHot && state.zipfEnabled) {
+        const hotPulse = 2.4 + 1.8 * Math.sin(ts * 0.01 + i);
+        ctx.fillStyle = k.spilled ? '#38bdf8' : '#fb923c';
+        ctx.globalAlpha = 0.95;
+        ctx.beginPath();
+        ctx.arc(kx, ky, hotPulse, 0, TWO_PI);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = ownerColor;
+        ctx.globalAlpha = focusedId && k.ringServedId !== focusedId ? 0.14 : 0.62;
+        ctx.fillRect(kx - keyDotSize * 0.5, ky - keyDotSize * 0.5, keyDotSize, keyDotSize);
+      }
+    }
+    ctx.restore();
+
+    // 8. Ghost Virtual Nodes (Failed Physical Machines)
+    if (state.ghostVnodes.length > 0) {
+      ctx.save();
+      const ghostAlpha = 0.45 + 0.35 * Math.sin(ts * 0.008);
+      ctx.strokeStyle = `rgba(244, 63, 94, ${ghostAlpha.toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i < state.ghostVnodes.length; i++) {
+        const g = state.ghostVnodes[i];
+        const gx = cx + Math.cos(g.angle) * R;
+        const gy = cy + Math.sin(g.angle) * R;
+        const s = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(gx - s, gy - s);
+        ctx.lineTo(gx + s, gy + s);
+        ctx.moveTo(gx + s, gy - s);
+        ctx.lineTo(gx - s, gy + s);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 9. Virtual Node Beacons on the Ring Circumference
+    const vCountTotal = state.ringVnodes.length;
+    const vDotR = vCountTotal > 320 ? 2.1 : (vCountTotal > 140 ? 2.9 : 4.2);
+    ctx.save();
+    for (let i = 0; i < vCountTotal; i++) {
+      const vn = state.ringVnodes[i];
+      const vx = cx + Math.cos(vn.angle) * R;
+      const vy = cy + Math.sin(vn.angle) * R;
+      const isHovered = i === hoverIdx;
+      const isFocused = focusedId && vn.nodeId === focusedId;
+      const isDimmed = focusedId && vn.nodeId !== focusedId;
+
+      ctx.beginPath();
+      ctx.arc(vx, vy, isHovered ? vDotR + 3 : (isFocused ? vDotR + 1.5 : vDotR), 0, TWO_PI);
+      ctx.fillStyle = isHovered ? '#ffffff' : vn.color;
+      ctx.globalAlpha = isDimmed ? 0.2 : 0.96;
+      ctx.fill();
+      if (vCountTotal <= 160 || isHovered || isFocused) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#050812';
+        ctx.stroke();
+      }
+
+      // Show crisp vnode label when zoomed in or very few vnodes
+      if ((vCountTotal <= 20 || state.view.zoom >= 2.8) && !isDimmed && (i % Math.max(1, Math.floor(vCountTotal / 48)) === 0 || isHovered)) {
+        const lx = cx + Math.cos(vn.angle) * (R - 18);
+        const ly = cy + Math.sin(vn.angle) * (R - 18);
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = vn.color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(vn.label, lx, ly);
+      }
+    }
+    ctx.restore();
+
+    // 10. Animated Golden / Crimson / Cyan Migration & Spill Particles
+    for (let i = state.fx.particles.length - 1; i >= 0; i--) {
+      const p = state.fx.particles[i];
+      p.t += dt * p.speed;
+      if (p.t >= 1) {
+        state.fx.particles.splice(i, 1);
+        continue;
+      }
+      if (p.t < 0) continue;
+
+      const eased = 1 - Math.pow(1 - p.t, 3);
+      const ang = p.type === 'spill' || p.type === 'fail'
+        ? interpolateAngleCW(p.fromAngle, p.toAngle, eased)
+        : interpolateShortestAngle(p.fromAngle, p.toAngle, eased);
+
+      // Arc smoothly inward or outward during flight
+      const arch = Math.sin(p.t * Math.PI) * (p.type === 'spill' ? -R * 0.14 : R * 0.09);
+      const pr = R + arch;
+      const px = cx + Math.cos(ang) * pr;
+      const py = cy + Math.sin(ang) * pr;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py, p.size * (1 - p.t * 0.35), 0, TWO_PI);
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = Math.sin(p.t * Math.PI);
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 10;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Spawn ambient gentle spill particles while Bounded Load is actively spilling
+    if (state.boundedEnabled && state.stats.ring.spillFlows.length > 0 && state.fx.particles.length < 48 && Math.random() < 0.45) {
+      const flow = state.stats.ring.spillFlows[Math.floor(Math.random() * state.stats.ring.spillFlows.length)];
+      state.fx.particles.push({
+        fromAngle: flow.fromAngle,
+        toAngle: flow.toAngle,
+        t: 0,
+        speed: 0.65 + Math.random() * 0.35,
+        color: '#38bdf8',
+        size: 2.5,
+        type: 'spill'
+      });
+    }
+
+    // 11. Custom Key Probe Laser, Clockwise Lookup Arc & Multi-Replica Chain
+    if (state.probeResult) {
+      const p = state.probeResult;
+      const keyX = cx + Math.cos(p.angle) * (R * 1.11);
+      const keyY = cy + Math.sin(p.angle) * (R * 1.11);
+
+      ctx.save();
+      // Radial laser beam from center astrolabe to key angle
+      const laserGrad = ctx.createLinearGradient(cx, cy, keyX, keyY);
+      laserGrad.addColorStop(0, 'rgba(254, 240, 138, 0.08)');
+      laserGrad.addColorStop(0.55, 'rgba(254, 240, 138, 0.55)');
+      laserGrad.addColorStop(1, 'rgba(255, 255, 255, 0.96)');
+      ctx.strokeStyle = laserGrad;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(keyX, keyY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Key diamond marker on outer belt
+      ctx.translate(keyX, keyY);
+      ctx.rotate(p.angle + Math.PI / 4);
+      ctx.fillStyle = '#fef08a';
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 14;
+      ctx.fillRect(-4.5, -4.5, 9, 9);
+      ctx.restore();
+
+      // Clockwise sweep from key angle -> Primary -> Replica 2 -> Replica 3
+      let prevAng = p.angle;
+      for (let r = 0; r < p.replicas.length; r++) {
+        const repVn = p.replicas[r];
+        const hopR = R * (0.935 - r * 0.048);
+        ctx.save();
+        ctx.beginPath();
+        drawClockwiseArc(ctx, cx, cy, hopR, prevAng, repVn.angle);
+        ctx.strokeStyle = r === 0 ? '#fef08a' : repVn.color;
+        ctx.lineWidth = r === 0 ? 2.6 : 1.9;
+        if (r > 0) ctx.setLineDash([5, 4]);
+        ctx.shadowColor = r === 0 ? '#facc15' : repVn.color;
+        ctx.shadowBlur = 10;
+        ctx.stroke();
+        ctx.restore();
+
+        // Replica target halo & badge (R1 / R2 / R3)
+        const rx = cx + Math.cos(repVn.angle) * R;
+        const ry = cy + Math.sin(repVn.angle) * R;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(rx, ry, r === 0 ? 8.5 : 6.5, 0, TWO_PI);
+        ctx.strokeStyle = r === 0 ? '#fef08a' : '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.fillStyle = repVn.color;
+        ctx.shadowColor = repVn.color;
+        ctx.shadowBlur = 14;
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = '800 9px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#050812';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.shadowBlur = 0;
+        ctx.fillText(r === 0 ? 'P' : `R${r + 1}`, rx, ry + 0.5);
+        ctx.restore();
+
+        prevAng = repVn.angle;
+      }
+
+      // If Bounded Load spilled this key, draw cyan dashed chord to spilled node
+      if (p.spillToNode) {
+        const targetVn = state.ringVnodes.find(v => v.nodeId === p.spillToNode.id);
+        if (targetVn) {
+          ctx.save();
+          ctx.beginPath();
+          drawClockwiseArc(ctx, cx, cy, R * 0.78, p.hitVnode.angle, targetVn.angle);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([4, 3]);
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 12;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 12. Center Astrolabe Telemetry Dial
+    const coreR = Math.min(R * 0.4, 88);
+    if (coreR >= 36) {
+      ctx.save();
+      const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, coreR);
+      coreGrad.addColorStop(0, 'rgba(13, 24, 48, 0.94)');
+      coreGrad.addColorStop(1, 'rgba(7, 13, 27, 0.86)');
+      ctx.beginPath();
+      ctx.arc(cx, cy, coreR, 0, TWO_PI);
+      ctx.fillStyle = coreGrad;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.3)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#7ea2d8';
+      ctx.fillText(state.hashAlgo === 'murmur3' ? 'MURMUR3 · 32-BIT' : 'FNV-1A · 32-BIT', cx, cy - coreR * 0.46);
+
+      ctx.font = `800 ${Math.round(coreR * 0.31)}px "JetBrains Mono", monospace`;
+      const ringCvVal = state.stats.ring.cv;
+      ctx.fillStyle = ringCvVal <= 10 ? '#34d399' : (ringCvVal <= 25 ? '#fbbf24' : '#fb7185');
+      ctx.fillText(`${ringCvVal.toFixed(1)}%`, cx, cy - coreR * 0.04);
+
+      ctx.font = '600 9.5px "Inter", sans-serif';
+      ctx.fillStyle = '#9fb2d4';
+      ctx.fillText('环负载均衡 CV%', cx, cy + coreR * 0.28);
+
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(`R=${state.replicas} · ${state.boundedEnabled ? 'c=1.25' : '无界'}`, cx, cy + coreR * 0.56);
+      ctx.restore();
+    }
+
+    requestAnimationFrame(drawRingFrame);
+  }
+
+  /* =========================================================================
+   * 8. BOTTOM DOCK CHARTS (HISTORY MIGRATION BARS + VNODES CV CONVERGENCE)
+   * ========================================================================= */
+  const histCtx = dom.historyChart.getContext('2d');
+  const cvCtx = dom.cvChart.getContext('2d');
+
+  function drawHistoryChart() {
+    const { w, h } = resizeCanvasToParent(dom.historyChart, histCtx);
+    const ctx = histCtx;
+    ctx.clearRect(0, 0, w, h);
+
+    const pad = { top: 10, right: 10, bottom: 22, left: 32 };
+    const cw = Math.max(10, w - pad.left - pad.right);
+    const ch = Math.max(10, h - pad.top - pad.bottom);
+
+    // Grid lines (0%, 25%, 50%, 75%, 100%)
+    ctx.font = '500 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    [0, 25, 50, 75, 100].forEach(pct => {
+      const y = pad.top + ch * (1 - pct / 100);
+      ctx.strokeStyle = pct === 0 ? 'rgba(100,155,235,0.28)' : 'rgba(100,155,235,0.1)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(w - pad.right, y);
+      ctx.stroke();
+      if (pct % 50 === 0 || pct === 25) {
+        ctx.fillStyle = '#6c81a8';
+        ctx.fillText(`${pct}%`, pad.left - 5, y);
+      }
+    });
+
+    // Show last 8 events
+    const slice = state.events.slice(-8);
+    if (slice.length === 0) return;
+
+    const slotW = cw / Math.max(slice.length, 4);
+    const barW = Math.max(4, Math.min(14, (slotW - 10) / 3));
+
+    slice.forEach((ev, idx) => {
+      const gx = pad.left + idx * slotW + slotW * 0.5;
+      const vals = [
+        { pct: ev.modPct, color: '#f43f5e' },
+        { pct: ev.ringPct, color: '#fbbf24' },
+        { pct: ev.jumpPct, color: '#a78bfa' }
+      ];
+      vals.forEach((item, bi) => {
+        const bx = gx + (bi - 1.5) * (barW + 1.5);
+        const bh = Math.max(2, (Math.min(100, item.pct) / 100) * ch);
+        const by = pad.top + ch - bh;
+        ctx.fillStyle = item.color;
+        ctx.fillRect(bx, by, barW, bh);
+      });
+      ctx.fillStyle = '#9fb2d4';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`#${ev.step}`, gx, pad.top + ch + 5);
+    });
+  }
+
+  function drawCvChart() {
+    const { w, h } = resizeCanvasToParent(dom.cvChart, cvCtx);
+    const ctx = cvCtx;
+    ctx.clearRect(0, 0, w, h);
+
+    const pts = state.sweepData.ring;
+    if (!pts || pts.length === 0) return;
+
+    const pad = { top: 12, right: 14, bottom: 22, left: 34 };
+    const cw = Math.max(10, w - pad.left - pad.right);
+    const ch = Math.max(10, h - pad.top - pad.bottom);
+
+    let maxCv = Math.max(30, state.sweepData.jumpCv + 10);
+    for (const p of pts) if (p.cv > maxCv) maxCv = p.cv;
+    maxCv = Math.ceil(maxCv / 10) * 10;
+
+    // Log-ish x mapping so v=1..32 and 32..200 are both clearly visible
+    const xOfV = v => {
+      const norm = Math.log(v) / Math.log(200);
+      return pad.left + norm * cw;
+    };
+    const yOfCv = cv => pad.top + ch * (1 - Math.min(maxCv, cv) / maxCv);
+
+    // Horizontal grid
+    ctx.font = '500 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const ySteps = [0, maxCv * 0.5, maxCv];
+    ySteps.forEach(v => {
+      const y = yOfCv(v);
+      ctx.strokeStyle = v === 0 ? 'rgba(100,155,235,0.28)' : 'rgba(100,155,235,0.1)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(w - pad.right, y);
+      ctx.stroke();
+      ctx.fillStyle = '#6c81a8';
+      ctx.fillText(`${Math.round(v)}%`, pad.left - 5, y);
+    });
+
+    // X ticks
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    [1, 4, 16, 32, 100, 200].forEach(v => {
+      const x = xOfV(v);
+      ctx.fillStyle = '#6c81a8';
+      ctx.fillText(String(v), x, pad.top + ch + 5);
+    });
+
+    // Jump Hash flat reference line
+    const jy = yOfCv(state.sweepData.jumpCv);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(167, 139, 250, 0.78)';
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, jy);
+    ctx.lineTo(w - pad.right, jy);
+    ctx.stroke();
+    ctx.restore();
+
+    // Gradient area fill under Ring CV curve
+    ctx.save();
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      const x = xOfV(p.v);
+      const y = yOfCv(p.cv);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.lineTo(xOfV(pts[pts.length - 1].v), pad.top + ch);
+    ctx.lineTo(xOfV(pts[0].v), pad.top + ch);
+    ctx.closePath();
+    const areaGrad = ctx.createLinearGradient(0, pad.top, 0, pad.top + ch);
+    areaGrad.addColorStop(0, 'rgba(251, 191, 36, 0.28)');
+    areaGrad.addColorStop(1, 'rgba(251, 191, 36, 0.01)');
+    ctx.fillStyle = areaGrad;
+    ctx.fill();
+
+    // Ring CV curve stroke
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      const x = xOfV(p.v);
+      const y = yOfCv(p.cv);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Sweep points
+    for (const p of pts) {
+      ctx.beginPath();
+      ctx.arc(xOfV(p.v), yOfCv(p.cv), 2.3, 0, TWO_PI);
+      ctx.fillStyle = '#fde68a';
+      ctx.fill();
+    }
+
+    // Live crosshair for current vnodes slider value
+    const curX = xOfV(state.vnodes);
+    // Compute uniform CV at current vnodes via interpolation or live stat (if not Zipf)
+    let curCvDisplay = state.stats.ring.cv;
+    if (state.zipfEnabled) {
+      // Interpolate from uniform sweep curve so marker stays aligned to the uniform curve
+      let lo = pts[0], hi = pts[pts.length - 1];
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (state.vnodes >= pts[i].v && state.vnodes <= pts[i + 1].v) {
+          lo = pts[i]; hi = pts[i + 1]; break;
+        }
+      }
+      const frac = hi.v === lo.v ? 0 : (state.vnodes - lo.v) / (hi.v - lo.v);
+      curCvDisplay = lo.cv + (hi.cv - lo.cv) * frac;
+    }
+    const curY = yOfCv(curCvDisplay);
+
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.45)';
+    ctx.setLineDash([2, 3]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(curX, pad.top);
+    ctx.lineTo(curX, pad.top + ch);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.arc(curX, curY, 4.8, 0, TWO_PI);
+    ctx.fillStyle = '#fef08a';
+    ctx.shadowColor = '#fbbf24';
+    ctx.shadowBlur = 10;
+    ctx.fill();
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    const lblText = `v=${state.vnodes} (${curCvDisplay.toFixed(1)}%)`;
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    const tw = ctx.measureText(lblText).width;
+    const alignRight = curX > w * 0.65;
+    const tx = alignRight ? curX - 8 : curX + 8;
+    const ty = Math.max(pad.top + 13, Math.min(pad.top + ch - 10, curY - 12));
+    const pillX = alignRight ? tx - tw - 6 : tx - 3;
+    ctx.fillStyle = 'rgba(7, 13, 28, 0.88)';
+    ctx.fillRect(pillX, ty - 11, tw + 9, 14);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(pillX, ty - 11, tw + 9, 14);
+    ctx.fillStyle = '#fef3c7';
+    ctx.textAlign = alignRight ? 'right' : 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(lblText, tx, ty + 1);
+    ctx.restore();
+  }
+
+  /* =========================================================================
+   * 9. INTERACTIVE RING HIT-TESTING, HOVER TOOLTIP, ZOOM & PAN
+   * ========================================================================= */
+  function hitTestRingSector(clientX, clientY) {
+    const rect = dom.ringCanvas.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const cx = canvasMetrics.cx + state.view.panX;
+    const cy = canvasMetrics.cy + state.view.panY;
+    const R = canvasMetrics.baseR * state.view.zoom;
+
+    const dx = mx - cx;
+    const dy = my - cy;
+    const dist = Math.hypot(dx, dy);
+
+    // Hit band covering inner arc bezel to outer key belt
+    if (dist < R * 0.72 || dist > R * 1.18 || state.sectors.length === 0) {
+      return -1;
+    }
+
+    const angle = Math.atan2(dy, dx);
+    const cw = normalizeAngleClockwise(angle); // [0, 2PI)
+    const targetHash = Math.floor((cw / TWO_PI) * UINT32_MAX_PLUS_1) >>> 0;
+    return binarySearchRing(state.ringVnodes, targetHash);
+  }
+
+  function updateSectorTooltip(secIdx, mx, my) {
+    if (secIdx < 0 || !state.sectors[secIdx]) {
+      dom.sectorTooltip.classList.remove('visible');
+      return;
+    }
+    const sec = state.sectors[secIdx];
+    const node = sec.node;
+    const keyPct = state.keyCount > 0 ? (sec.keyCount / state.keyCount) * 100 : 0;
+    const backups = sec.backupIds.length > 0 ? sec.backupIds.join(' → ') : '无 (R=1)';
+
+    dom.sectorTooltip.innerHTML = `
+      <div class="tt-header">
+        <span style="display:inline-flex;align-items:center;gap:6px;">
+          <span class="node-dot" style="background:${node.color}"></span>
+          <span>${node.id} (${node.weight}×)</span>
+        </span>
+        <span style="font-family:var(--font-mono);color:${node.color};font-size:10.5px;">${sec.vn.label}</span>
+      </div>
+      <div class="tt-grid">
+        <span class="tt-k">虚拟节点位置</span><span class="tt-v">${toHex32(sec.endHash)} (${sec.endDeg.toFixed(2)}°)</span>
+        <span class="tt-k">顺时针管辖弧段</span><span class="tt-v">${sec.startDeg.toFixed(1)}° → ${sec.endDeg.toFixed(1)}°</span>
+        <span class="tt-k">弧长占环比例</span><span class="tt-v">${(sec.spanFrac * 100).toFixed(2)}%</span>
+        <span class="tt-k">实际落键明细</span><span class="tt-v" style="color:#fde68a;">${sec.keyCount.toLocaleString()} 键 (${keyPct.toFixed(2)}%)</span>
+        ${state.zipfEnabled ? `<span class="tt-k">扇区实时流量</span><span class="tt-v" style="color:#fb923c;">${sec.traffic.toLocaleString()} QPS</span>` : ''}
+        <span class="tt-k">顺时针容灾副本</span><span class="tt-v">${backups}</span>
+      </div>
+    `;
+
+    const stageRect = dom.ringCanvas.parentElement.getBoundingClientRect();
+    let left = mx + 16;
+    let top = my - 18;
+    const ttW = 256;
+    const ttH = 152;
+    if (left + ttW > stageRect.width - 10) left = mx - ttW - 16;
+    if (top + ttH > stageRect.height - 10) top = stageRect.height - ttH - 10;
+    if (top < 10) top = 10;
+    if (left < 10) left = 10;
+
+    dom.sectorTooltip.style.insetInlineStart = `${left}px`;
+    dom.sectorTooltip.style.insetBlockStart = `${top}px`;
+    dom.sectorTooltip.classList.add('visible');
+  }
+
+  function setZoom(nextZoom, anchorX = null, anchorY = null) {
+    const clamped = Math.max(0.75, Math.min(8.0, nextZoom));
+    if (anchorX !== null && anchorY !== null) {
+      const ratio = clamped / state.view.zoom;
+      const dx = anchorX - (canvasMetrics.cx + state.view.panX);
+      const dy = anchorY - (canvasMetrics.cy + state.view.panY);
+      state.view.panX -= dx * (ratio - 1);
+      state.view.panY -= dy * (ratio - 1);
+    }
+    state.view.zoom = clamped;
+    dom.btnZoomReset.textContent = `${clamped.toFixed(1)}×`;
+  }
+
+  /* =========================================================================
+   * 10. EVENT LISTENERS & WIRING
+   * ========================================================================= */
+  dom.btnScaleOut.addEventListener('click', actionScaleOut);
+  dom.btnFailNode.addEventListener('click', () => actionFailNode());
+  dom.btnZipf.addEventListener('click', actionToggleZipf);
+  dom.btnBounded.addEventListener('click', actionToggleBounded);
+  dom.btnReset.addEventListener('click', () => initBaseline(true));
+  dom.btnHealAll.addEventListener('click', actionHealAll);
+
+  const SVG_AUDIO_ON = '<svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.6L8.5 3.3v9.4L5.1 9.8H2.5z"/><path d="M10.8 5.6a3.4 3.4 0 0 1 0 4.8M12.7 3.8a6 6 0 0 1 0 8.4"/></svg>';
+  const SVG_AUDIO_OFF = '<svg class="btn-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.6L8.5 3.3v9.4L5.1 9.8H2.5z"/><path d="M11 6l3 4M14 6l-3 4"/></svg>';
+
+  dom.btnAudio.addEventListener('click', () => {
+    const on = sound.toggle();
+    dom.btnAudio.classList.toggle('active', on);
+    dom.btnAudio.setAttribute('aria-pressed', String(on));
+    dom.audioIcon.innerHTML = on ? SVG_AUDIO_ON : SVG_AUDIO_OFF;
+    dom.audioLabel.textContent = on ? '声效开启' : '声效静音';
+  });
+
+  // Parameter segmented groups
+  document.getElementById('hashAlgoGroup').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-hash]');
+    if (btn) actionSetHashAlgo(btn.dataset.hash);
+  });
+
+  document.getElementById('keyCountGroup').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-keys]');
+    if (btn) actionSetKeyCount(Number(btn.dataset.keys));
+  });
+
+  document.getElementById('replicaGroup').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-replicas]');
+    if (btn) actionSetReplicas(Number(btn.dataset.replicas));
+  });
+
+  // VNodes slider & quick chips
+  dom.vnodesSlider.addEventListener('input', () => {
+    actionSetVnodes(Number(dom.vnodesSlider.value), false);
+  });
+  dom.vnodesSlider.addEventListener('change', () => {
+    actionSetVnodes(Number(dom.vnodesSlider.value), true);
+  });
+
+  document.querySelector('.vnode-presets').addEventListener('click', e => {
+    const chip = e.target.closest('button[data-vn]');
+    if (chip) actionSetVnodes(Number(chip.dataset.vn), true);
+  });
+
+  // Probe controls
+  dom.probeInput.addEventListener('input', () => {
+    state.probeKey = dom.probeInput.value;
+    updateProbeResult();
+    renderProbeReadout();
+  });
+
+  document.querySelectorAll('.probe-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.probeKey = btn.dataset.key;
+      dom.probeInput.value = state.probeKey;
+      sound.playUiClick(740);
+      updateProbeResult();
+      renderProbeReadout();
+    });
+  });
+
+  document.getElementById('btnRandomProbe').addEventListener('click', () => {
+    if (state.keys.length === 0) return;
+    const pick = state.keys[Math.floor(Math.random() * state.keys.length)];
+    state.probeKey = pick.name;
+    dom.probeInput.value = state.probeKey;
+    sound.playUiClick(790);
+    updateProbeResult();
+    renderProbeReadout();
+  });
+
+  document.getElementById('btnClearProbe').addEventListener('click', () => {
+    state.probeKey = '';
+    dom.probeInput.value = '';
+    updateProbeResult();
+    renderProbeReadout();
+  });
+
+  // Physical node roster delegated events
+  dom.nodesList.addEventListener('click', e => {
+    const actionBtn = e.target.closest('button[data-action]');
+    if (actionBtn) {
+      e.stopPropagation();
+      const act = actionBtn.dataset.action;
+      const nid = actionBtn.dataset.node;
+      if (act === 'weight') actionSetWeight(nid, Number(actionBtn.dataset.weight));
+      else if (act === 'fail') actionFailNode(nid);
+      else if (act === 'recover') actionRecoverNode(nid);
+      else if (act === 'remove') actionRemoveNode(nid);
+      return;
+    }
+    const row = e.target.closest('.node-row[data-node-id]');
+    if (row) {
+      const nid = row.dataset.nodeId;
+      state.focusedNodeId = state.focusedNodeId === nid ? null : nid;
+      renderNodeRoster(getActiveNodes());
+    }
+  });
+
+  // Canvas wheel zoom, drag pan, double-click reset & sector hover inspection
+  dom.ringCanvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const rect = dom.ringCanvas.getBoundingClientRect();
+    const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
+    setZoom(state.view.zoom * factor, e.clientX - rect.left, e.clientY - rect.top);
+  }, { passive: false });
+
+  dom.ringCanvas.addEventListener('pointerdown', e => {
+    state.view.dragging = true;
+    state.view.lastX = e.clientX;
+    state.view.lastY = e.clientY;
+    dom.ringCanvas.classList.add('dragging');
+    dom.ringCanvas.setPointerCapture(e.pointerId);
+  });
+
+  dom.ringCanvas.addEventListener('pointermove', e => {
+    const rect = dom.ringCanvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    state.view.mouseX = mx;
+    state.view.mouseY = my;
+    state.view.mouseInside = true;
+
+    if (state.view.dragging) {
+      state.view.panX += e.clientX - state.view.lastX;
+      state.view.panY += e.clientY - state.view.lastY;
+      state.view.lastX = e.clientX;
+      state.view.lastY = e.clientY;
+      state.view.hoverSectorIdx = -1;
+      dom.sectorTooltip.classList.remove('visible');
+      return;
+    }
+
+    const idx = hitTestRingSector(e.clientX, e.clientY);
+    state.view.hoverSectorIdx = idx;
+    updateSectorTooltip(idx, mx, my);
+  });
+
+  dom.ringCanvas.addEventListener('pointerup', e => {
+    state.view.dragging = false;
+    dom.ringCanvas.classList.remove('dragging');
+    if (dom.ringCanvas.hasPointerCapture(e.pointerId)) {
+      dom.ringCanvas.releasePointerCapture(e.pointerId);
+    }
+  });
+
+  dom.ringCanvas.addEventListener('pointerleave', () => {
+    state.view.mouseInside = false;
+    state.view.hoverSectorIdx = -1;
+    dom.sectorTooltip.classList.remove('visible');
+  });
+
+  dom.ringCanvas.addEventListener('dblclick', () => {
+    state.view.panX = 0;
+    state.view.panY = 0;
+    setZoom(1.0);
+  });
+
+  document.getElementById('btnZoomIn').addEventListener('click', () => setZoom(state.view.zoom * 1.25));
+  document.getElementById('btnZoomOut').addEventListener('click', () => setZoom(state.view.zoom / 1.25));
+  dom.btnZoomReset.addEventListener('click', () => {
+    state.view.panX = 0;
+    state.view.panY = 0;
+    setZoom(1.0);
+  });
+
+  // ResizeObserver for crisp HiDPI rendering across all 3 canvases
+  const resizeObserver = new ResizeObserver(() => {
+    syncAllCanvases();
+  });
+  resizeObserver.observe(dom.ringCanvas.parentElement);
+  resizeObserver.observe(dom.historyChart.parentElement);
+  resizeObserver.observe(dom.cvChart.parentElement);
+
+  // Boot Simulation
+  syncAllCanvases();
+  initBaseline(false);
+  requestAnimationFrame(drawRingFrame);
+})();
+</script>
+</body>
+</html>

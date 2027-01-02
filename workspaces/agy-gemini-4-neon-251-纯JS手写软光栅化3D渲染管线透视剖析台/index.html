@@ -1,0 +1,4359 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>SoftRast Lab — 纯 JS 手写软光栅化 3D 渲染管线透视剖析台</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg-void: #0a0d13;
+  --bg-panel: #111620;
+  --bg-surface: #171e2b;
+  --bg-elevated: #20293b;
+  --bg-input: #0e131c;
+  --border: #283348;
+  --border-bright: #3c4d6b;
+  --text-primary: #eaf0f8;
+  --text-secondary: #a7b7cc;
+  --text-muted: #7c90aa;
+  --accent: #38bdf8;
+  --accent-strong: #0ea5e9;
+  --stage-vs: #38bdf8;
+  --stage-clip: #a78bfa;
+  --stage-raster: #f59e0b;
+  --stage-fs: #10b981;
+  --warn: #fbbf24;
+  --danger: #f43f5e;
+  --ok: #34d399;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-void);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Fallback for browsers without accent-color */
+@supports not (accent-color: auto) {
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 5px;
+    background: var(--border-bright);
+    border-radius: 3px;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-top: -4px;
+    cursor: pointer;
+  }
+}
+
+button, input, select {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-primary);
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  white-space: nowrap;
+}
+
+button:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-bright);
+}
+
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button.active {
+  background: #133147;
+  border-color: var(--accent);
+  color: #e0f5ff;
+  font-weight: 600;
+}
+
+button.warn-active {
+  background: #3d1522;
+  border-color: var(--danger);
+  color: #ffd4dd;
+  font-weight: 600;
+}
+
+/* App Shell */
+.app-shell {
+  display: grid;
+  grid-template-rows: 44px minmax(0, 1fr) 114px;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Top Bar */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 11px;
+  color: #06101c;
+  letter-spacing: -0.5px;
+}
+
+.brand-title {
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.2px;
+  color: var(--text-primary);
+}
+
+.brand-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: #102536;
+  border: 1px solid #215172;
+  color: #7dd3fc;
+}
+
+.preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.preset-bar::-webkit-scrollbar { display: none; }
+
+.preset-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+.preset-btn {
+  padding: 4px 8px;
+  font-size: 11px;
+  border-color: #2c3a52;
+  background: #151c28;
+}
+.preset-btn.active {
+  background: #15364d;
+  border-color: var(--accent);
+  color: #e6f7ff;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Main Workspace */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 356px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Viewport Stage */
+.stage-area {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 50% 45%, #121a28 0%, #0a0d13 78%);
+  overflow: hidden;
+  padding: 14px;
+  user-select: none;
+}
+
+.canvas-frame {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  height: 100%;
+  max-height: 100%;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-bright);
+  border-radius: 4px;
+  background: #070a0f;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+#fbCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: crosshair;
+}
+
+/* Viewport HUD Overlays */
+.hud-top-left {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  pointer-events: none;
+  z-index: 6;
+  max-width: calc(100% - 20px);
+}
+
+.hud-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 3px 7px;
+  border-radius: 3px;
+  background: rgba(13, 18, 28, 0.86);
+  border: 1px solid var(--border-bright);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-pill.warn {
+  background: rgba(68, 17, 30, 0.9);
+  border-color: var(--danger);
+  color: #fecdd3;
+  font-weight: 600;
+}
+
+.hud-pill.info {
+  background: rgba(14, 42, 62, 0.88);
+  border-color: var(--accent);
+  color: #bae6fd;
+}
+
+.hud-bottom-left {
+  position: absolute;
+  bottom: 6px;
+  left: 8px;
+  pointer-events: none;
+  z-index: 6;
+  font-size: 10px;
+  color: var(--text-secondary);
+  background: rgba(11, 15, 23, 0.80);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 7px;
+}
+
+.mip-legend {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  pointer-events: none;
+  background: rgba(12, 17, 26, 0.9);
+  border: 1px solid var(--border-bright);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  display: none;
+}
+.mip-legend.visible { display: block; }
+.mip-legend-title { color: var(--text-secondary); margin-bottom: 4px; font-weight: 600; }
+.mip-legend-row { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.mip-swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.25); }
+
+/* 16x16 Macro Draggable Vertex Handles */
+.macro-handles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+  display: none;
+}
+.macro-handles.visible { display: block; }
+
+.macro-vertex {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  margin-top: -12px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: rgba(14, 165, 233, 0.92);
+  color: #04101a;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: grab;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.65);
+}
+.macro-vertex:active { cursor: grabbing; }
+.macro-vertex.v0 { background: #fb7185; }
+.macro-vertex.v1 { background: #4ade80; }
+.macro-vertex.v2 { background: #60a5fa; }
+.macro-vertex.v3 { background: #fbbf24; }
+
+/* Floating Hover Pixel Magnifier Loupe */
+.pixel-loupe {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  display: none;
+  width: 356px;
+  background: rgba(13, 18, 28, 0.96);
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.72);
+  padding: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.pixel-loupe.visible { display: block; }
+
+.loupe-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+}
+.loupe-coord { font-weight: 700; color: #7dd3fc; }
+.loupe-status { font-weight: 700; font-size: 10px; padding: 1px 5px; border-radius: 3px; }
+.loupe-status.hit { background: #0d3a2c; color: #6ee7b7; border: 1px solid #10b981; }
+.loupe-status.edge { background: #3f2f0d; color: #fde68a; border: 1px solid #f59e0b; }
+.loupe-status.miss { background: #3c1420; color: #fda4af; border: 1px solid #f43f5e; }
+
+.loupe-body {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.loupe-grid {
+  display: grid;
+  grid-template-columns: repeat(9, 10px);
+  grid-template-rows: repeat(9, 10px);
+  border: 1px solid var(--border-bright);
+  background: #05070b;
+  width: 92px;
+  height: 92px;
+}
+.loupe-cell {
+  width: 10px;
+  height: 10px;
+  border-right: 1px solid rgba(255,255,255,0.06);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+}
+.loupe-cell.center {
+  outline: 2px solid #ffffff;
+  outline-offset: -2px;
+  z-index: 2;
+  position: relative;
+}
+
+.loupe-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 6px;
+  font-size: 10px;
+}
+.loupe-k { color: var(--text-muted); }
+.loupe-v { color: var(--text-primary); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.loupe-formula {
+  margin-top: 6px;
+  padding: 5px 6px;
+  background: #090d14;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: #cbd5e1;
+  font-size: 10px;
+  line-height: 1.38;
+  word-break: break-all;
+}
+
+/* Right RenderDoc Inspector */
+.inspector {
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.panel-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4.5px;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.25px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+}
+
+.card-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.btn-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.btn-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.btn-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.btn-grid-3 button, .btn-grid-2 button, .btn-grid-4 button {
+  text-align: center;
+  padding: 3px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.control-label {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.slider-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 5px;
+}
+.slider-row label {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.slider-row input[type="range"] {
+  width: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.slider-val {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-primary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Switch Rows */
+.toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.toggle-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.toggle-item label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-size: 10.5px;
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 0;
+}
+
+.toggle-item input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mini-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.mini-seg button {
+  border: none;
+  border-radius: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+  background: var(--bg-surface);
+}
+.mini-seg button + button {
+  border-left: 1px solid var(--border);
+}
+.mini-seg button.active {
+  background: #133147;
+  color: #bae6fd;
+}
+
+.state-chip {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+.state-chip.on { background: #0d3326; border-color: #10b981; color: #6ee7b7; }
+.state-chip.off { background: #3b1320; border-color: #f43f5e; color: #fda4af; }
+
+/* Docked Pixel Inspector Card */
+.dock-pixel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.dp-cell {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 2px 4px;
+  background: var(--bg-input);
+  border-radius: 3px;
+}
+.dp-k { color: var(--text-muted); }
+.dp-v { color: var(--text-primary); }
+.dp-formula {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 5px 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: #bae6fd;
+  line-height: 1.4;
+  word-break: break-all;
+}
+
+/* Bottom Telemetry & Stepper Bar */
+.bottombar {
+  display: grid;
+  grid-template-columns: minmax(420px, 1.05fr) minmax(420px, 1fr);
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.perf-section, .step-section {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+
+.perf-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fps-cluster {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.fps-num {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--ok);
+  line-height: 1;
+}
+.fps-unit { font-size: 10px; color: var(--text-muted); }
+.frame-ms { font-size: 11px; color: var(--text-secondary); }
+
+.kpi-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-item {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 6px;
+  color: var(--text-secondary);
+}
+.kpi-item b { color: var(--text-primary); font-weight: 700; }
+.kpi-item.clip-hi b { color: #c4b5fd; }
+.kpi-item.cull-hi b { color: #fbbf24; }
+
+.stage-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.stage-bar {
+  display: flex;
+  width: 100%;
+  height: 12px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+.stage-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 0.12s linear;
+}
+.stage-seg.vs { background: var(--stage-vs); }
+.stage-seg.clip { background: var(--stage-clip); }
+.stage-seg.raster { background: var(--stage-raster); }
+.stage-seg.fs { background: var(--stage-fs); }
+
+.stage-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.stage-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+/* Stepper & Mode Controls */
+.step-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.step-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+.step-controls input[type="range"] {
+  flex: 1;
+  min-width: 60px;
+}
+
+.step-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 3px 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.pipe-flow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+  overflow: hidden;
+}
+.pipe-node {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-bright);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.pipe-node.off {
+  border-color: var(--danger);
+  color: #fda4af;
+  text-decoration: line-through;
+}
+.pipe-arrow { color: var(--text-muted); }
+
+/* Forced Colors accessibility */
+@media (forced-colors: active) {
+  button.active {
+    outline: 2px solid Highlight;
+  }
+  .canvas-frame, .panel-card, .pixel-loupe {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Responsive fallback for narrower screens */
+@media (max-width: 1120px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+  .bottombar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .brand-badge { display: none; }
+}
+@media (max-width: 860px) {
+  html, body { overflow: auto; }
+  .app-shell {
+    grid-template-rows: auto auto auto;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+  .stage-area { min-height: 360px; }
+  .bottombar {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- TOP BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">SR</span>
+      <span class="brand-title">SoftRast Lab</span>
+      <span class="brand-badge">CPU Uint8ClampedArray · Float32 Z-Buf · 0 WebGL</span>
+    </div>
+
+    <div class="preset-bar" role="group" aria-label="图形学定理对照预设">
+      <span class="preset-label">定理预设</span>
+      <button class="preset-btn active" data-preset="standard" title="标准 Blinn-Phong 软光栅基准场景">标准基准</button>
+      <button class="preset-btn" data-preset="ps1-affine" title="关闭透视矫正，亲眼观察 PS1 风格斜向纹理畸变">PS1 仿射畸变</button>
+      <button class="preset-btn" data-preset="near-clip" title="相机贴近切入立方体，验证 Sutherland-Hodgman 近平面真裁剪">近平面穿模裁剪</button>
+      <button class="preset-btn" data-preset="z-cross" title="相互穿插双十字，开关 Z-Buffer 验证像素级深度裁决">Z-Buf 双十字</button>
+      <button class="preset-btn" data-preset="macro-16" title="16×16 单三角形微距教学模式与 Top-Left 规则">16×16 微距教学</button>
+      <button class="preset-btn" data-preset="glass-alpha" title="双层半透明玻璃板 + 不透明内核 Alpha 混合">双层玻璃混合</button>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btnAutoRotate" class="active" title="切换模型自动轨道旋转">自动旋转: 开</button>
+      <button id="btnResetCam" title="重置相机视角与近平面参数">重置视角</button>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="workspace">
+    <!-- FRAMEBUFFER VIEWPORT -->
+    <section class="stage-area" id="stageArea">
+      <div class="hud-top-left" id="hudTopLeft">
+        <span class="hud-pill info" id="hudRes">480×360</span>
+        <span class="hud-pill" id="hudProj">透视 FOV 55° · Near 0.25</span>
+        <span class="hud-pill" id="hudShader">Blinn-Phong · Bilinear</span>
+        <span class="hud-pill warn" id="hudWarnAffine" style="display:none">⚠ 仿射错误插值 (PS1 畸变)</span>
+        <span class="hud-pill warn" id="hudWarnZ" style="display:none">⚠ Z-Buffer 已关闭</span>
+        <span class="hud-pill warn" id="hudWarnClip" style="display:none">⚠ 近平面裁剪已关闭</span>
+      </div>
+
+      <div class="mip-legend" id="mipLegend">
+        <div class="mip-legend-title">Mipmap LOD 层级</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#ef4444"></span>L0 (256²) 极近</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#f97316"></span>L1 (128²)</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#eab308"></span>L2 (64²)</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#22c55e"></span>L3 (32²)</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#06b6d4"></span>L4 (16²)</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#3b82f6"></span>L5 (8²)</div>
+        <div class="mip-legend-row"><span class="mip-swatch" style="background:#a855f7"></span>L6+ (≤4²) 极远</div>
+      </div>
+
+      <div class="canvas-frame" id="canvasFrame">
+        <canvas id="fbCanvas" width="480" height="360" aria-label="纯 CPU 软光栅化帧缓冲画布"></canvas>
+        <div class="macro-handles" id="macroHandles">
+          <div class="macro-vertex v0" data-vidx="0" title="拖动顶点 V0">V0</div>
+          <div class="macro-vertex v1" data-vidx="1" title="拖动顶点 V1">V1</div>
+          <div class="macro-vertex v2" data-vidx="2" title="拖动顶点 V2">V2</div>
+          <div class="macro-vertex v3" data-vidx="3" title="拖动共享边第 4 顶点 V3" style="display:none">V3</div>
+        </div>
+      </div>
+
+      <div class="hud-bottom-left" id="hudHint">
+        左键拖拽轨道 · 右键/Shift 平移 · 滚轮缩放(可穿模) · 悬停微距放大镜 · 单击锁定像素
+      </div>
+
+      <!-- Floating Hover Pixel Magnifier -->
+      <div class="pixel-loupe" id="pixelLoupe" role="status" aria-live="off">
+        <div class="loupe-header">
+          <span class="loupe-coord" id="loupeCoord">px (0, 0) · center (0.5, 0.5)</span>
+          <span class="loupe-status hit" id="loupeStatus">覆盖</span>
+        </div>
+        <div class="loupe-body">
+          <div class="loupe-grid" id="loupeGrid"></div>
+          <div class="loupe-kv">
+            <span class="loupe-k">重心 (α,β,γ)</span><span class="loupe-v" id="loupeBary">-</span>
+            <span class="loupe-k">深度 Z / 1/w</span><span class="loupe-v" id="loupeDepth">-</span>
+            <span class="loupe-k">插值 UV</span><span class="loupe-v" id="loupeUV">-</span>
+            <span class="loupe-k">法线 N</span><span class="loupe-v" id="loupeNormal">-</span>
+            <span class="loupe-k">N·L / Overdraw</span><span class="loupe-v" id="loupeNL">-</span>
+          </div>
+        </div>
+        <div class="loupe-formula" id="loupeFormula">RGB = -</div>
+      </div>
+    </section>
+
+    <!-- RIGHT RENDERDOC INSPECTOR DOCK -->
+    <aside class="inspector" aria-label="渲染管线控制与调试面板">
+      <!-- 1. Models & Camera -->
+      <div class="panel-card">
+        <div class="card-title">
+          <span>1. 程序化模型与相机投影</span>
+          <span class="card-tag">MVP · Mat4</span>
+        </div>
+        <div class="btn-grid-3" id="modelBtns">
+          <button data-model="cube" class="active">棋盘立方体</button>
+          <button data-model="torus">环面 Torus</button>
+          <button data-model="sphere">UV 球体</button>
+          <button data-model="ship">低模飞船</button>
+          <button data-model="cross">双十字穿插</button>
+          <button data-model="glass">双层玻璃板</button>
+        </div>
+
+        <div class="control-row">
+          <span class="control-label">投影矩阵 P</span>
+          <div class="mini-seg" id="projBtns">
+            <button data-proj="perspective" class="active">透视 Perspective</button>
+            <button data-proj="ortho">正交 Ortho</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <span class="control-label">帧缓冲分辨率</span>
+          <div class="mini-seg" id="resBtns">
+            <button data-res="160x120">160×120</button>
+            <button data-res="320x240">320×240</button>
+            <button data-res="480x360" class="active">480×360</button>
+            <button data-res="640x480">640×480</button>
+          </div>
+        </div>
+
+        <div class="slider-row">
+          <label for="sldNear">近平面 Near</label>
+          <input type="range" id="sldNear" min="0.08" max="2.40" step="0.02" value="0.25">
+          <span class="slider-val" id="valNear">0.25</span>
+        </div>
+        <div class="slider-row">
+          <label for="sldFov">视场角 FOV</label>
+          <input type="range" id="sldFov" min="25" max="95" step="1" value="55">
+          <span class="slider-val" id="valFov">55°</span>
+        </div>
+        <div class="slider-row">
+          <label for="sldDist">相机距离</label>
+          <input type="range" id="sldDist" min="0.45" max="6.20" step="0.05" value="3.35">
+          <span class="slider-val" id="valDist">3.35</span>
+        </div>
+      </div>
+
+      <!-- 2. Pipeline Switches -->
+      <div class="panel-card">
+        <div class="card-title">
+          <span>2. 管线定理开关 (自由组合)</span>
+          <span class="card-tag">Cull · Clip · Z</span>
+        </div>
+        <div class="toggle-list">
+          <div class="toggle-item">
+            <label><input type="checkbox" id="chkCull" checked><span>背面剔除 Backface Cull</span></label>
+            <div class="mini-seg" id="windingBtns">
+              <button data-winding="ccw" class="active" title="保留 CCW 逆时针正面，剔除 CW 背面">CCW</button>
+              <button data-winding="cw" title="保留 CW 顺时针正面，剔除 CCW 背面">CW</button>
+            </div>
+          </div>
+          <div class="toggle-item">
+            <label><input type="checkbox" id="chkClip" checked><span>齐次 6 面真裁剪 (Near Clip)</span></label>
+            <span class="state-chip on" id="chipClip">ON</span>
+          </div>
+          <div class="toggle-item">
+            <label><input type="checkbox" id="chkPersp" checked><span>透视矫正插值 (关=PS1仿射)</span></label>
+            <span class="state-chip on" id="chipPersp">1/w</span>
+          </div>
+          <div class="toggle-item">
+            <label><input type="checkbox" id="chkZBuf" checked><span>Z-Buffer 深度测试 (Float32)</span></label>
+            <span class="state-chip on" id="chipZBuf">ON</span>
+          </div>
+          <div class="toggle-item">
+            <label><input type="checkbox" id="chkWire"><span>Bresenham 手写线框</span></label>
+            <div class="mini-seg" id="wireModeBtns">
+              <button data-wmode="overlay" class="active">叠加</button>
+              <button data-wmode="only">纯线框</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Shaders & Procedural Textures -->
+      <div class="panel-card">
+        <div class="card-title">
+          <span>3. 可编程着色器与程序化贴图</span>
+          <span class="card-tag">JS VS/FS · Tex</span>
+        </div>
+        <div class="btn-grid-3" id="shaderBtns">
+          <button data-shader="blinn" class="active">Blinn-Phong</button>
+          <button data-shader="lambert">Lambert</button>
+          <button data-shader="normal">法线 Normal</button>
+          <button data-shader="depth">深度灰度</button>
+          <button data-shader="barycentric">重心彩图</button>
+          <button data-shader="overdraw">Overdraw热图</button>
+        </div>
+
+        <div class="btn-grid-3" id="texBtns">
+          <button data-tex="checker" class="active">棋盘格贴图</button>
+          <button data-tex="stone">石砖法线贴图</button>
+          <button data-tex="earth">经纬地球贴图</button>
+        </div>
+
+        <div class="control-row">
+          <span class="control-label">纹理采样过滤</span>
+          <div class="mini-seg" id="filterBtns">
+            <button data-filter="nearest">Nearest 最近邻</button>
+            <button data-filter="bilinear" class="active">Bilinear 双线性</button>
+          </div>
+        </div>
+
+        <div class="toggle-list">
+          <div class="toggle-item">
+            <label><input type="checkbox" id="chkMipmap" checked><span>Mipmap 金字塔采样 (解析梯度)</span></label>
+            <label style="flex:0 0 auto; gap:4px; font-size:10px; color:var(--text-secondary);">
+              <input type="checkbox" id="chkMipDebug"><span>层可视化</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="slider-row">
+          <label for="sldLight">主光源方位</label>
+          <input type="range" id="sldLight" min="0" max="360" step="1" value="42">
+          <span class="slider-val" id="valLight">42°</span>
+        </div>
+      </div>
+
+      <!-- 4. Docked Pixel Inspector -->
+      <div class="panel-card">
+        <div class="card-title">
+          <span>4. 片元微距数学剖析仪</span>
+          <button id="btnUnpinPixel" style="padding:1px 6px; font-size:10px; display:none">取消锁定</button>
+          <span class="card-tag" id="dockPixelTag">悬停画布实时取样</span>
+        </div>
+        <div class="dock-pixel-grid">
+          <div class="dp-cell"><span class="dp-k">像素</span><span class="dp-v" id="dpCoord">-</span></div>
+          <div class="dp-cell"><span class="dp-k">覆盖</span><span class="dp-v" id="dpCov">-</span></div>
+          <div class="dp-cell"><span class="dp-k">重心</span><span class="dp-v" id="dpBary">-</span></div>
+          <div class="dp-cell"><span class="dp-k">Z / 1/w</span><span class="dp-v" id="dpZ">-</span></div>
+          <div class="dp-cell"><span class="dp-k">UV / LOD</span><span class="dp-v" id="dpUV">-</span></div>
+          <div class="dp-cell"><span class="dp-k">N · L</span><span class="dp-v" id="dpNL">-</span></div>
+        </div>
+        <div class="dp-formula" id="dpFormula">移动光标到帧缓冲任意像素上，查看 (α, β, γ)、深度 Z、法线 N、N·L 与最终 RGB 算式。</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- BOTTOM PROFILER & STEPPER BAR -->
+  <footer class="bottombar">
+    <!-- Left: Real-Time Performance Telemetry -->
+    <section class="perf-section" aria-label="实时性能与分阶段耗时剖析">
+      <div class="perf-top">
+        <div class="fps-cluster">
+          <span class="fps-num" id="statFps">--</span>
+          <span class="fps-unit">FPS</span>
+          <span class="frame-ms" id="statFrameMs">0.00 ms/帧</span>
+        </div>
+        <div class="kpi-strip">
+          <span class="kpi-item">顶点 <b id="statVerts">0</b></span>
+          <span class="kpi-item">输入三角 <b id="statInTris">0</b></span>
+          <span class="kpi-item cull-hi">剔除 <b id="statCulled">0</b></span>
+          <span class="kpi-item clip-hi">裁剪新增 <b id="statClipAdd">+0</b></span>
+          <span class="kpi-item">绘制三角 <b id="statDrawn">0</b></span>
+          <span class="kpi-item">片元 <b id="statFrags">0</b></span>
+        </div>
+      </div>
+
+      <div class="stage-bar-wrap">
+        <div class="stage-bar" role="img" aria-label="管线四阶段耗时比例条">
+          <div class="stage-seg vs" id="barVS" style="width:15%"></div>
+          <div class="stage-seg clip" id="barClip" style="width:15%"></div>
+          <div class="stage-seg raster" id="barRaster" style="width:35%"></div>
+          <div class="stage-seg fs" id="barFS" style="width:35%"></div>
+        </div>
+        <div class="stage-legend">
+          <span><i class="stage-dot" style="background:var(--stage-vs)"></i>VS 顶点: <b id="msVS">0.00</b>ms</span>
+          <span><i class="stage-dot" style="background:var(--stage-clip)"></i>Clip 裁剪: <b id="msClip">0.00</b>ms</span>
+          <span><i class="stage-dot" style="background:var(--stage-raster)"></i>Raster 光栅: <b id="msRaster">0.00</b>ms</span>
+          <span><i class="stage-dot" style="background:var(--stage-fs)"></i>FS 片元: <b id="msFS">0.00</b>ms</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: Single-Step & 16x16 Macro Teaching Controller -->
+    <section class="step-section" aria-label="逐三角慢放与微距教学控制器">
+      <div class="step-header">
+        <div class="mode-tabs" id="modeTabs">
+          <button data-mode="realtime" class="active">3D 实时管线</button>
+          <button data-mode="stepper">逐三角慢放光栅化</button>
+          <button data-mode="macro16">16×16 单三角微距教学</button>
+        </div>
+        <div id="modeSubControls" style="display:flex; align-items:center; gap:5px;"></div>
+      </div>
+
+      <!-- Realtime Pipe Summary -->
+      <div id="panelRealtime" class="pipe-flow">
+        <span class="pipe-node">VS(MVP)</span><span class="pipe-arrow">→</span>
+        <span class="pipe-node" id="pnClip">Clip(6面SH)</span><span class="pipe-arrow">→</span>
+        <span class="pipe-node" id="pnCull">Cull(CCW)</span><span class="pipe-arrow">→</span>
+        <span class="pipe-node" id="pnRaster">Edge+TopLeft</span><span class="pipe-arrow">→</span>
+        <span class="pipe-node" id="pnZ">Z-Buf</span><span class="pipe-arrow">→</span>
+        <span class="pipe-node">FS着色</span><span class="pipe-arrow">→</span>
+        <span class="pipe-node">1×putImageData</span>
+      </div>
+
+      <!-- Stepper Controls -->
+      <div id="panelStepper" class="step-controls" style="display:none">
+        <button id="btnStepPlay" class="active">▶ 慢放</button>
+        <button id="btnStepPrev">-1</button>
+        <button id="btnStepNext">+1</button>
+        <button id="btnStepNext10">+10</button>
+        <button id="btnStepAll">全部</button>
+        <input type="range" id="sldStepTri" min="0" max="12" step="1" value="1">
+        <div class="mini-seg" id="stepSpeedBtns">
+          <button data-speed="2">2/s</button>
+          <button data-speed="8" class="active">8/s</button>
+          <button data-speed="30">30/s</button>
+        </div>
+      </div>
+
+      <!-- Macro 16x16 Controls -->
+      <div id="panelMacro" class="step-controls" style="display:none">
+        <div class="mini-seg" id="macroShapeBtns">
+          <button data-mshape="single" class="active">单三角形</button>
+          <button data-mshape="shared">共享边双三角 (Top-Left 验缝)</button>
+        </div>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:var(--text-secondary); cursor:pointer;">
+          <input type="checkbox" id="chkMacroSnap" checked>吸附 0.5 像素中心
+        </label>
+        <button id="btnMacroReset">重置顶点</button>
+      </div>
+
+      <div class="step-meta" id="stepMeta">
+        管线就绪 · 纯 CPU 逐像素光栅化（严禁 WebGL / 2D 路径捷径，每帧仅 1 次 ctx.putImageData）
+      </div>
+    </section>
+  </footer>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+   * MODULE 1: PURE HANDWRITTEN 3D LINEAR ALGEBRA (Vec3 / Vec4 / Mat4 / Mat3)
+   * Column-major Float32Array(16) following standard right-handed OpenGL clip space
+   * ========================================================================= */
+  function mat4Identity(out = new Float32Array(16)) {
+    out.fill(0);
+    out[0] = out[5] = out[10] = out[15] = 1;
+    return out;
+  }
+
+  function mat4Mul(a, b, out = new Float32Array(16)) {
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
+    const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
+    const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
+    const a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+    for (let c = 0; c < 4; c++) {
+      const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+      out[c * 4]     = a00 * b0 + a10 * b1 + a20 * b2 + a30 * b3;
+      out[c * 4 + 1] = a01 * b0 + a11 * b1 + a21 * b2 + a31 * b3;
+      out[c * 4 + 2] = a02 * b0 + a12 * b1 + a22 * b2 + a32 * b3;
+      out[c * 4 + 3] = a03 * b0 + a13 * b1 + a23 * b2 + a33 * b3;
+    }
+    return out;
+  }
+
+  function mat4Translate(tx, ty, tz, out = new Float32Array(16)) {
+    mat4Identity(out);
+    out[12] = tx; out[13] = ty; out[14] = tz;
+    return out;
+  }
+
+  function mat4Scale(sx, sy, sz, out = new Float32Array(16)) {
+    mat4Identity(out);
+    out[0] = sx; out[5] = sy; out[10] = sz;
+    return out;
+  }
+
+  function mat4RotateX(rad, out = new Float32Array(16)) {
+    mat4Identity(out);
+    const c = Math.cos(rad), s = Math.sin(rad);
+    out[5] = c; out[6] = s; out[9] = -s; out[10] = c;
+    return out;
+  }
+
+  function mat4RotateY(rad, out = new Float32Array(16)) {
+    mat4Identity(out);
+    const c = Math.cos(rad), s = Math.sin(rad);
+    out[0] = c; out[2] = -s; out[8] = s; out[10] = c;
+    return out;
+  }
+
+  function mat4RotateZ(rad, out = new Float32Array(16)) {
+    mat4Identity(out);
+    const c = Math.cos(rad), s = Math.sin(rad);
+    out[0] = c; out[1] = s; out[4] = -s; out[5] = c;
+    return out;
+  }
+
+  function mat4LookAt(eye, target, up, out = new Float32Array(16)) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let zLen = Math.hypot(zx, zy, zz);
+    if (zLen < 1e-8) { zz = 1; zLen = 1; }
+    zx /= zLen; zy /= zLen; zz /= zLen;
+
+    let xx = up[1] * zz - up[2] * zy;
+    let xy = up[2] * zx - up[0] * zz;
+    let xz = up[0] * zy - up[1] * zx;
+    let xLen = Math.hypot(xx, xy, xz);
+    if (xLen < 1e-8) { xx = 1; xy = 0; xz = 0; xLen = 1; }
+    xx /= xLen; xy /= xLen; xz /= xLen;
+
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+
+    out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+    out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+    out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+    out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+    out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+    out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+    out[15] = 1;
+    return out;
+  }
+
+  function mat4Perspective(fovYRad, aspect, near, far, out = new Float32Array(16)) {
+    out.fill(0);
+    const f = 1.0 / Math.tan(fovYRad * 0.5);
+    const nf = 1.0 / (near - far);
+    out[0] = f / aspect;
+    out[5] = f;
+    out[10] = (far + near) * nf;
+    out[11] = -1;
+    out[14] = 2 * far * near * nf;
+    return out;
+  }
+
+  function mat4Ortho(left, right, bottom, top, near, far, out = new Float32Array(16)) {
+    out.fill(0);
+    const rl = 1.0 / (right - left);
+    const tb = 1.0 / (top - bottom);
+    const fn = 1.0 / (far - near);
+    out[0] = 2 * rl;
+    out[5] = 2 * tb;
+    out[10] = -2 * fn;
+    out[12] = -(right + left) * rl;
+    out[13] = -(top + bottom) * tb;
+    out[14] = -(far + near) * fn;
+    out[15] = 1;
+    return out;
+  }
+
+  // Normal Matrix = transpose(inverse(upper-left 3x3 of M))
+  function mat3NormalFromMat4(m, out = new Float32Array(9)) {
+    const a00 = m[0], a01 = m[1], a02 = m[2];
+    const a10 = m[4], a11 = m[5], a12 = m[6];
+    const a20 = m[8], a21 = m[9], a22 = m[10];
+    const b01 = a22 * a11 - a12 * a21;
+    const b11 = -a22 * a10 + a12 * a20;
+    const b21 = a21 * a10 - a11 * a20;
+    let det = a00 * b01 + a01 * b11 + a02 * b21;
+    if (Math.abs(det) < 1e-8) {
+      out[0] = 1; out[1] = 0; out[2] = 0;
+      out[3] = 0; out[4] = 1; out[5] = 0;
+      out[6] = 0; out[7] = 0; out[8] = 1;
+      return out;
+    }
+    const invDet = 1.0 / det;
+    // Column-major inverse-transpose equals cofactor matrix / det
+    out[0] = b01 * invDet;
+    out[1] = b11 * invDet;
+    out[2] = b21 * invDet;
+    out[3] = (-a22 * a01 + a02 * a21) * invDet;
+    out[4] = (a22 * a00 - a02 * a20) * invDet;
+    out[5] = (-a21 * a00 + a01 * a20) * invDet;
+    out[6] = (a12 * a01 - a02 * a11) * invDet;
+    out[7] = (-a12 * a00 + a02 * a10) * invDet;
+    out[8] = (a11 * a00 - a01 * a10) * invDet;
+    return out;
+  }
+
+  /* =========================================================================
+   * MODULE 2: PROCEDURAL TEXTURE & MIPMAP PYRAMID GENERATOR (256x256 -> 1x1)
+   * Zero external images; 100% generated into Uint8ClampedArray in RAM
+   * ========================================================================= */
+  function hash3(x, y, z) {
+    let n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+    return n - Math.floor(n);
+  }
+
+  function valueNoise3D(x, y, z) {
+    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+    const fx = x - ix, fy = y - iy, fz = z - iz;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const uz = fz * fz * (3 - 2 * fz);
+    const c000 = hash3(ix, iy, iz),       c100 = hash3(ix + 1, iy, iz);
+    const c010 = hash3(ix, iy + 1, iz),   c110 = hash3(ix + 1, iy + 1, iz);
+    const c001 = hash3(ix, iy, iz + 1),   c101 = hash3(ix + 1, iy, iz + 1);
+    const c011 = hash3(ix, iy + 1, iz + 1), c111 = hash3(ix + 1, iy + 1, iz + 1);
+    const x00 = c000 + (c100 - c000) * ux;
+    const x10 = c010 + (c110 - c010) * ux;
+    const x01 = c001 + (c101 - c001) * ux;
+    const x11 = c011 + (c111 - c011) * ux;
+    const y0 = x00 + (x10 - x00) * uy;
+    const y1 = x01 + (x11 - x01) * uy;
+    return y0 + (y1 - y0) * uz;
+  }
+
+  function fbm3D(x, y, z) {
+    let v = 0, amp = 0.5, freq = 1.0;
+    for (let i = 0; i < 4; i++) {
+      v += amp * valueNoise3D(x * freq, y * freq, z * freq);
+      freq *= 2.05;
+      amp *= 0.5;
+    }
+    return v;
+  }
+
+  function buildMipPyramid(baseData, size, isNormal = false) {
+    const levels = [{ size, data: baseData }];
+    let curSize = size;
+    let curData = baseData;
+    while (curSize > 1) {
+      const nextSize = curSize >> 1;
+      const nextData = new Uint8ClampedArray(nextSize * nextSize * 4);
+      for (let y = 0; y < nextSize; y++) {
+        for (let x = 0; x < nextSize; x++) {
+          const x0 = x << 1, y0 = y << 1;
+          const i00 = (y0 * curSize + x0) * 4;
+          const i10 = (y0 * curSize + x0 + 1) * 4;
+          const i01 = ((y0 + 1) * curSize + x0) * 4;
+          const i11 = ((y0 + 1) * curSize + x0 + 1) * 4;
+          const o = (y * nextSize + x) * 4;
+          if (isNormal) {
+            let nx = ((curData[i00] + curData[i10] + curData[i01] + curData[i11]) * 0.25) / 127.5 - 1;
+            let ny = ((curData[i00 + 1] + curData[i10 + 1] + curData[i01 + 1] + curData[i11 + 1]) * 0.25) / 127.5 - 1;
+            let nz = ((curData[i00 + 2] + curData[i10 + 2] + curData[i01 + 2] + curData[i11 + 2]) * 0.25) / 127.5 - 1;
+            const len = Math.hypot(nx, ny, nz) || 1;
+            nextData[o]     = Math.round((nx / len * 0.5 + 0.5) * 255);
+            nextData[o + 1] = Math.round((ny / len * 0.5 + 0.5) * 255);
+            nextData[o + 2] = Math.round((nz / len * 0.5 + 0.5) * 255);
+            nextData[o + 3] = 255;
+          } else {
+            nextData[o]     = (curData[i00]     + curData[i10]     + curData[i01]     + curData[i11] + 2) >> 2;
+            nextData[o + 1] = (curData[i00 + 1] + curData[i10 + 1] + curData[i01 + 1] + curData[i11 + 1] + 2) >> 2;
+            nextData[o + 2] = (curData[i00 + 2] + curData[i10 + 2] + curData[i01 + 2] + curData[i11 + 2] + 2) >> 2;
+            nextData[o + 3] = 255;
+          }
+        }
+      }
+      levels.push({ size: nextSize, data: nextData });
+      curSize = nextSize;
+      curData = nextData;
+    }
+    return levels;
+  }
+
+  function generateTextures() {
+    const N = 256;
+
+    // 1. High-contrast Calibration Checkerboard (ideal for PS1 affine warp & bilinear contrast)
+    const checker = new Uint8ClampedArray(N * N * 4);
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const cx = x >> 5; // 8x8 checks
+        const cy = y >> 5;
+        const even = ((cx + cy) & 1) === 0;
+        const lx = x & 31, ly = y & 31;
+        const subBorder = (lx === 0 || ly === 0 || lx === 31 || ly === 31);
+        const majorAxis = (x >= 126 && x <= 129) || (y >= 126 && y <= 129);
+        let r, g, b;
+        if (majorAxis) {
+          r = 56; g = 189; b = 248; // Cyan calibration crosshair
+        } else if (even) {
+          r = subBorder ? 210 : 240;
+          g = subBorder ? 215 : 243;
+          b = subBorder ? 222 : 248;
+          // Subtle color tint on quadrants so orientation & perspective warp stand out
+          if (cx < 4 && cy < 4) { r = Math.min(255, r + 10); b -= 18; }
+          if (cx >= 4 && cy >= 4) { b = Math.min(255, b + 6); r -= 14; }
+        } else {
+          r = subBorder ? 42 : 24;
+          g = subBorder ? 52 : 31;
+          b = subBorder ? 68 : 44;
+          // Small inner calibration dot in dark tiles
+          if (lx >= 13 && lx <= 18 && ly >= 13 && ly <= 18) {
+            r = 245; g = 158; b = 11;
+          }
+        }
+        const i = (y * N + x) * 4;
+        checker[i] = r; checker[i + 1] = g; checker[i + 2] = b; checker[i + 3] = 255;
+      }
+    }
+
+    // 2. Procedural Stone Brick Albedo + Tangent-Space Normal Map
+    const stone = new Uint8ClampedArray(N * N * 4);
+    const heightMap = new Float32Array(N * N);
+    const rows = 8, cols = 4;
+    const rowH = N / rows, colW = N / cols;
+    for (let y = 0; y < N; y++) {
+      const row = Math.floor(y / rowH);
+      const fy = (y - row * rowH) / rowH;
+      const offsetX = (row & 1) ? colW * 0.5 : 0;
+      for (let x = 0; x < N; x++) {
+        const sx = (x + offsetX) % N;
+        const col = Math.floor(sx / colW);
+        const fx = (sx - col * colW) / colW;
+
+        const mortarX = Math.min(fx, 1 - fx) * colW;
+        const mortarY = Math.min(fy, 1 - fy) * rowH;
+        const edgeDist = Math.min(mortarX, mortarY);
+
+        // Micro grain per pixel + per brick tint
+        const brickSeed = hash3(col * 3.1, row * 7.3, 1.7);
+        const grain = valueNoise3D(x * 0.14, y * 0.14, 2.3) * 0.65 + valueNoise3D(x * 0.35, y * 0.35, 9.1) * 0.35;
+
+        // Smooth bevel from mortar (0) to stone face (1)
+        const mortarW = 2.6;
+        const bevelW = 6.2;
+        let h;
+        let isMortar = false;
+        if (edgeDist < mortarW) {
+          h = 0.08 + grain * 0.10;
+          isMortar = true;
+        } else if (edgeDist < bevelW) {
+          const t = (edgeDist - mortarW) / (bevelW - mortarW);
+          h = 0.14 + (t * t * (3 - 2 * t)) * 0.72 + grain * 0.14;
+        } else {
+          h = 0.86 + grain * 0.14;
+        }
+        heightMap[y * N + x] = h;
+
+        let r, g, b;
+        if (isMortar) {
+          const mv = 62 + grain * 26;
+          r = mv * 0.96; g = mv * 0.94; b = mv * 0.88;
+        } else {
+          // Warm terracotta / weathered masonry variation
+          const baseR = 132 + brickSeed * 56 + (grain - 0.5) * 34;
+          const baseG = 102 + brickSeed * 36 + (grain - 0.5) * 28;
+          const baseB = 84  + brickSeed * 26 + (grain - 0.5) * 22;
+          const ao = 0.74 + 0.26 * Math.min(1, (edgeDist - mortarW) / 5.0);
+          r = baseR * ao; g = baseG * ao; b = baseB * ao;
+        }
+        const i = (y * N + x) * 4;
+        stone[i] = r; stone[i + 1] = g; stone[i + 2] = b; stone[i + 3] = 255;
+      }
+    }
+
+    // Derive tangent-space Normal Map from stone heightMap using Sobel kernel
+    const stoneNormal = new Uint8ClampedArray(N * N * 4);
+    const bumpStrength = 4.2;
+    for (let y = 0; y < N; y++) {
+      const ym = (y - 1 + N) & 255, yp = (y + 1) & 255;
+      for (let x = 0; x < N; x++) {
+        const xm = (x - 1 + N) & 255, xp = (x + 1) & 255;
+        const tl = heightMap[ym * N + xm], t = heightMap[ym * N + x], tr = heightMap[ym * N + xp];
+        const l  = heightMap[y  * N + xm],                            r  = heightMap[y  * N + xp];
+        const bl = heightMap[yp * N + xm], b = heightMap[yp * N + x], br = heightMap[yp * N + xp];
+        const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+        const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+        let nx = -dx * bumpStrength;
+        let ny = -dy * bumpStrength;
+        let nz = 1.0;
+        const len = Math.hypot(nx, ny, nz);
+        nx /= len; ny /= len; nz /= len;
+        const i = (y * N + x) * 4;
+        stoneNormal[i]     = Math.round((nx * 0.5 + 0.5) * 255);
+        stoneNormal[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        stoneNormal[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        stoneNormal[i + 3] = 255;
+      }
+    }
+
+    // 3. Procedural Lat/Lon Earth Globe (seamless 3D spherical fBM + graticule lines)
+    const earth = new Uint8ClampedArray(N * N * 4);
+    for (let y = 0; y < N; y++) {
+      const v = (y + 0.5) / N; // 0=North pole, 1=South pole
+      const lat = (0.5 - v) * Math.PI; // +pi/2 .. -pi/2
+      const cosLat = Math.cos(lat), sinLat = Math.sin(lat);
+      const latDeg = Math.abs(lat * 180 / Math.PI);
+      for (let x = 0; x < N; x++) {
+        const u = (x + 0.5) / N;
+        const lon = (u - 0.5) * Math.PI * 2;
+        const sx = cosLat * Math.cos(lon);
+        const sy = sinLat;
+        const sz = cosLat * Math.sin(lon);
+
+        const cont = fbm3D(sx * 2.1 + 3.4, sy * 2.1 + 1.2, sz * 2.1 + 5.7);
+        const detail = fbm3D(sx * 6.5 + 11.1, sy * 6.5 + 4.2, sz * 6.5 + 2.8);
+        const elev = cont * 0.78 + detail * 0.22;
+
+        let r, g, b;
+        if (latDeg > 74 + (detail - 0.5) * 10) {
+          // Polar ice cap
+          r = 228; g = 238; b = 246;
+        } else if (elev < 0.495) {
+          // Ocean bathymetry
+          const shelf = Math.max(0, (elev - 0.34) / 0.155);
+          r = 12 + shelf * 28;
+          g = 46 + shelf * 84;
+          b = 112 + shelf * 78;
+        } else if (elev < 0.53) {
+          // Coastal sand & lowland
+          r = 88; g = 148; b = 82;
+        } else if (elev < 0.64) {
+          // Forest / temperate / dry belt near tropics
+          const arid = Math.max(0, 1 - Math.abs(latDeg - 25) / 17) * detail;
+          r = 52 + arid * 145;
+          g = 126 + arid * 48;
+          b = 58 + arid * 22;
+        } else if (elev < 0.74) {
+          // Highlands
+          r = 142; g = 118; b = 82;
+        } else {
+          // Snow mountains
+          r = 216; g = 220; b = 226;
+        }
+
+        // Crisp Lat/Lon Graticule overlay (every 30 deg + Equator/Prime Meridian accent)
+        const latMod = Math.abs(((lat * 180 / Math.PI) % 30 + 30) % 30);
+        const lonMod = Math.abs(((lon * 180 / Math.PI) % 30 + 30) % 30);
+        const onEquator = Math.abs(lat * 180 / Math.PI) < 0.95;
+        const onPrime = Math.abs(lon * 180 / Math.PI) < 1.1;
+        const onLatLine = Math.min(latMod, 30 - latMod) < 0.75;
+        const onLonLine = (Math.min(lonMod, 30 - lonMod) * Math.max(0.22, cosLat)) < 0.7;
+
+        if (onEquator) {
+          r = r * 0.4 + 251 * 0.6; g = g * 0.4 + 191 * 0.6; b = b * 0.4 + 36 * 0.6;
+        } else if (onPrime) {
+          r = r * 0.45 + 56 * 0.55; g = g * 0.45 + 189 * 0.55; b = b * 0.45 + 248 * 0.55;
+        } else if (onLatLine || onLonLine) {
+          r = r * 0.68 + 220 * 0.32; g = g * 0.68 + 235 * 0.32; b = b * 0.68 + 250 * 0.32;
+        }
+
+        const i = (y * N + x) * 4;
+        earth[i] = r; earth[i + 1] = g; earth[i + 2] = b; earth[i + 3] = 255;
+      }
+    }
+
+    return {
+      checker: { mips: buildMipPyramid(checker, N, false), normalMips: null },
+      stone:   { mips: buildMipPyramid(stone, N, false),   normalMips: buildMipPyramid(stoneNormal, N, true) },
+      earth:   { mips: buildMipPyramid(earth, N, false),   normalMips: null }
+    };
+  }
+
+  const MIP_DEBUG_COLORS = [
+    [239, 68, 68],   // L0 Red
+    [249, 115, 22],  // L1 Orange
+    [234, 179, 8],   // L2 Yellow
+    [34, 197, 94],   // L3 Green
+    [6, 182, 212],   // L4 Cyan
+    [59, 130, 246],  // L5 Blue
+    [168, 85, 247],  // L6 Purple
+    [236, 72, 153],  // L7 Pink
+    [244, 244, 245]  // L8 White
+  ];
+
+  // Texture sampling (writes into shared reusable tmpTex = [r, g, b])
+  const tmpTex = new Float32Array(3);
+  const tmpTex2 = new Float32Array(3);
+
+  function sampleLevelNearest(level, u, v, out) {
+    const s = level.size;
+    const mask = s - 1;
+    const fu = u - Math.floor(u);
+    const fv = v - Math.floor(v);
+    const tx = Math.floor(fu * s) & mask;
+    const ty = Math.floor(fv * s) & mask;
+    const idx = (ty * s + tx) << 2;
+    const d = level.data;
+    out[0] = d[idx]; out[1] = d[idx + 1]; out[2] = d[idx + 2];
+  }
+
+  function sampleLevelBilinear(level, u, v, out) {
+    const s = level.size;
+    const mask = s - 1;
+    const fu = (u - Math.floor(u)) * s - 0.5;
+    const fv = (v - Math.floor(v)) * s - 0.5;
+    const ix0 = Math.floor(fu);
+    const iy0 = Math.floor(fv);
+    const fx = fu - ix0;
+    const fy = fv - iy0;
+    const x0 = ix0 & mask, x1 = (ix0 + 1) & mask;
+    const y0 = iy0 & mask, y1 = (iy0 + 1) & mask;
+    const d = level.data;
+    const i00 = (y0 * s + x0) << 2;
+    const i10 = (y0 * s + x1) << 2;
+    const i01 = (y1 * s + x0) << 2;
+    const i11 = (y1 * s + x1) << 2;
+    const w00 = (1 - fx) * (1 - fy);
+    const w10 = fx * (1 - fy);
+    const w01 = (1 - fx) * fy;
+    const w11 = fx * fy;
+    out[0] = d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11;
+    out[1] = d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11;
+    out[2] = d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11;
+  }
+
+  function samplePyramid(mips, u, v, lod, useBilinear, useMipmap, out) {
+    if (!useMipmap || lod <= 0) {
+      if (useBilinear) sampleLevelBilinear(mips[0], u, v, out);
+      else sampleLevelNearest(mips[0], u, v, out);
+      return;
+    }
+    const maxL = mips.length - 1;
+    const clampedLod = lod > maxL ? maxL : lod;
+    const l0 = clampedLod | 0;
+    if (!useBilinear || l0 >= maxL) {
+      const lvl = mips[Math.min(maxL, Math.round(clampedLod))];
+      if (useBilinear) sampleLevelBilinear(lvl, u, v, out);
+      else sampleLevelNearest(lvl, u, v, out);
+      return;
+    }
+    // Trilinear blend between mip l0 and l0 + 1
+    const frac = clampedLod - l0;
+    sampleLevelBilinear(mips[l0], u, v, out);
+    sampleLevelBilinear(mips[l0 + 1], u, v, tmpTex2);
+    out[0] += (tmpTex2[0] - out[0]) * frac;
+    out[1] += (tmpTex2[1] - out[1]) * frac;
+    out[2] += (tmpTex2[2] - out[2]) * frac;
+  }
+
+  /* =========================================================================
+   * MODULE 3: PROCEDURAL 3D MODEL LIBRARY (6 Classic Graphics Test Models)
+   * Vertex layout (15 floats/vert):
+   * [px, py, pz, nx, ny, nz, tx, ty, tz, u, v, r, g, b, a]
+   * ========================================================================= */
+  const VERT_STRIDE = 15;
+
+  function makeMeshBuilder() {
+    const verts = [];
+    const indices = [];
+    const triFlags = []; // bit0 = transparent, bit1 = useVertexColorOnly/tint, bit2 = glassSpec
+    const addVert = (px, py, pz, nx, ny, nz, tx, ty, tz, u, v, r = 1, g = 1, b = 1, a = 1) => {
+      const idx = verts.length / VERT_STRIDE;
+      verts.push(px, py, pz, nx, ny, nz, tx, ty, tz, u, v, r, g, b, a);
+      return idx;
+    };
+    const addTri = (i0, i1, i2, flag = 0) => {
+      indices.push(i0, i1, i2);
+      triFlags.push(flag);
+    };
+    const addQuad = (p0, p1, p2, p3, n, t, uvScaleU = 1, uvScaleV = 1, col = [1, 1, 1, 1], flag = 0) => {
+      const i0 = addVert(p0[0], p0[1], p0[2], n[0], n[1], n[2], t[0], t[1], t[2], 0, uvScaleV, col[0], col[1], col[2], col[3]);
+      const i1 = addVert(p1[0], p1[1], p1[2], n[0], n[1], n[2], t[0], t[1], t[2], uvScaleU, uvScaleV, col[0], col[1], col[2], col[3]);
+      const i2 = addVert(p2[0], p2[1], p2[2], n[0], n[1], n[2], t[0], t[1], t[2], uvScaleU, 0, col[0], col[1], col[2], col[3]);
+      const i3 = addVert(p3[0], p3[1], p3[2], n[0], n[1], n[2], t[0], t[1], t[2], 0, 0, col[0], col[1], col[2], col[3]);
+      addTri(i0, i1, i2, flag);
+      addTri(i0, i2, i3, flag);
+    };
+    const addFacetTri = (a, b, c, col = [1, 1, 1, 1], flag = 0) => {
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      const tl = Math.hypot(e1x, e1y, e1z) || 1;
+      const tx = e1x / tl, ty = e1y / tl, tz = e1z / tl;
+      const i0 = addVert(a[0], a[1], a[2], nx, ny, nz, tx, ty, tz, 0, 0, col[0], col[1], col[2], col[3]);
+      const i1 = addVert(b[0], b[1], b[2], nx, ny, nz, tx, ty, tz, 1, 0, col[0], col[1], col[2], col[3]);
+      const i2 = addVert(c[0], c[1], c[2], nx, ny, nz, tx, ty, tz, 0.5, 1, col[0], col[1], col[2], col[3]);
+      addTri(i0, i1, i2, flag);
+    };
+    const addBox = (cx, cy, cz, sx, sy, sz, rotMat, col = [1, 1, 1, 1], flag = 0, uvU = 1, uvV = 1) => {
+      const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+      const xformP = (x, y, z) => {
+        if (!rotMat) return [x + cx, y + cy, z + cz];
+        return [
+          rotMat[0] * x + rotMat[4] * y + rotMat[8] * z + cx,
+          rotMat[1] * x + rotMat[5] * y + rotMat[9] * z + cy,
+          rotMat[2] * x + rotMat[6] * y + rotMat[10] * z + cz
+        ];
+      };
+      const xformN = (x, y, z) => {
+        if (!rotMat) return [x, y, z];
+        return [
+          rotMat[0] * x + rotMat[4] * y + rotMat[8] * z,
+          rotMat[1] * x + rotMat[5] * y + rotMat[9] * z,
+          rotMat[2] * x + rotMat[6] * y + rotMat[10] * z
+        ];
+      };
+      const faces = [
+        // Front +Z
+        [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz], [0, 0, 1], [1, 0, 0]],
+        // Back -Z
+        [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz], [0, 0, -1], [-1, 0, 0]],
+        // Right +X
+        [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz], [1, 0, 0], [0, 0, -1]],
+        // Left -X
+        [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz], [-1, 0, 0], [0, 0, 1]],
+        // Top +Y
+        [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz], [0, 1, 0], [1, 0, 0]],
+        // Bottom -Y
+        [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz], [0, -1, 0], [1, 0, 0]]
+      ];
+      for (const f of faces) {
+        addQuad(
+          xformP(...f[0]), xformP(...f[1]), xformP(...f[2]), xformP(...f[3]),
+          xformN(...f[4]), xformN(...f[5]), uvU, uvV, col, flag
+        );
+      }
+    };
+    const build = (name, defaultTex, useTexStrength = 1.0) => ({
+      name,
+      defaultTex,
+      useTexStrength,
+      verts: new Float32Array(verts),
+      vertCount: verts.length / VERT_STRIDE,
+      indices: new Uint32Array(indices),
+      triCount: indices.length / 3,
+      triFlags: new Uint8Array(triFlags)
+    });
+    return { addVert, addTri, addQuad, addFacetTri, addBox, build };
+  }
+
+  function buildModels() {
+    // 1. Checker Test Cube
+    const bCube = makeMeshBuilder();
+    bCube.addBox(0, 0, 0, 1.85, 1.85, 1.85, null, [1, 1, 1, 1], 0, 1, 1);
+    const cube = bCube.build('棋盘测试立方体', 'checker', 1.0);
+
+    // 2. Torus
+    const bTorus = makeMeshBuilder();
+    const R = 0.96, r = 0.38, segU = 32, segV = 18;
+    for (let i = 0; i <= segU; i++) {
+      const u = i / segU;
+      const phi = u * Math.PI * 2;
+      const cosP = Math.cos(phi), sinP = Math.sin(phi);
+      for (let j = 0; j <= segV; j++) {
+        const v = j / segV;
+        const theta = v * Math.PI * 2;
+        const cosT = Math.cos(theta), sinT = Math.sin(theta);
+        const rr = R + r * cosT;
+        const px = rr * cosP;
+        const py = r * sinT;
+        const pz = rr * sinP;
+        const nx = cosT * cosP;
+        const ny = sinT;
+        const nz = cosT * sinP;
+        const tx = -sinP, ty = 0, tz = cosP;
+        bTorus.addVert(px, py, pz, nx, ny, nz, tx, ty, tz, u * 4, v * 2, 1, 1, 1, 1);
+      }
+    }
+    const strideT = segV + 1;
+    for (let i = 0; i < segU; i++) {
+      for (let j = 0; j < segV; j++) {
+        const a = i * strideT + j;
+        const b = (i + 1) * strideT + j;
+        const c = (i + 1) * strideT + (j + 1);
+        const d = i * strideT + (j + 1);
+        // Outward CCW winding
+        bTorus.addTri(a, d, c, 0);
+        bTorus.addTri(a, c, b, 0);
+      }
+    }
+    const torus = bTorus.build('环面 Torus', 'stone', 1.0);
+
+    // 3. UV Sphere
+    const bSphere = makeMeshBuilder();
+    const rad = 1.15, lonSeg = 32, latSeg = 20;
+    for (let y = 0; y <= latSeg; y++) {
+      const v = y / latSeg; // 0 = top (+Y), 1 = bottom (-Y)
+      const phi = v * Math.PI;
+      const sinP = Math.sin(phi), cosP = Math.cos(phi);
+      for (let x = 0; x <= lonSeg; x++) {
+        const u = x / lonSeg;
+        const theta = u * Math.PI * 2;
+        const sinT = Math.sin(theta), cosT = Math.cos(theta);
+        const nx = sinP * cosT;
+        const ny = cosP;
+        const nz = sinP * sinT;
+        const tx = -sinT, ty = 0, tz = cosT;
+        bSphere.addVert(nx * rad, ny * rad, nz * rad, nx, ny, nz, tx, ty, tz, 1 - u, v, 1, 1, 1, 1);
+      }
+    }
+    const strideS = lonSeg + 1;
+    for (let y = 0; y < latSeg; y++) {
+      for (let x = 0; x < lonSeg; x++) {
+        const a = y * strideS + x;
+        const b = a + 1;
+        const c = a + strideS + 1;
+        const d = a + strideS;
+        if (y !== 0) bSphere.addTri(a, b, c, 0);
+        if (y !== latSeg - 1) bSphere.addTri(a, c, d, 0);
+      }
+    }
+    const sphere = bSphere.build('UV 球体', 'earth', 1.0);
+
+    // 4. Low-Poly Sci-Fi Spaceship
+    const bShip = makeMeshBuilder();
+    const hullLight = [0.85, 0.90, 0.96, 1];
+    const hullMid   = [0.56, 0.66, 0.78, 1];
+    const hullDark  = [0.28, 0.34, 0.44, 1];
+    const accentRed = [0.90, 0.30, 0.36, 1];
+    const canopyCol = [0.16, 0.66, 0.95, 1];
+    const glowCol   = [1.00, 0.62, 0.18, 1];
+
+    // Helper: loft rings along Z (+Z is nose, -Z is tail; rings ordered CW from +Z so outward CCW swaps ni/i)
+    const addRingLoft = (rA, rB, colA) => {
+      const len = rA.length;
+      for (let i = 0; i < len; i++) {
+        const ni = (i + 1) % len;
+        bShip.addFacetTri(rA[i], rB[ni], rB[i], colA, 2);
+        bShip.addFacetTri(rA[i], rA[ni], rB[ni], colA, 2);
+      }
+    };
+    const noseTip = [0, -0.02, 1.48];
+    const ring1 = [[0, 0.14, 0.88], [0.16, 0.05, 0.88], [0.13, -0.10, 0.88], [-0.13, -0.10, 0.88], [-0.16, 0.05, 0.88]];
+    const ring2 = [[0, 0.24, 0.22], [0.34, 0.08, 0.22], [0.28, -0.16, 0.22], [-0.28, -0.16, 0.22], [-0.34, 0.08, 0.22]];
+    const ring3 = [[0, 0.26, -0.58], [0.42, 0.10, -0.58], [0.34, -0.18, -0.58], [-0.34, -0.18, -0.58], [-0.42, 0.10, -0.58]];
+    const ring4 = [[0, 0.18, -1.04], [0.32, 0.07, -1.04], [0.26, -0.14, -1.04], [-0.26, -0.14, -1.04], [-0.32, 0.07, -1.04]];
+    // Nose pyramid (outward CCW)
+    for (let i = 0; i < ring1.length; i++) {
+      const ni = (i + 1) % ring1.length;
+      bShip.addFacetTri(noseTip, ring1[ni], ring1[i], i === 0 || i === 4 ? hullLight : hullMid, 2);
+    }
+    addRingLoft(ring1, ring2, hullLight);
+    addRingLoft(ring2, ring3, hullMid);
+    addRingLoft(ring3, ring4, hullDark);
+    // Tail cap (outward -Z normal)
+    const tailCenter = [0, 0.02, -1.04];
+    for (let i = 0; i < ring4.length; i++) {
+      const ni = (i + 1) % ring4.length;
+      bShip.addFacetTri(tailCenter, ring4[i], ring4[ni], hullDark, 2);
+    }
+    // Faceted Cockpit Canopy (outward CCW)
+    const cFront = [0, 0.21, 0.56];
+    const cMidL = [-0.17, 0.22, 0.12], cMidR = [0.17, 0.22, 0.12], cTop = [0, 0.42, 0.04];
+    const cBackL = [-0.15, 0.23, -0.34], cBackR = [0.15, 0.23, -0.34], cBackTop = [0, 0.34, -0.36];
+    bShip.addFacetTri(cFront, cTop, cMidL, canopyCol, 2);
+    bShip.addFacetTri(cFront, cMidR, cTop, canopyCol, 2);
+    bShip.addFacetTri(cMidL, cBackTop, cBackL, canopyCol, 2);
+    bShip.addFacetTri(cMidL, cTop, cBackTop, canopyCol, 2);
+    bShip.addFacetTri(cTop, cBackR, cBackTop, canopyCol, 2);
+    bShip.addFacetTri(cTop, cMidR, cBackR, canopyCol, 2);
+    bShip.addFacetTri(cBackL, cBackTop, cBackR, hullDark, 2);
+
+    // Swept Delta Wings (Left & Right, solid beveled prisms)
+    for (const s of [-1, 1]) {
+      const rF = [s * 0.30, 0.03, 0.20];
+      const rB = [s * 0.36, 0.04, -0.78];
+      const tF = [s * 1.24, -0.06, -0.44];
+      const tB = [s * 1.18, -0.07, -0.84];
+      const rFb = [s * 0.30, -0.08, 0.20];
+      const rBb = [s * 0.36, -0.09, -0.78];
+      const tFb = [s * 1.24, -0.11, -0.44];
+      const tBb = [s * 1.18, -0.12, -0.84];
+      const addW = (a, b, c, col) => s > 0 ? bShip.addFacetTri(a, b, c, col, 2) : bShip.addFacetTri(a, c, b, col, 2);
+      // Top wing surface
+      addW(rF, tF, tB, hullLight);
+      addW(rF, tB, rB, accentRed);
+      // Bottom wing surface
+      addW(rFb, tBb, tFb, hullDark);
+      addW(rFb, rBb, tBb, hullDark);
+      // Leading edge
+      addW(rF, rFb, tFb, hullMid);
+      addW(rF, tFb, tF, hullMid);
+      // Trailing edge
+      addW(rB, tB, tBb, hullDark);
+      addW(rB, tBb, rBb, hullDark);
+      // Wingtip cap
+      addW(tF, tFb, tBb, accentRed);
+      addW(tF, tBb, tB, accentRed);
+
+      // Wingtip pod & Twin Engine Nacelle
+      bShip.addBox(s * 1.22, -0.06, -0.58, 0.11, 0.12, 0.62, null, accentRed, 2);
+      bShip.addBox(s * 0.24, -0.03, -0.94, 0.22, 0.22, 0.44, null, hullDark, 2);
+      bShip.addBox(s * 0.24, -0.03, -1.17, 0.15, 0.15, 0.06, null, glowCol, 2);
+    }
+    // Dorsal Stabilizer Fin
+    const fF = [0, 0.22, -0.34], fT = [0, 0.72, -0.84], fB = [0, 0.18, -0.96];
+    const fFl = [-0.03, 0.22, -0.34], fFr = [0.03, 0.22, -0.34];
+    const fTl = [-0.015, 0.72, -0.84], fTr = [0.015, 0.72, -0.84];
+    const fBl = [-0.03, 0.18, -0.96], fBr = [0.03, 0.18, -0.96];
+    bShip.addFacetTri(fFr, fBr, fTr, accentRed, 2);
+    bShip.addFacetTri(fFl, fTl, fBl, accentRed, 2);
+    bShip.addFacetTri(fFl, fFr, fTr, hullLight, 2);
+    bShip.addFacetTri(fFl, fTr, fTl, hullLight, 2);
+    bShip.addFacetTri(fTl, fTr, fBr, hullDark, 2);
+    bShip.addFacetTri(fTl, fBr, fBl, hullDark, 2);
+    const ship = bShip.build('低模飞船', 'checker', 0.22);
+
+    // 5. Intersecting Twin Crosses (Hard Z-Buffer Stress Test!)
+    const bCross = makeMeshBuilder();
+    const rotA = mat4Mul(mat4RotateY(0.45), mat4RotateX(0.32));
+    const rotB = mat4Mul(mat4RotateY(-0.55), mat4RotateZ(0.68));
+    // Cross A (Warm Copper-Gold)
+    bCross.addBox(0, 0, 0, 2.35, 0.44, 0.44, rotA, [0.98, 0.56, 0.22, 1], 0, 3, 1);
+    bCross.addBox(0, 0, 0, 0.44, 2.35, 0.44, rotA, [0.95, 0.42, 0.26, 1], 0, 1, 3);
+    // Cross B (Cool Cyan-Teal) physically piercing straight through Cross A!
+    bCross.addBox(0, 0, 0, 2.35, 0.42, 0.42, rotB, [0.16, 0.80, 0.96, 1], 0, 3, 1);
+    bCross.addBox(0, 0, 0, 0.42, 2.35, 0.42, rotB, [0.34, 0.58, 0.98, 1], 0, 1, 3);
+    const cross = bCross.build('相互穿插双十字', 'checker', 0.35);
+
+    // 6. Dual Translucent Glass Plates + Opaque Core
+    const bGlass = makeMeshBuilder();
+    // Opaque inner faceted octahedron + inner cube core
+    const oR = 0.56;
+    const oTop = [0, oR, 0], oBot = [0, -oR, 0];
+    const oP = [[oR, 0, 0], [0, 0, oR], [-oR, 0, 0], [0, 0, -oR]];
+    for (let i = 0; i < 4; i++) {
+      const ni = (i + 1) % 4;
+      const cTop = i & 1 ? [0.98, 0.78, 0.22, 1] : [0.95, 0.50, 0.24, 1];
+      const cBot = i & 1 ? [0.76, 0.42, 0.92, 1] : [0.36, 0.82, 0.62, 1];
+      bGlass.addFacetTri(oTop, oP[ni], oP[i], cTop, 0);
+      bGlass.addFacetTri(oBot, oP[i], oP[ni], cBot, 0);
+    }
+    // Opaque metallic frame posts on the two glass plates
+    const gRot1 = mat4RotateY(0.28);
+    const gRot2 = mat4RotateY(-0.32);
+    // Front Cyan Glass Plate (thin 3D slab, transparent flag = 1 | 4)
+    bGlass.addBox(0.08, 0.02, 0.74, 1.85, 1.38, 0.04, gRot1, [0.22, 0.80, 0.98, 0.44], 1 | 4, 1, 1);
+    // Metallic top/bottom trim bars (opaque)
+    bGlass.addBox(0.08, 0.73, 0.74, 1.90, 0.055, 0.065, gRot1, [0.68, 0.76, 0.86, 1], 2);
+    bGlass.addBox(0.08, -0.69, 0.74, 1.90, 0.055, 0.065, gRot1, [0.68, 0.76, 0.86, 1], 2);
+    // Rear Rose-Amber Glass Plate (thin 3D slab, transparent flag = 1 | 4)
+    bGlass.addBox(-0.10, -0.02, -0.74, 1.85, 1.38, 0.04, gRot2, [0.98, 0.36, 0.64, 0.48], 1 | 4, 1, 1);
+    bGlass.addBox(-0.10, 0.69, -0.74, 1.90, 0.055, 0.065, gRot2, [0.68, 0.76, 0.86, 1], 2);
+    bGlass.addBox(-0.10, -0.73, -0.74, 1.90, 0.055, 0.065, gRot2, [0.68, 0.76, 0.86, 1], 2);
+
+    const glass = bGlass.build('双层半透明玻璃板', 'checker', 0.40);
+
+    return { cube, torus, sphere, ship, cross, glass };
+  }
+
+  /* =========================================================================
+   * MODULE 4: APPLICATION STATE & CAMERA
+   * ========================================================================= */
+  const TEXTURES = generateTextures();
+  const MODELS = buildModels();
+
+  const state = {
+    modelKey: 'cube',
+    projection: 'perspective', // 'perspective' | 'ortho'
+    resW: 480,
+    resH: 360,
+    fovDeg: 55,
+    nearPlane: 0.25,
+    farPlane: 30.0,
+
+    // Orbit camera
+    camYaw: 0.62,
+    camPitch: 0.38,
+    camDist: 3.35,
+    camTarget: [0, 0, 0],
+    autoRotate: true,
+
+    // Pipeline stage switches
+    backfaceCull: true,
+    frontWinding: 'ccw', // 'ccw' | 'cw'
+    nearClip: true,
+    perspectiveCorrect: true,
+    zBuffer: true,
+    wireframe: false,
+    wireMode: 'overlay', // 'overlay' | 'only'
+
+    // Shader & texture
+    shader: 'blinn', // 'blinn' | 'lambert' | 'normal' | 'depth' | 'barycentric' | 'overdraw'
+    textureKey: 'checker', // 'checker' | 'stone' | 'earth'
+    filter: 'bilinear', // 'nearest' | 'bilinear'
+    mipmap: true,
+    mipDebug: false,
+    lightAzimuthDeg: 42,
+
+    // Modes: 'realtime' | 'stepper' | 'macro16'
+    mode: 'realtime',
+    stepAutoPlay: true,
+    stepLimit: 1,
+    stepAccum: 0,
+    stepSpeed: 8, // triangles per second
+    stepTotalTris: 12,
+    lastSteppedInfo: '',
+
+    // 16x16 Macro Teaching State (vertices in [0..16] pixel space, with varying clipW & Z)
+    macroShape: 'single', // 'single' | 'shared'
+    macroSnap: true,
+    macroVerts: [
+      { x: 3.5,  y: 13.5, z: 0.26, w: 1.0, u: 0.0, v: 1.0, nx: -0.30, ny: 0.25, nz: 0.92, r: 1, g: 0.45, b: 0.50 },
+      { x: 13.5, y: 13.5, z: 0.62, w: 2.4, u: 1.0, v: 1.0, nx: 0.42,  ny: 0.18, nz: 0.89, r: 0.35, g: 0.95, b: 0.55 },
+      { x: 8.5,  y: 3.5,  z: 0.84, w: 3.4, u: 0.5, v: 0.0, nx: 0.05,  ny: 0.65, nz: 0.76, r: 0.40, g: 0.68, b: 1.00 },
+      { x: 14.5, y: 3.5,  z: 0.76, w: 2.9, u: 1.0, v: 0.0, nx: 0.55,  ny: 0.45, nz: 0.70, r: 1.00, g: 0.82, b: 0.30 }
+    ],
+
+    // Pixel inspector hover/pin
+    hoverX: -1,
+    hoverY: -1,
+    pinX: -1,
+    pinY: -1,
+    pinned: false,
+    macroGridRect: { x0: 0, y0: 0, cell: 20, size: 320 }
+  };
+
+  /* =========================================================================
+   * MODULE 5: FRAMEBUFFER & DIAGNOSTIC TYPED ARRAYS (Zero Per-Frame GC!)
+   * Strictly ONE ctx.putImageData() call per frame on fbCanvas.
+   * ========================================================================= */
+  const fbCanvas = document.getElementById('fbCanvas');
+  const fbCtx = fbCanvas.getContext('2d', { alpha: false });
+
+  let fbW = state.resW;
+  let fbH = state.resH;
+  let fbPixels = fbW * fbH;
+  let imageData = null;
+  let colorBuf = null; // Uint8ClampedArray
+  let zBuf = null;     // Float32Array
+  let overdrawBuf = null; // Uint16Array
+
+  // Per-pixel diagnostic buffers for the Hover Pixel Magnifier & Formula Inspector
+  let pixTriId = null;    // Int32Array
+  let pixFlags = null;    // Uint8Array (bit0: covered, bit1: topLeftTie, bit2: clipped, bit3: translucent)
+  let pixA = null, pixB = null, pixG = null; // Barycentrics
+  let pixInvW = null;     // Interpolated 1/w
+  let pixU = null, pixV = null;
+  let pixNx = null, pixNy = null, pixNz = null;
+  let pixNL = null, pixSpec = null, pixLod = null;
+  let pixTexR = null, pixTexG = null, pixTexB = null;
+  let pixBaseR = null, pixBaseG = null, pixBaseB = null; // Vertex color or blended base
+
+  // Pre-allocated Fragment Batch Buffers (for clean Raster vs FS stage timing)
+  let batchCap = 0;
+  let batchIdx = null;
+  let batchTri = null;
+  let batchFlag = null;
+  let batchA = null, batchB = null, batchG = null;
+  let batchZ = null;
+
+  // Logical 16x16 macro buffers
+  const MACRO_N = 16;
+  const macroRGB = new Uint8ClampedArray(MACRO_N * MACRO_N * 4);
+  const macroZ = new Float32Array(MACRO_N * MACRO_N);
+  const macroOver = new Uint16Array(MACRO_N * MACRO_N);
+  const macroTriId = new Int32Array(MACRO_N * MACRO_N);
+  const macroFlags = new Uint8Array(MACRO_N * MACRO_N);
+  const macroA = new Float32Array(MACRO_N * MACRO_N);
+  const macroB = new Float32Array(MACRO_N * MACRO_N);
+  const macroG = new Float32Array(MACRO_N * MACRO_N);
+  const macroInvW = new Float32Array(MACRO_N * MACRO_N);
+  const macroU = new Float32Array(MACRO_N * MACRO_N);
+  const macroV = new Float32Array(MACRO_N * MACRO_N);
+  const macroNx = new Float32Array(MACRO_N * MACRO_N);
+  const macroNy = new Float32Array(MACRO_N * MACRO_N);
+  const macroNz = new Float32Array(MACRO_N * MACRO_N);
+  const macroNL = new Float32Array(MACRO_N * MACRO_N);
+  const macroSpec = new Float32Array(MACRO_N * MACRO_N);
+  const macroLod = new Float32Array(MACRO_N * MACRO_N);
+  const macroTexR = new Uint8Array(MACRO_N * MACRO_N);
+  const macroTexG = new Uint8Array(MACRO_N * MACRO_N);
+  const macroTexB = new Uint8Array(MACRO_N * MACRO_N);
+
+  function allocateFramebuffer(w, h) {
+    fbW = w;
+    fbH = h;
+    fbPixels = w * h;
+    fbCanvas.width = w;
+    fbCanvas.height = h;
+    imageData = fbCtx.createImageData(w, h);
+    colorBuf = imageData.data;
+    zBuf = new Float32Array(fbPixels);
+    overdrawBuf = new Uint16Array(fbPixels);
+
+    pixTriId = new Int32Array(fbPixels);
+    pixFlags = new Uint8Array(fbPixels);
+    pixA = new Float32Array(fbPixels);
+    pixB = new Float32Array(fbPixels);
+    pixG = new Float32Array(fbPixels);
+    pixInvW = new Float32Array(fbPixels);
+    pixU = new Float32Array(fbPixels);
+    pixV = new Float32Array(fbPixels);
+    pixNx = new Float32Array(fbPixels);
+    pixNy = new Float32Array(fbPixels);
+    pixNz = new Float32Array(fbPixels);
+    pixNL = new Float32Array(fbPixels);
+    pixSpec = new Float32Array(fbPixels);
+    pixLod = new Float32Array(fbPixels);
+    pixTexR = new Uint8Array(fbPixels);
+    pixTexG = new Uint8Array(fbPixels);
+    pixTexB = new Uint8Array(fbPixels);
+    pixBaseR = new Uint8Array(fbPixels);
+    pixBaseG = new Uint8Array(fbPixels);
+    pixBaseB = new Uint8Array(fbPixels);
+
+    batchCap = Math.max(8192, fbPixels);
+    batchIdx = new Int32Array(batchCap);
+    batchTri = new Int32Array(batchCap);
+    batchFlag = new Uint8Array(batchCap);
+    batchA = new Float32Array(batchCap);
+    batchB = new Float32Array(batchCap);
+    batchG = new Float32Array(batchCap);
+    batchZ = new Float32Array(batchCap);
+  }
+
+  allocateFramebuffer(state.resW, state.resH);
+
+  /* =========================================================================
+   * MODULE 6: 4D CLIP-SPACE VERTEX POOL & SUTHERLAND-HODGMAN 6-PLANE CLIPPER
+   * Clip vertex layout (19 floats):
+   * 0..3: cx, cy, cz, cw
+   * 4..6: wx, wy, wz (world pos)
+   * 7..9: nx, ny, nz (world normal)
+   * 10..12: tx, ty, tz (world tangent)
+   * 13..14: u, v
+   * 15..18: r, g, b, a
+   * ========================================================================= */
+  const CV_STRIDE = 19;
+  const MAX_VS_VERTS = 4096;
+  const vsOutBuf = new Float32Array(MAX_VS_VERTS * CV_STRIDE);
+
+  // Ping-pong polygon vertex buffers for Sutherland-Hodgman (max 12 vertices after 6-plane clip)
+  const polyA = new Float32Array(16 * CV_STRIDE);
+  const polyB = new Float32Array(16 * CV_STRIDE);
+
+  function copyClipVert(src, srcOff, dst, dstOff) {
+    for (let k = 0; k < CV_STRIDE; k++) dst[dstOff + k] = src[srcOff + k];
+  }
+
+  function lerpClipVert(src, offA, offB, t, dst, dstOff) {
+    for (let k = 0; k < CV_STRIDE; k++) {
+      const a = src[offA + k];
+      dst[dstOff + k] = a + (src[offB + k] - a) * t;
+    }
+  }
+
+  function clipPlaneDist(buf, off, plane) {
+    const cx = buf[off], cy = buf[off + 1], cz = buf[off + 2], cw = buf[off + 3];
+    switch (plane) {
+      case 0: return cz + cw; // Near:   z >= -w
+      case 1: return cw - cz; // Far:    z <=  w
+      case 2: return cw + cx; // Left:   x >= -w
+      case 3: return cw - cx; // Right:  x <=  w
+      case 4: return cw + cy; // Bottom: y >= -w
+      case 5: return cw - cy; // Top:    y <=  w
+    }
+    return 1;
+  }
+
+  function outcodeClipVert(buf, off) {
+    const cx = buf[off], cy = buf[off + 1], cz = buf[off + 2], cw = buf[off + 3];
+    let code = 0;
+    if (cz < -cw) code |= 1;  // Near
+    if (cz >  cw) code |= 2;  // Far
+    if (cx < -cw) code |= 4;  // Left
+    if (cx >  cw) code |= 8;  // Right
+    if (cy < -cw) code |= 16; // Bottom
+    if (cy >  cw) code |= 32; // Top
+    return code;
+  }
+
+  // Returns vertex count of clipped polygon stored in polyOutRef.buf
+  const clipResult = { buf: polyA, count: 0, wasClipped: false };
+
+  function clipTriangleSutherlandHodgman(i0, i1, i2) {
+    const o0 = i0 * CV_STRIDE, o1 = i1 * CV_STRIDE, o2 = i2 * CV_STRIDE;
+    const c0 = outcodeClipVert(vsOutBuf, o0);
+    const c1 = outcodeClipVert(vsOutBuf, o1);
+    const c2 = outcodeClipVert(vsOutBuf, o2);
+
+    // Trivial reject: all 3 outside the same frustum plane
+    if ((c0 & c1 & c2) !== 0) {
+      clipResult.count = 0;
+      clipResult.wasClipped = false;
+      return clipResult;
+    }
+
+    copyClipVert(vsOutBuf, o0, polyA, 0);
+    copyClipVert(vsOutBuf, o1, polyA, CV_STRIDE);
+    copyClipVert(vsOutBuf, o2, polyA, CV_STRIDE * 2);
+
+    const anyOut = c0 | c1 | c2;
+    // Trivial accept: completely inside all 6 frustum planes
+    if (anyOut === 0) {
+      clipResult.buf = polyA;
+      clipResult.count = 3;
+      clipResult.wasClipped = false;
+      return clipResult;
+    }
+
+    let inBuf = polyA, outBuf = polyB;
+    let inCount = 3;
+    for (let plane = 0; plane < 6; plane++) {
+      if ((anyOut & (1 << plane)) === 0) continue;
+      let outCount = 0;
+      let prevIdx = inCount - 1;
+      let prevOff = prevIdx * CV_STRIDE;
+      let prevD = clipPlaneDist(inBuf, prevOff, plane);
+      let prevIn = prevD >= 0;
+
+      for (let curIdx = 0; curIdx < inCount; curIdx++) {
+        const curOff = curIdx * CV_STRIDE;
+        const curD = clipPlaneDist(inBuf, curOff, plane);
+        const curIn = curD >= 0;
+
+        if (curIn) {
+          if (!prevIn) {
+            const denom = prevD - curD;
+            const t = Math.abs(denom) > 1e-12 ? prevD / denom : 0;
+            lerpClipVert(inBuf, prevOff, curOff, t, outBuf, outCount * CV_STRIDE);
+            outCount++;
+          }
+          copyClipVert(inBuf, curOff, outBuf, outCount * CV_STRIDE);
+          outCount++;
+        } else if (prevIn) {
+          const denom = prevD - curD;
+          const t = Math.abs(denom) > 1e-12 ? prevD / denom : 0;
+          lerpClipVert(inBuf, prevOff, curOff, t, outBuf, outCount * CV_STRIDE);
+          outCount++;
+        }
+        prevOff = curOff;
+        prevD = curD;
+        prevIn = curIn;
+      }
+
+      if (outCount < 3) {
+        clipResult.count = 0;
+        clipResult.wasClipped = true;
+        return clipResult;
+      }
+      const tmp = inBuf; inBuf = outBuf; outBuf = tmp;
+      inCount = outCount;
+    }
+
+    clipResult.buf = inBuf;
+    clipResult.count = inCount;
+    clipResult.wasClipped = true;
+    return clipResult;
+  }
+
+  /* =========================================================================
+   * MODULE 7: PROGRAMMABLE JS VERTEX & FRAGMENT SHADER CALLBACKS
+   * ========================================================================= */
+  const uniforms = {
+    modelMat: new Float32Array(16),
+    viewMat: new Float32Array(16),
+    projMat: new Float32Array(16),
+    mvpMat: new Float32Array(16),
+    normalMat: new Float32Array(9),
+    eyePos: new Float32Array(3),
+    lightDir: new Float32Array(3),
+    texObj: TEXTURES.checker,
+    texStrength: 1.0,
+    shader: 'blinn',
+    filterBilinear: true,
+    useMipmap: true,
+    mipDebug: false,
+    perspectiveCorrect: true
+  };
+
+  // Programmable JS Vertex Shader Callback
+  function vertexShaderCallback(verts, vIdx, u, outBuf, outOff) {
+    const o = vIdx * VERT_STRIDE;
+    const px = verts[o], py = verts[o + 1], pz = verts[o + 2];
+    const nx = verts[o + 3], ny = verts[o + 4], nz = verts[o + 5];
+    const tx = verts[o + 6], ty = verts[o + 7], tz = verts[o + 8];
+    const mvp = u.mvpMat;
+    const m = u.modelMat;
+    const nm = u.normalMat;
+
+    // Clip position = MVP * [px, py, pz, 1]
+    outBuf[outOff]     = mvp[0] * px + mvp[4] * py + mvp[8]  * pz + mvp[12];
+    outBuf[outOff + 1] = mvp[1] * px + mvp[5] * py + mvp[9]  * pz + mvp[13];
+    outBuf[outOff + 2] = mvp[2] * px + mvp[6] * py + mvp[10] * pz + mvp[14];
+    outBuf[outOff + 3] = mvp[3] * px + mvp[7] * py + mvp[11] * pz + mvp[15];
+
+    // World position = M * [px, py, pz, 1]
+    outBuf[outOff + 4] = m[0] * px + m[4] * py + m[8]  * pz + m[12];
+    outBuf[outOff + 5] = m[1] * px + m[5] * py + m[9]  * pz + m[13];
+    outBuf[outOff + 6] = m[2] * px + m[6] * py + m[10] * pz + m[14];
+
+    // World normal = NormalMatrix * N
+    let wnx = nm[0] * nx + nm[3] * ny + nm[6] * nz;
+    let wny = nm[1] * nx + nm[4] * ny + nm[7] * nz;
+    let wnz = nm[2] * nx + nm[5] * ny + nm[8] * nz;
+    const nLen = Math.hypot(wnx, wny, wnz) || 1;
+    outBuf[outOff + 7] = wnx / nLen;
+    outBuf[outOff + 8] = wny / nLen;
+    outBuf[outOff + 9] = wnz / nLen;
+
+    // World tangent = upper3x3(M) * T
+    let wtx = m[0] * tx + m[4] * ty + m[8]  * tz;
+    let wty = m[1] * tx + m[5] * ty + m[9]  * tz;
+    let wtz = m[2] * tx + m[6] * ty + m[10] * tz;
+    const tLen = Math.hypot(wtx, wty, wtz) || 1;
+    outBuf[outOff + 10] = wtx / tLen;
+    outBuf[outOff + 11] = wty / tLen;
+    outBuf[outOff + 12] = wtz / tLen;
+
+    // UV & Vertex Color
+    outBuf[outOff + 13] = verts[o + 9];
+    outBuf[outOff + 14] = verts[o + 10];
+    outBuf[outOff + 15] = verts[o + 11];
+    outBuf[outOff + 16] = verts[o + 12];
+    outBuf[outOff + 17] = verts[o + 13];
+    outBuf[outOff + 18] = verts[o + 14];
+  }
+
+  // Overdraw heatmap ramp (0=black, 1=teal, 2=emerald, 3=amber, 4=orange, 5+=crimson/magenta)
+  function overdrawColor(count, out) {
+    if (count <= 0) { out[0] = 8; out[1] = 11; out[2] = 18; return; }
+    if (count === 1) { out[0] = 18; out[1] = 138; out[2] = 168; return; }
+    if (count === 2) { out[0] = 34; out[1] = 197; out[2] = 94; return; }
+    if (count === 3) { out[0] = 245; out[1] = 158; out[2] = 11; return; }
+    if (count === 4) { out[0] = 249; out[1] = 80; out[2] = 22; return; }
+    if (count === 5) { out[0] = 239; out[1] = 35; out[2] = 68; return; }
+    out[0] = 244; out[1] = 63; out[2] = 195;
+  }
+
+  // Reusable output object for Fragment Shader Callback (zero allocations!)
+  const fsOut = { r: 0, g: 0, b: 0, nx: 0, ny: 0, nz: 1, ndl: 0, spec: 0, tr: 0, tg: 0, tb: 0 };
+
+  // Programmable JS Fragment Shader Callback
+  function fragmentShaderCallback(
+    wx, wy, wz, nx, ny, nz, tx, ty, tz,
+    u, v, lod, vr, vg, vb, va,
+    aBary, bBary, gBary, zVal, overCount, triFlag, uniformsObj, out
+  ) {
+    // Normalize interpolated normal
+    let nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-8) { nx /= nLen; ny /= nLen; nz /= nLen; }
+    else { nx = 0; ny = 0; nz = 1; }
+
+    // Texture sampling
+    const texObj = uniformsObj.texObj;
+    const isSolidColorTri = (triFlag & 2) !== 0;
+    const isGlassTri = (triFlag & 4) !== 0;
+
+    let tr, tg, tb;
+    if (uniformsObj.mipDebug) {
+      const mIdx = Math.min(MIP_DEBUG_COLORS.length - 1, Math.max(0, Math.round(lod)));
+      const mc = MIP_DEBUG_COLORS[mIdx];
+      tr = mc[0]; tg = mc[1]; tb = mc[2];
+    } else if (isSolidColorTri) {
+      tr = vr * 255; tg = vg * 255; tb = vb * 255;
+    } else {
+      samplePyramid(texObj.mips, u, v, lod, uniformsObj.filterBilinear, uniformsObj.useMipmap, tmpTex);
+      const ts = uniformsObj.texStrength;
+      const baseR = vr * 255, baseG = vg * 255, baseB = vb * 255;
+      if (isGlassTri) {
+        // Subtle etched frame + frosted grid on translucent glass
+        const fu = u - Math.floor(u), fv = v - Math.floor(v);
+        const edge = (fu < 0.045 || fu > 0.955 || fv < 0.045 || fv > 0.955);
+        const etch = edge ? 1.28 : 0.92 + 0.08 * (tmpTex[0] / 255);
+        tr = Math.min(255, baseR * etch);
+        tg = Math.min(255, baseG * etch);
+        tb = Math.min(255, baseB * etch);
+      } else if (ts >= 0.99) {
+        tr = tmpTex[0] * vr;
+        tg = tmpTex[1] * vg;
+        tb = tmpTex[2] * vb;
+      } else {
+        tr = baseR * (1 - ts) + (tmpTex[0] * vr) * ts;
+        tg = baseG * (1 - ts) + (tmpTex[1] * vg) * ts;
+        tb = baseB * (1 - ts) + (tmpTex[2] * vb) * ts;
+      }
+    }
+
+    // Normal map perturbation (for Stone Brick normal texture)
+    if (texObj.normalMips && !isSolidColorTri && !isGlassTri && !uniformsObj.mipDebug) {
+      samplePyramid(texObj.normalMips, u, v, lod, uniformsObj.filterBilinear, uniformsObj.useMipmap, tmpTex);
+      const mnx = tmpTex[0] * (2 / 255) - 1;
+      const mny = tmpTex[1] * (2 / 255) - 1;
+      const mnz = tmpTex[2] * (2 / 255) - 1;
+      // Gram-Schmidt orthonormalize T against N
+      const ndt = nx * tx + ny * ty + nz * tz;
+      let otx = tx - nx * ndt, oty = ty - ny * ndt, otz = tz - nz * ndt;
+      const otLen = Math.hypot(otx, oty, otz);
+      if (otLen > 1e-6) {
+        otx /= otLen; oty /= otLen; otz /= otLen;
+        const bx = ny * otz - nz * oty;
+        const by = nz * otx - nx * otz;
+        const bz = nx * oty - ny * otx;
+        const pnx = otx * mnx + bx * mny + nx * mnz;
+        const pny = oty * mnx + by * mny + ny * mnz;
+        const pnz = otz * mnx + bz * mny + nz * mnz;
+        const pLen = Math.hypot(pnx, pny, pnz) || 1;
+        nx = pnx / pLen; ny = pny / pLen; nz = pnz / pLen;
+      }
+    }
+
+    // Lighting vectors
+    const lx = uniformsObj.lightDir[0], ly = uniformsObj.lightDir[1], lz = uniformsObj.lightDir[2];
+    let ndl = nx * lx + ny * ly + nz * lz;
+    if (ndl < 0) ndl = 0;
+
+    // View vector for Blinn-Phong half-vector
+    let vx = uniformsObj.eyePos[0] - wx;
+    let vy = uniformsObj.eyePos[1] - wy;
+    let vz = uniformsObj.eyePos[2] - wz;
+    const vLen = Math.hypot(vx, vy, vz) || 1;
+    vx /= vLen; vy /= vLen; vz /= vLen;
+
+    let hx = lx + vx, hy = ly + vy, hz = lz + vz;
+    const hLen = Math.hypot(hx, hy, hz) || 1;
+    hx /= hLen; hy /= hLen; hz /= hLen;
+    let ndh = nx * hx + ny * hy + nz * hz;
+    if (ndh < 0) ndh = 0;
+    const shininess = isGlassTri ? 64 : 32;
+    const spec = Math.pow(ndh, shininess) * (isGlassTri ? 0.85 : 0.42);
+
+    out.nx = nx; out.ny = ny; out.nz = nz;
+    out.ndl = ndl; out.spec = spec;
+    out.tr = tr; out.tg = tg; out.tb = tb;
+
+    const mode = uniformsObj.shader;
+    if (uniformsObj.mipDebug && (mode === 'blinn' || mode === 'lambert')) {
+      const lit = 0.35 + 0.65 * ndl;
+      out.r = tr * lit; out.g = tg * lit; out.b = tb * lit;
+      return;
+    }
+
+    if (mode === 'blinn') {
+      const amb = 0.18;
+      const diff = 0.82 * ndl;
+      // Subtle rim / sky fill for museum-grade readability
+      const skyFill = Math.max(0, ny * 0.5 + 0.5) * 0.08;
+      const lit = amb + diff;
+      out.r = tr * lit + 255 * spec + 140 * skyFill;
+      out.g = tg * lit + 252 * spec + 175 * skyFill;
+      out.b = tb * lit + 245 * spec + 225 * skyFill;
+    } else if (mode === 'lambert') {
+      const lit = 0.16 + 0.84 * ndl;
+      out.r = tr * lit;
+      out.g = tg * lit;
+      out.b = tb * lit;
+    } else if (mode === 'normal') {
+      out.r = (nx * 0.5 + 0.5) * 255;
+      out.g = (ny * 0.5 + 0.5) * 255;
+      out.b = (nz * 0.5 + 0.5) * 255;
+    } else if (mode === 'depth') {
+      // Visually legible depth mapping (near=bright white, far=deep charcoal)
+      const near = state.nearPlane, far = state.farPlane;
+      let dVis;
+      if (state.projection === 'perspective' && state.mode !== 'macro16') {
+        const zNdc = zVal * 2 - 1;
+        const linearZ = (2 * near * far) / Math.max(1e-5, far + near - zNdc * (far - near));
+        // Normalize nicely around camera distance range
+        const dMin = near;
+        const dMax = Math.max(near + 2.5, state.camDist + 2.4);
+        dVis = 1.0 - Math.max(0, Math.min(1, (linearZ - dMin) / (dMax - dMin)));
+      } else {
+        dVis = 1.0 - Math.max(0, Math.min(1, zVal));
+      }
+      const g = Math.pow(dVis, 0.85) * 255;
+      out.r = g; out.g = g; out.b = g;
+    } else if (mode === 'barycentric') {
+      out.r = aBary * 255;
+      out.g = bBary * 255;
+      out.b = gBary * 255;
+    } else if (mode === 'overdraw') {
+      overdrawColor(overCount, tmpTex);
+      out.r = tmpTex[0]; out.g = tmpTex[1]; out.b = tmpTex[2];
+    }
+  }
+
+  /* =========================================================================
+   * MODULE 8: HANDWRITTEN BRESENHAM LINE RENDERER (Strictly Uint8ClampedArray)
+   * Includes Cohen-Sutherland 2D viewport clipping so unclipped lines stay fast
+   * ========================================================================= */
+  function clipLine2D(x0, y0, x1, y1, w, h) {
+    const INSIDE = 0, LEFT = 1, RIGHT = 2, BOTTOM = 4, TOP = 8;
+    const maxX = w - 1, maxY = h - 1;
+    const code = (x, y) => {
+      let c = INSIDE;
+      if (x < 0) c |= LEFT; else if (x > maxX) c |= RIGHT;
+      if (y < 0) c |= TOP; else if (y > maxY) c |= BOTTOM;
+      return c;
+    };
+    let c0 = code(x0, y0), c1 = code(x1, y1);
+    let t0 = 0, t1 = 1;
+    for (let iter = 0; iter < 12; iter++) {
+      if ((c0 | c1) === 0) return [x0, y0, x1, y1, t0, t1];
+      if ((c0 & c1) !== 0) return null;
+      const out = c0 !== 0 ? c0 : c1;
+      let x = 0, y = 0, t = 0;
+      if (out & TOP) {
+        t = (0 - y0) / (y1 - y0); x = x0 + (x1 - x0) * t; y = 0;
+      } else if (out & BOTTOM) {
+        t = (maxY - y0) / (y1 - y0); x = x0 + (x1 - x0) * t; y = maxY;
+      } else if (out & RIGHT) {
+        t = (maxX - x0) / (x1 - x0); y = y0 + (y1 - y0) * t; x = maxX;
+      } else if (out & LEFT) {
+        t = (0 - x0) / (x1 - x0); y = y0 + (y1 - y0) * t; x = 0;
+      }
+      if (out === c0) {
+        t0 = t0 + (t1 - t0) * t;
+        x0 = x; y0 = y; c0 = code(x0, y0);
+      } else {
+        t1 = t0 + (t1 - t0) * t;
+        x1 = x; y1 = y; c1 = code(x1, y1);
+      }
+    }
+    return null;
+  }
+
+  function drawBresenhamLine(fx0, fy0, fx1, fy1, r, g, b, alpha, useDepth, z0, z1) {
+    const clipped = clipLine2D(fx0, fy0, fx1, fy1, fbW, fbH);
+    if (!clipped) return;
+    let x0 = Math.round(clipped[0]), y0 = Math.round(clipped[1]);
+    const x1 = Math.round(clipped[2]), y1 = Math.round(clipped[3]);
+    const cz0 = z0 + (z1 - z0) * clipped[4];
+    const cz1 = z0 + (z1 - z0) * clipped[5];
+
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    const steps = Math.max(dx, -dy) || 1;
+    let step = 0;
+    const invA = 1 - alpha;
+
+    while (true) {
+      if (x0 >= 0 && x0 < fbW && y0 >= 0 && y0 < fbH) {
+        const idx = y0 * fbW + x0;
+        let pass = true;
+        if (useDepth) {
+          const z = cz0 + (cz1 - cz0) * (step / steps);
+          if (z > zBuf[idx] + 0.0045) pass = false;
+        }
+        if (pass) {
+          const o = idx << 2;
+          if (alpha >= 0.99) {
+            colorBuf[o] = r; colorBuf[o + 1] = g; colorBuf[o + 2] = b; colorBuf[o + 3] = 255;
+          } else {
+            colorBuf[o]     = colorBuf[o]     * invA + r * alpha;
+            colorBuf[o + 1] = colorBuf[o + 1] * invA + g * alpha;
+            colorBuf[o + 2] = colorBuf[o + 2] * invA + b * alpha;
+            colorBuf[o + 3] = 255;
+          }
+        }
+      }
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = err << 1;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+      step++;
+    }
+  }
+
+  /* =========================================================================
+   * MODULE 9: SOFTWARE RASTERIZER PIPELINE (28.4 Subpixel Edge Function +
+   * Top-Left Rule + Perspective/Affine + Analytical Mipmap + Z-Buffer)
+   * ========================================================================= */
+  // Submitted screen-space triangle store (preallocated array of plain structs)
+  const MAX_SUBMIT_TRIS = 4096;
+  const submittedTris = new Array(MAX_SUBMIT_TRIS);
+  for (let i = 0; i < MAX_SUBMIT_TRIS; i++) {
+    submittedTris[i] = {
+      id: 0, flag: 0, wasClipped: false, viewZAvg: 0,
+      // Screen coords (x, y, z, invW) for v0, v1, v2
+      x0: 0, y0: 0, z0: 0, iw0: 1,
+      x1: 0, y1: 0, z1: 0, iw1: 1,
+      x2: 0, y2: 0, z2: 0, iw2: 1,
+      // Attributes for v0, v1, v2
+      wx0: 0, wy0: 0, wz0: 0, wx1: 0, wy1: 0, wz1: 0, wx2: 0, wy2: 0, wz2: 0,
+      nx0: 0, ny0: 0, nz0: 1, nx1: 0, ny1: 0, nz1: 1, nx2: 0, ny2: 0, nz2: 1,
+      tx0: 1, ty0: 0, tz0: 0, tx1: 1, ty1: 0, tz1: 0, tx2: 1, ty2: 0, tz2: 0,
+      u0: 0, v0: 0, u1: 0, v1: 0, u2: 0, v2: 0,
+      r0: 1, g0: 1, b0: 1, a0: 1, r1: 1, g1: 1, b1: 1, a1: 1, r2: 1, g2: 1, b2: 1, a2: 1,
+      // Precomputed analytical UV Jacobian constants for Mipmap LOD
+      dUnum_dx: 0, dUnum_dy: 0, dVnum_dx: 0, dVnum_dy: 0, dWden_dx: 0, dWden_dy: 0,
+      fragCount: 0, bboxW: 0, bboxH: 0
+    };
+  }
+
+  let opaqueTriOrder = [];
+  let transTriOrder = [];
+
+  const perf = {
+    vsMs: 0, clipMs: 0, rasterMs: 0, fsMs: 0, totalMs: 0,
+    fpsSmooth: 60,
+    verts: 0, inTris: 0, culledTris: 0, clipAddedTris: 0, drawnTris: 0, frags: 0
+  };
+
+  function clearFramebuffer() {
+    // Subtle dark engine viewport backdrop written directly into Uint8ClampedArray
+    const w = fbW, h = fbH;
+    const d = colorBuf;
+    let p = 0;
+    for (let y = 0; y < h; y++) {
+      const grad = (y / h);
+      const r = (9 + grad * 7) | 0;
+      const g = (12 + grad * 9) | 0;
+      const b = (19 + grad * 13) | 0;
+      for (let x = 0; x < w; x++) {
+        d[p] = r; d[p + 1] = g; d[p + 2] = b; d[p + 3] = 255;
+        p += 4;
+      }
+    }
+    zBuf.fill(1.0);
+    overdrawBuf.fill(0);
+    pixTriId.fill(-1);
+    pixFlags.fill(0);
+  }
+
+  function packSubmittedTri(slot, id, flag, wasClipped, buf, o0, o1, o2, W, H) {
+    const cw0 = buf[o0 + 3], cw1 = buf[o1 + 3], cw2 = buf[o2 + 3];
+    if (cw0 <= 1e-4 || cw1 <= 1e-4 || cw2 <= 1e-4) return false;
+    const iw0 = 1.0 / cw0, iw1 = 1.0 / cw1, iw2 = 1.0 / cw2;
+
+    let sx0 = (buf[o0] * iw0 * 0.5 + 0.5) * W;
+    let sy0 = (0.5 - buf[o0 + 1] * iw0 * 0.5) * H;
+    const sz0 = buf[o0 + 2] * iw0 * 0.5 + 0.5;
+
+    let sx1 = (buf[o1] * iw1 * 0.5 + 0.5) * W;
+    let sy1 = (0.5 - buf[o1 + 1] * iw1 * 0.5) * H;
+    const sz1 = buf[o1 + 2] * iw1 * 0.5 + 0.5;
+
+    let sx2 = (buf[o2] * iw2 * 0.5 + 0.5) * W;
+    let sy2 = (0.5 - buf[o2 + 1] * iw2 * 0.5) * H;
+    const sz2 = buf[o2 + 2] * iw2 * 0.5 + 0.5;
+
+    // Guard extreme unclipped screen coordinates when clipping is disabled
+    if (!Number.isFinite(sx0 + sy0 + sx1 + sy1 + sx2 + sy2)) return false;
+    const clampCoord = (v) => Math.max(-16384, Math.min(16384, v));
+    sx0 = clampCoord(sx0); sy0 = clampCoord(sy0);
+    sx1 = clampCoord(sx1); sy1 = clampCoord(sy1);
+    sx2 = clampCoord(sx2); sy2 = clampCoord(sy2);
+
+    // Screen-space (+Y down) edge area:
+    // E(v0, v1, v2) = (y1 - y0)*(x2 - x0) - (x1 - x0)*(y2 - y0)
+    // For CCW in 3D/NDC (+Y up), E(v0, v1, v2) > 0!
+    let area2 = (sy1 - sy0) * (sx2 - sx0) - (sx1 - sx0) * (sy2 - sy0);
+    if (Math.abs(area2) < 1e-4) return false;
+
+    const isFrontCCW = area2 > 0;
+    if (state.backfaceCull) {
+      if (state.frontWinding === 'ccw' && !isFrontCCW) {
+        perf.culledTris++;
+        return false;
+      }
+      if (state.frontWinding === 'cw' && isFrontCCW) {
+        perf.culledTris++;
+        return false;
+      }
+    }
+
+    // Ensure consistent positive area (CCW in screen +Y down) for rasterizer by swapping v1/v2 if needed
+    let aOff = o0, bOff = o1, cOff = o2;
+    let bx = sx1, by = sy1, bz = sz1, biw = iw1;
+    let cx = sx2, cy = sy2, cz = sz2, ciw = iw2;
+    let flipNormal = 1;
+    if (area2 < 0) {
+      bOff = o2; cOff = o1;
+      bx = sx2; by = sy2; bz = sz2; biw = iw2;
+      cx = sx1; cy = sy1; cz = sz1; ciw = iw1;
+      area2 = -area2;
+      flipNormal = -1;
+    }
+
+    // Reject zero-area 28.4 subpixel degenerate slivers early
+    const fx0 = Math.round(sx0 * 16), fy0 = Math.round(sy0 * 16);
+    const fx1 = Math.round(bx * 16),  fy1 = Math.round(by * 16);
+    const fx2 = Math.round(cx * 16),  fy2 = Math.round(cy * 16);
+    if ((fy1 - fy0) * (fx2 - fx0) - (fx1 - fx0) * (fy2 - fy0) <= 0) return false;
+
+    const t = submittedTris[slot];
+    t.id = id;
+    t.flag = flag;
+    t.wasClipped = wasClipped;
+    t.viewZAvg = (sz0 + sz1 + sz2) / 3;
+    t.x0 = sx0; t.y0 = sy0; t.z0 = sz0; t.iw0 = iw0;
+    t.x1 = bx;  t.y1 = by;  t.z1 = bz;  t.iw1 = biw;
+    t.x2 = cx;  t.y2 = cy;  t.z2 = cz;  t.iw2 = ciw;
+
+    t.wx0 = buf[aOff + 4]; t.wy0 = buf[aOff + 5]; t.wz0 = buf[aOff + 6];
+    t.wx1 = buf[bOff + 4]; t.wy1 = buf[bOff + 5]; t.wz1 = buf[bOff + 6];
+    t.wx2 = buf[cOff + 4]; t.wy2 = buf[cOff + 5]; t.wz2 = buf[cOff + 6];
+
+    t.nx0 = buf[aOff + 7] * flipNormal; t.ny0 = buf[aOff + 8] * flipNormal; t.nz0 = buf[aOff + 9] * flipNormal;
+    t.nx1 = buf[bOff + 7] * flipNormal; t.ny1 = buf[bOff + 8] * flipNormal; t.nz1 = buf[bOff + 9] * flipNormal;
+    t.nx2 = buf[cOff + 7] * flipNormal; t.ny2 = buf[cOff + 8] * flipNormal; t.nz2 = buf[cOff + 9] * flipNormal;
+
+    t.tx0 = buf[aOff + 10]; t.ty0 = buf[aOff + 11]; t.tz0 = buf[aOff + 12];
+    t.tx1 = buf[bOff + 10]; t.ty1 = buf[bOff + 11]; t.tz1 = buf[bOff + 12];
+    t.tx2 = buf[cOff + 10]; t.ty2 = buf[cOff + 11]; t.tz2 = buf[cOff + 12];
+
+    t.u0 = buf[aOff + 13]; t.v0 = buf[aOff + 14];
+    t.u1 = buf[bOff + 13]; t.v1 = buf[bOff + 14];
+    t.u2 = buf[cOff + 13]; t.v2 = buf[cOff + 14];
+
+    t.r0 = buf[aOff + 15]; t.g0 = buf[aOff + 16]; t.b0 = buf[aOff + 17]; t.a0 = buf[aOff + 18];
+    t.r1 = buf[bOff + 15]; t.g1 = buf[bOff + 16]; t.b1 = buf[bOff + 17]; t.a1 = buf[bOff + 18];
+    t.r2 = buf[cOff + 15]; t.g2 = buf[cOff + 16]; t.b2 = buf[cOff + 17]; t.a2 = buf[cOff + 18];
+
+    // Precompute exact analytical UV screen-space partial derivatives for Mipmap LOD
+    const invArea = 1.0 / area2;
+    const da_dx = (t.y2 - t.y1) * invArea, da_dy = -(t.x2 - t.x1) * invArea;
+    const db_dx = (t.y0 - t.y2) * invArea, db_dy = -(t.x0 - t.x2) * invArea;
+    const dg_dx = (t.y1 - t.y0) * invArea, dg_dy = -(t.x1 - t.x0) * invArea;
+
+    const u0w = t.u0 * t.iw0, u1w = t.u1 * t.iw1, u2w = t.u2 * t.iw2;
+    const v0w = t.v0 * t.iw0, v1w = t.v1 * t.iw1, v2w = t.v2 * t.iw2;
+    t.dUnum_dx = da_dx * u0w + db_dx * u1w + dg_dx * u2w;
+    t.dUnum_dy = da_dy * u0w + db_dy * u1w + dg_dy * u2w;
+    t.dVnum_dx = da_dx * v0w + db_dx * v1w + dg_dx * v2w;
+    t.dVnum_dy = da_dy * v0w + db_dy * v1w + dg_dy * v2w;
+    t.dWden_dx = da_dx * t.iw0 + db_dx * t.iw1 + dg_dx * t.iw2;
+    t.dWden_dy = da_dy * t.iw0 + db_dy * t.iw1 + dg_dy * t.iw2;
+    t.fragCount = 0;
+    t.bboxW = 0;
+    t.bboxH = 0;
+    return true;
+  }
+
+  let batchLen = 0;
+
+  function flushFragmentBatch() {
+    if (batchLen === 0) return;
+    const t0 = performance.now();
+    const persp = uniforms.perspectiveCorrect;
+    const texSize = uniforms.texObj.mips[0].size;
+    const isOverdrawShader = uniforms.shader === 'overdraw';
+
+    for (let i = 0; i < batchLen; i++) {
+      const idx = batchIdx[i];
+      const tri = submittedTris[batchTri[i]];
+      const pFlag = batchFlag[i];
+      const a = batchA[i], b = batchB[i], g = batchG[i];
+      const z = batchZ[i];
+
+      let p0 = a, p1 = b, p2 = g;
+      let invW = a * tri.iw0 + b * tri.iw1 + g * tri.iw2;
+      let w = invW > 1e-8 ? 1.0 / invW : 1.0;
+
+      if (persp) {
+        p0 = a * tri.iw0 * w;
+        p1 = b * tri.iw1 * w;
+        p2 = g * tri.iw2 * w;
+      }
+
+      const wx = p0 * tri.wx0 + p1 * tri.wx1 + p2 * tri.wx2;
+      const wy = p0 * tri.wy0 + p1 * tri.wy1 + p2 * tri.wy2;
+      const wz = p0 * tri.wz0 + p1 * tri.wz1 + p2 * tri.wz2;
+      const nx = p0 * tri.nx0 + p1 * tri.nx1 + p2 * tri.nx2;
+      const ny = p0 * tri.ny0 + p1 * tri.ny1 + p2 * tri.ny2;
+      const nz = p0 * tri.nz0 + p1 * tri.nz1 + p2 * tri.nz2;
+      const tx = p0 * tri.tx0 + p1 * tri.tx1 + p2 * tri.tx2;
+      const ty = p0 * tri.ty0 + p1 * tri.ty1 + p2 * tri.ty2;
+      const tz = p0 * tri.tz0 + p1 * tri.tz1 + p2 * tri.tz2;
+      const u  = p0 * tri.u0  + p1 * tri.u1  + p2 * tri.u2;
+      const v  = p0 * tri.v0  + p1 * tri.v1  + p2 * tri.v2;
+      const vr = p0 * tri.r0  + p1 * tri.r1  + p2 * tri.r2;
+      const vg = p0 * tri.g0  + p1 * tri.g1  + p2 * tri.g2;
+      const vb = p0 * tri.b0  + p1 * tri.b1  + p2 * tri.b2;
+      const va = p0 * tri.a0  + p1 * tri.a1  + p2 * tri.a2;
+
+      // Analytical screen-space UV Jacobian -> exact Mipmap LOD
+      let lod = 0;
+      if (uniforms.useMipmap || uniforms.mipDebug) {
+        const dudx = (tri.dUnum_dx - u * tri.dWden_dx) * w * texSize;
+        const dvdx = (tri.dVnum_dx - v * tri.dWden_dx) * w * texSize;
+        const dudy = (tri.dUnum_dy - u * tri.dWden_dy) * w * texSize;
+        const dvdy = (tri.dVnum_dy - v * tri.dWden_dy) * w * texSize;
+        const rho2 = Math.max(dudx * dudx + dvdx * dvdx, dudy * dudy + dvdy * dvdy);
+        if (rho2 > 1.0) lod = 0.5 * Math.log2(rho2);
+      }
+
+      const ov = overdrawBuf[idx];
+      fragmentShaderCallback(
+        wx, wy, wz, nx, ny, nz, tx, ty, tz,
+        u, v, lod, vr, vg, vb, va,
+        a, b, g, z, ov, tri.flag, uniforms, fsOut
+      );
+
+      const o = idx << 2;
+      const isTrans = (tri.flag & 1) !== 0 && !isOverdrawShader;
+      if (isTrans && va < 0.999) {
+        // Porter-Duff SrcAlpha, OneMinusSrcAlpha blending in Uint8ClampedArray
+        const invA = 1.0 - va;
+        colorBuf[o]     = fsOut.r * va + colorBuf[o]     * invA;
+        colorBuf[o + 1] = fsOut.g * va + colorBuf[o + 1] * invA;
+        colorBuf[o + 2] = fsOut.b * va + colorBuf[o + 2] * invA;
+        colorBuf[o + 3] = 255;
+      } else {
+        colorBuf[o]     = fsOut.r;
+        colorBuf[o + 1] = fsOut.g;
+        colorBuf[o + 2] = fsOut.b;
+        colorBuf[o + 3] = 255;
+      }
+
+      // Store per-pixel diagnostics for hover magnifier
+      pixTriId[idx] = tri.id;
+      pixFlags[idx] = pFlag | (tri.wasClipped ? 4 : 0) | (isTrans ? 8 : 0);
+      pixA[idx] = a; pixB[idx] = b; pixG[idx] = g;
+      pixInvW[idx] = invW;
+      pixU[idx] = u; pixV[idx] = v;
+      pixNx[idx] = fsOut.nx; pixNy[idx] = fsOut.ny; pixNz[idx] = fsOut.nz;
+      pixNL[idx] = fsOut.ndl; pixSpec[idx] = fsOut.spec; pixLod[idx] = lod;
+      pixTexR[idx] = fsOut.tr; pixTexG[idx] = fsOut.tg; pixTexB[idx] = fsOut.tb;
+      pixBaseR[idx] = colorBuf[o]; pixBaseG[idx] = colorBuf[o + 1]; pixBaseB[idx] = colorBuf[o + 2];
+    }
+
+    batchLen = 0;
+    perf.fsMs += performance.now() - t0;
+  }
+
+  function rasterizeScreenTriangle(triSlot, isTransparentPass) {
+    const t0 = performance.now();
+    const tri = submittedTris[triSlot];
+
+    // 28.4 fixed-point subpixel snapping (exact hardware D3D/Vulkan top-left rule!)
+    const sx0 = Math.round(tri.x0 * 16), sy0 = Math.round(tri.y0 * 16);
+    const sx1 = Math.round(tri.x1 * 16), sy1 = Math.round(tri.y1 * 16);
+    const sx2 = Math.round(tri.x2 * 16), sy2 = Math.round(tri.y2 * 16);
+
+    // Directed edges in CCW screen space (+Y down): E0 = (V1->V2), E1 = (V2->V0), E2 = (V0->V1)
+    // Edge function E(A, B, P) = (By - Ay)*(Px - Ax) - (Bx - Ax)*(Py - Ay)
+    const areaFixed = (sy1 - sy0) * (sx2 - sx0) - (sx1 - sx0) * (sy2 - sy0);
+    if (areaFixed <= 0) {
+      perf.rasterMs += performance.now() - t0;
+      return;
+    }
+
+    // Bounding box clamped strictly to framebuffer bounds
+    const minX = Math.max(0, Math.floor(Math.min(sx0, sx1, sx2) / 16));
+    const maxX = Math.min(fbW - 1, Math.floor((Math.max(sx0, sx1, sx2) + 15) / 16));
+    const minY = Math.max(0, Math.floor(Math.min(sy0, sy1, sy2) / 16));
+    const maxY = Math.min(fbH - 1, Math.floor((Math.max(sy0, sy1, sy2) + 15) / 16));
+    if (minX > maxX || minY > maxY) {
+      perf.rasterMs += performance.now() - t0;
+      return;
+    }
+
+    tri.bboxW = maxX - minX + 1;
+    tri.bboxH = maxY - minY + 1;
+
+    // Edge coefficients for P = (px, py) in 28.4 fixed point
+    const dx0 = sx2 - sx1, dy0 = sy2 - sy1; // Edge V1 -> V2 (opposite V0)
+    const dx1 = sx0 - sx2, dy1 = sy0 - sy2; // Edge V2 -> V0 (opposite V1)
+    const dx2 = sx1 - sx0, dy2 = sy1 - sy0; // Edge V0 -> V1 (opposite V2)
+
+    // Top-Left Rule in CCW screen space (+Y down):
+    // Left edge goes DOWN (dy > 0), Top horizontal edge goes RIGHT-TO-LEFT (dy == 0 && dx < 0)
+    const tl0 = (dy0 > 0) || (dy0 === 0 && dx0 < 0);
+    const tl1 = (dy1 > 0) || (dy1 === 0 && dx1 < 0);
+    const tl2 = (dy2 > 0) || (dy2 === 0 && dx2 < 0);
+
+    // Exact integer bias: top-left allows E >= 0; non-top-left requires E > 0 (i.e. E - 1 >= 0)
+    const bias0 = tl0 ? 0 : -1;
+    const bias1 = tl1 ? 0 : -1;
+    const bias2 = tl2 ? 0 : -1;
+
+    // Evaluate edge functions at first pixel center ((minX + 0.5)*16, (minY + 0.5)*16)
+    const startPx = (minX << 4) + 8;
+    const startPy = (minY << 4) + 8;
+
+    let rowE0 = dy0 * (startPx - sx1) - dx0 * (startPy - sy1);
+    let rowE1 = dy1 * (startPx - sx2) - dx1 * (startPy - sy2);
+    let rowE2 = dy2 * (startPx - sx0) - dx2 * (startPy - sy0);
+
+    // Incremental step per pixel (+16 in X, +16 in Y)
+    const stepX0 = dy0 * 16, stepY0 = -dx0 * 16;
+    const stepX1 = dy1 * 16, stepY1 = -dx1 * 16;
+    const stepX2 = dy2 * 16, stepY2 = -dx2 * 16;
+
+    const invArea = 1.0 / areaFixed;
+    const useZ = state.zBuffer;
+    const writeZ = useZ && !isTransparentPass;
+    const isOverdrawShader = state.shader === 'overdraw';
+    const z0 = tri.z0, z1 = tri.z1, z2 = tri.z2;
+    let coveredHere = 0;
+
+    for (let y = minY; y <= maxY; y++) {
+      let e0 = rowE0, e1 = rowE1, e2 = rowE2;
+      let idx = y * fbW + minX;
+      for (let x = minX; x <= maxX; x++, idx++) {
+        if ((e0 + bias0) >= 0 && (e1 + bias1) >= 0 && (e2 + bias2) >= 0) {
+          const a = e0 * invArea;
+          const b = e1 * invArea;
+          const g = e2 * invArea;
+          const z = a * z0 + b * z1 + g * z2;
+
+          // Overdraw counts all rasterized covered fragments entering depth/FS test
+          overdrawBuf[idx]++;
+          perf.frags++;
+          coveredHere++;
+
+          let zPass = true;
+          if (useZ && !isOverdrawShader) {
+            if (z >= zBuf[idx]) zPass = false;
+            else if (writeZ) zBuf[idx] = z;
+          }
+
+          if (zPass || isOverdrawShader) {
+            const onEdgeTie = (e0 === 0 || e1 === 0 || e2 === 0) ? 2 : 0;
+            const bSlot = batchLen++;
+            batchIdx[bSlot] = idx;
+            batchTri[bSlot] = triSlot;
+            batchFlag[bSlot] = 1 | onEdgeTie;
+            batchA[bSlot] = a;
+            batchB[bSlot] = b;
+            batchG[bSlot] = g;
+            batchZ[bSlot] = z;
+
+            if (batchLen >= 4096) {
+              perf.rasterMs += performance.now() - t0;
+              flushFragmentBatch();
+              // Reset t0 for remainder of triangle
+              return rasterizeScreenTriangleResume(
+                triSlot, isTransparentPass, x + 1, y, minX, maxX, maxY,
+                e0 + stepX0, e1 + stepX1, e2 + stepX2,
+                rowE0, rowE1, rowE2,
+                stepX0, stepX1, stepX2, stepY0, stepY1, stepY2,
+                bias0, bias1, bias2, invArea, z0, z1, z2, useZ, writeZ, isOverdrawShader, coveredHere
+              );
+            }
+          }
+        }
+        e0 += stepX0; e1 += stepX1; e2 += stepX2;
+      }
+      rowE0 += stepY0; rowE1 += stepY1; rowE2 += stepY2;
+    }
+
+    tri.fragCount = coveredHere;
+    perf.rasterMs += performance.now() - t0;
+  }
+
+  function rasterizeScreenTriangleResume(
+    triSlot, isTransparentPass, startX, startY, minX, maxX, maxY,
+    e0Init, e1Init, e2Init, rowE0, rowE1, rowE2,
+    stepX0, stepX1, stepX2, stepY0, stepY1, stepY2,
+    bias0, bias1, bias2, invArea, z0, z1, z2, useZ, writeZ, isOverdrawShader, coveredHere
+  ) {
+    let t0 = performance.now();
+    const tri = submittedTris[triSlot];
+    for (let y = startY; y <= maxY; y++) {
+      let xStart = (y === startY) ? startX : minX;
+      let e0 = (y === startY) ? e0Init : rowE0;
+      let e1 = (y === startY) ? e1Init : rowE1;
+      let e2 = (y === startY) ? e2Init : rowE2;
+      let idx = y * fbW + xStart;
+      for (let x = xStart; x <= maxX; x++, idx++) {
+        if ((e0 + bias0) >= 0 && (e1 + bias1) >= 0 && (e2 + bias2) >= 0) {
+          const a = e0 * invArea;
+          const b = e1 * invArea;
+          const g = e2 * invArea;
+          const z = a * z0 + b * z1 + g * z2;
+
+          overdrawBuf[idx]++;
+          perf.frags++;
+          coveredHere++;
+
+          let zPass = true;
+          if (useZ && !isOverdrawShader) {
+            if (z >= zBuf[idx]) zPass = false;
+            else if (writeZ) zBuf[idx] = z;
+          }
+
+          if (zPass || isOverdrawShader) {
+            const onEdgeTie = (e0 === 0 || e1 === 0 || e2 === 0) ? 2 : 0;
+            const bSlot = batchLen++;
+            batchIdx[bSlot] = idx;
+            batchTri[bSlot] = triSlot;
+            batchFlag[bSlot] = 1 | onEdgeTie;
+            batchA[bSlot] = a;
+            batchB[bSlot] = b;
+            batchG[bSlot] = g;
+            batchZ[bSlot] = z;
+
+            if (batchLen >= 4096) {
+              perf.rasterMs += performance.now() - t0;
+              flushFragmentBatch();
+              t0 = performance.now();
+            }
+          }
+        }
+        e0 += stepX0; e1 += stepX1; e2 += stepX2;
+      }
+      rowE0 += stepY0; rowE1 += stepY1; rowE2 += stepY2;
+    }
+    tri.fragCount = coveredHere;
+    perf.rasterMs += performance.now() - t0;
+  }
+
+  /* =========================================================================
+   * MODULE 10: 3D FULL PIPELINE FRAME EXECUTION
+   * ========================================================================= */
+  function render3DFrame() {
+    const frameStart = performance.now();
+    perf.vsMs = 0; perf.clipMs = 0; perf.rasterMs = 0; perf.fsMs = 0;
+    perf.verts = 0; perf.inTris = 0; perf.culledTris = 0; perf.clipAddedTris = 0;
+    perf.drawnTris = 0; perf.frags = 0;
+
+    clearFramebuffer();
+
+    const mesh = MODELS[state.modelKey];
+    perf.verts = mesh.vertCount;
+    perf.inTris = mesh.triCount;
+
+    // 1. Setup MVP & Normal matrices
+    const cp = Math.cos(state.camPitch), sp = Math.sin(state.camPitch);
+    const cy = Math.cos(state.camYaw),   sy = Math.sin(state.camYaw);
+    const eyeX = state.camTarget[0] + state.camDist * cp * sy;
+    const eyeY = state.camTarget[1] + state.camDist * sp;
+    const eyeZ = state.camTarget[2] + state.camDist * cp * cy;
+    uniforms.eyePos[0] = eyeX; uniforms.eyePos[1] = eyeY; uniforms.eyePos[2] = eyeZ;
+
+    const lRad = state.lightAzimuthDeg * Math.PI / 180;
+    let lx = Math.cos(lRad) * 0.85, ly = 0.72, lz = Math.sin(lRad) * 0.85;
+    const lLen = Math.hypot(lx, ly, lz);
+    uniforms.lightDir[0] = lx / lLen; uniforms.lightDir[1] = ly / lLen; uniforms.lightDir[2] = lz / lLen;
+
+    mat4Identity(uniforms.modelMat);
+    mat3NormalFromMat4(uniforms.modelMat, uniforms.normalMat);
+    mat4LookAt(uniforms.eyePos, state.camTarget, [0, 1, 0], uniforms.viewMat);
+
+    const aspect = fbW / fbH;
+    if (state.projection === 'perspective') {
+      mat4Perspective(state.fovDeg * Math.PI / 180, aspect, state.nearPlane, state.farPlane, uniforms.projMat);
+    } else {
+      const orthoH = Math.max(0.8, state.camDist * 0.56);
+      const orthoW = orthoH * aspect;
+      mat4Ortho(-orthoW, orthoW, -orthoH, orthoH, state.nearPlane, state.farPlane, uniforms.projMat);
+    }
+    const mv = mat4Mul(uniforms.viewMat, uniforms.modelMat);
+    mat4Mul(uniforms.projMat, mv, uniforms.mvpMat);
+
+    uniforms.texObj = TEXTURES[state.textureKey];
+    uniforms.texStrength = mesh.useTexStrength;
+    uniforms.shader = state.shader;
+    uniforms.filterBilinear = state.filter === 'bilinear';
+    uniforms.useMipmap = state.mipmap;
+    uniforms.mipDebug = state.mipDebug;
+    uniforms.perspectiveCorrect = state.perspectiveCorrect;
+
+    // 2. STAGE 1: VERTEX SHADER (VS)
+    const tVS0 = performance.now();
+    const verts = mesh.verts;
+    for (let i = 0; i < mesh.vertCount; i++) {
+      vertexShaderCallback(verts, i, uniforms, vsOutBuf, i * CV_STRIDE);
+    }
+    perf.vsMs = performance.now() - tVS0;
+
+    // 3. STAGE 2: PRIMITIVE ASSEMBLY + CLIP SPACE 6-PLANE SH CLIPPING + BACKFACE CULL
+    const tClip0 = performance.now();
+    opaqueTriOrder.length = 0;
+    transTriOrder.length = 0;
+    let submitCount = 0;
+    const indices = mesh.indices;
+    const flags = mesh.triFlags;
+
+    for (let t = 0; t < mesh.triCount; t++) {
+      const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+      const tFlag = flags[t];
+      const isTrans = (tFlag & 1) !== 0;
+
+      if (state.nearClip) {
+        const res = clipTriangleSutherlandHodgman(i0, i1, i2);
+        if (res.count < 3) continue;
+        const added = res.count - 3;
+        if (added > 0) perf.clipAddedTris += added;
+        const buf = res.buf;
+        for (let k = 1; k < res.count - 1; k++) {
+          if (submitCount >= MAX_SUBMIT_TRIS) break;
+          if (packSubmittedTri(submitCount, t, tFlag, res.wasClipped, buf, 0, k * CV_STRIDE, (k + 1) * CV_STRIDE, fbW, fbH)) {
+            if (isTrans) transTriOrder.push(submitCount);
+            else opaqueTriOrder.push(submitCount);
+            submitCount++;
+          }
+        }
+      } else {
+        // Near-plane clipping intentionally disabled for theorem comparison:
+        // Reject triangles whose vertices cross behind camera eye (w <= 0.05) to demonstrate whole-triangle pop/disappear without crashing!
+        const o0 = i0 * CV_STRIDE, o1 = i1 * CV_STRIDE, o2 = i2 * CV_STRIDE;
+        if (vsOutBuf[o0 + 3] <= 0.05 || vsOutBuf[o1 + 3] <= 0.05 || vsOutBuf[o2 + 3] <= 0.05) continue;
+        if (submitCount >= MAX_SUBMIT_TRIS) break;
+        if (packSubmittedTri(submitCount, t, tFlag, false, vsOutBuf, o0, o1, o2, fbW, fbH)) {
+          if (isTrans) transTriOrder.push(submitCount);
+          else opaqueTriOrder.push(submitCount);
+          submitCount++;
+        }
+      }
+    }
+
+    // Sort transparent triangles back-to-front by screen depth Z for accurate Porter-Duff alpha blending
+    if (transTriOrder.length > 1) {
+      transTriOrder.sort((a, b) => submittedTris[b].viewZAvg - submittedTris[a].viewZAvg);
+    }
+
+    const totalSubmit = opaqueTriOrder.length + transTriOrder.length;
+    state.stepTotalTris = totalSubmit;
+    perf.clipMs = performance.now() - tClip0;
+
+    // Determine draw limit (full frame in realtime, or stepLimit in stepper mode)
+    let drawLimit = totalSubmit;
+    if (state.mode === 'stepper') {
+      if (state.stepLimit > totalSubmit) state.stepLimit = totalSubmit;
+      drawLimit = Math.max(0, Math.min(totalSubmit, Math.floor(state.stepLimit)));
+    }
+
+    // 4. STAGE 3 & 4: RASTERIZATION + FRAGMENT SHADING (Opaque pass, then Transparent pass)
+    const wireOnly = state.wireframe && state.wireMode === 'only';
+    let drawn = 0;
+    let activeTriSlot = -1;
+
+    if (!wireOnly) {
+      // Opaque Pass
+      for (let i = 0; i < opaqueTriOrder.length && drawn < drawLimit; i++) {
+        const slot = opaqueTriOrder[i];
+        rasterizeScreenTriangle(slot, false);
+        activeTriSlot = slot;
+        drawn++;
+      }
+      flushFragmentBatch();
+
+      // Transparent Pass (depth test ON, depth write OFF, back-to-front alpha blend)
+      for (let i = 0; i < transTriOrder.length && drawn < drawLimit; i++) {
+        const slot = transTriOrder[i];
+        rasterizeScreenTriangle(slot, true);
+        activeTriSlot = slot;
+        drawn++;
+      }
+      flushFragmentBatch();
+    } else {
+      drawn = drawLimit;
+      if (drawLimit > 0) {
+        activeTriSlot = drawLimit <= opaqueTriOrder.length
+          ? opaqueTriOrder[drawLimit - 1]
+          : transTriOrder[drawLimit - opaqueTriOrder.length - 1];
+      }
+    }
+
+    perf.drawnTris = drawn;
+
+    // 5. HANDWRITTEN BRESENHAM WIREFRAME OVERLAY
+    if (state.wireframe) {
+      const tW0 = performance.now();
+      const useLineDepth = state.zBuffer && !wireOnly;
+      const drawWireTri = (slot) => {
+        const tr = submittedTris[slot];
+        const r = tr.wasClipped ? 196 : 56;
+        const g = tr.wasClipped ? 130 : 210;
+        const b = tr.wasClipped ? 255 : 252;
+        const a = wireOnly ? 0.95 : 0.62;
+        drawBresenhamLine(tr.x0, tr.y0, tr.x1, tr.y1, r, g, b, a, useLineDepth, tr.z0, tr.z1);
+        drawBresenhamLine(tr.x1, tr.y1, tr.x2, tr.y2, r, g, b, a, useLineDepth, tr.z1, tr.z2);
+        drawBresenhamLine(tr.x2, tr.y2, tr.x0, tr.y0, r, g, b, a, useLineDepth, tr.z2, tr.z0);
+      };
+      let wDrawn = 0;
+      for (let i = 0; i < opaqueTriOrder.length && wDrawn < drawLimit; i++, wDrawn++) drawWireTri(opaqueTriOrder[i]);
+      for (let i = 0; i < transTriOrder.length && wDrawn < drawLimit; i++, wDrawn++) drawWireTri(transTriOrder[i]);
+      perf.rasterMs += performance.now() - tW0;
+    }
+
+    // Highlight the most recently stepped triangle in Stepper Mode using Bresenham lines
+    if (state.mode === 'stepper' && activeTriSlot >= 0) {
+      const tr = submittedTris[activeTriSlot];
+      drawBresenhamLine(tr.x0, tr.y0, tr.x1, tr.y1, 251, 191, 36, 1.0, false, 0, 0);
+      drawBresenhamLine(tr.x1, tr.y1, tr.x2, tr.y2, 251, 191, 36, 1.0, false, 0, 0);
+      drawBresenhamLine(tr.x2, tr.y2, tr.x0, tr.y0, 251, 191, 36, 1.0, false, 0, 0);
+      state.lastSteppedInfo =
+        `步进 #${drawn}/${totalSubmit} (原Tri #${tr.id}${tr.wasClipped ? ' · 裁剪分片' : ''}) | ` +
+        `V0(${tr.x0.toFixed(1)},${tr.y0.toFixed(1)}) V1(${tr.x1.toFixed(1)},${tr.y1.toFixed(1)}) V2(${tr.x2.toFixed(1)},${tr.y2.toFixed(1)}) | ` +
+        `BBox ${tr.bboxW}×${tr.bboxH}px · 片元 ${tr.fragCount}`;
+    } else if (state.mode === 'stepper') {
+      state.lastSteppedInfo = `步进 0/${totalSubmit} — 点击 +1 或 ▶ 慢放观察逐三角光栅化`;
+    }
+
+    // Highlight pinned pixel crosshair directly in Uint8ClampedArray
+    if (state.pinned && state.pinX >= 0 && state.pinX < fbW && state.pinY >= 0 && state.pinY < fbH) {
+      drawPinCrosshair(state.pinX, state.pinY);
+    }
+
+    // SINGLE putImageData() CALL PER FRAME!
+    fbCtx.putImageData(imageData, 0, 0);
+    perf.totalMs = performance.now() - frameStart;
+  }
+
+  function drawPinCrosshair(px, py) {
+    const put = (x, y, r, g, b) => {
+      if (x < 0 || x >= fbW || y < 0 || y >= fbH) return;
+      const o = (y * fbW + x) << 2;
+      colorBuf[o] = r; colorBuf[o + 1] = g; colorBuf[o + 2] = b; colorBuf[o + 3] = 255;
+    };
+    for (let d = -6; d <= 6; d++) {
+      if (Math.abs(d) >= 2) {
+        put(px + d, py, 255, 230, 80);
+        put(px, py + d, 255, 230, 80);
+      }
+    }
+  }
+
+  /* =========================================================================
+   * MODULE 11: 16x16 SINGLE-TRIANGLE / SHARED-EDGE MACRO TEACHING ENGINE
+   * Genuine 16x16 rasterizer upscaled byte-by-byte into Uint8ClampedArray
+   * ========================================================================= */
+  function fillRectSoft(x0, y0, w, h, r, g, b) {
+    const xStart = Math.max(0, x0), yStart = Math.max(0, y0);
+    const xEnd = Math.min(fbW, x0 + w), yEnd = Math.min(fbH, y0 + h);
+    const d = colorBuf;
+    for (let y = yStart; y < yEnd; y++) {
+      let o = (y * fbW + xStart) << 2;
+      for (let x = xStart; x < xEnd; x++, o += 4) {
+        d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+      }
+    }
+  }
+
+  function drawRectOutlineSoft(x0, y0, w, h, r, g, b) {
+    const x1 = x0 + w - 1, y1 = y0 + h - 1;
+    drawBresenhamLine(x0, y0, x1, y0, r, g, b, 1, false, 0, 0);
+    drawBresenhamLine(x1, y0, x1, y1, r, g, b, 1, false, 0, 0);
+    drawBresenhamLine(x1, y1, x0, y1, r, g, b, 1, false, 0, 0);
+    drawBresenhamLine(x0, y1, x0, y0, r, g, b, 1, false, 0, 0);
+  }
+
+  function getMacroTriangles() {
+    const v = state.macroVerts;
+    const tris = [[0, 1, 2]];
+    if (state.macroShape === 'shared') {
+      // Shared edge V1 <-> V2 traversed in opposite direction (V1 -> V3 -> V2)
+      tris.push([1, 3, 2]);
+    }
+    return { verts: v, tris };
+  }
+
+  function renderMacro16Frame() {
+    const frameStart = performance.now();
+    perf.vsMs = 0.02; perf.clipMs = 0.01; perf.rasterMs = 0; perf.fsMs = 0;
+    perf.culledTris = 0; perf.clipAddedTris = 0; perf.frags = 0;
+
+    clearFramebuffer();
+
+    // Reset 16x16 logical buffers
+    for (let i = 0; i < MACRO_N * MACRO_N; i++) {
+      const o = i << 2;
+      macroRGB[o] = 15; macroRGB[o + 1] = 21; macroRGB[o + 2] = 32; macroRGB[o + 3] = 255;
+    }
+    macroZ.fill(1.0);
+    macroOver.fill(0);
+    macroTriId.fill(-1);
+    macroFlags.fill(0);
+
+    // Setup lighting uniforms
+    const lRad = state.lightAzimuthDeg * Math.PI / 180;
+    let lx = Math.cos(lRad) * 0.72, ly = 0.58, lz = Math.sin(lRad) * 0.72 + 0.45;
+    const lLen = Math.hypot(lx, ly, lz) || 1;
+    uniforms.lightDir[0] = lx / lLen; uniforms.lightDir[1] = ly / lLen; uniforms.lightDir[2] = lz / lLen;
+    uniforms.eyePos[0] = 0; uniforms.eyePos[1] = 0; uniforms.eyePos[2] = 3.5;
+    uniforms.texObj = TEXTURES[state.textureKey];
+    uniforms.texStrength = 1.0;
+    uniforms.shader = state.shader;
+    uniforms.filterBilinear = state.filter === 'bilinear';
+    uniforms.useMipmap = state.mipmap;
+    uniforms.mipDebug = state.mipDebug;
+    uniforms.perspectiveCorrect = state.perspectiveCorrect;
+
+    const { verts, tris } = getMacroTriangles();
+    perf.verts = state.macroShape === 'shared' ? 4 : 3;
+    perf.inTris = tris.length;
+    let drawnTris = 0;
+    let tieCount = 0;
+    const texSize = uniforms.texObj.mips[0].size;
+
+    const tRast0 = performance.now();
+    const drawnEdges = []; // { x0, y0, x1, y1, isTopLeft }
+
+    for (let ti = 0; ti < tris.length; ti++) {
+      let i0 = tris[ti][0], i1 = tris[ti][1], i2 = tris[ti][2];
+      let v0 = verts[i0], v1 = verts[i1], v2 = verts[i2];
+
+      let sx0 = Math.round(v0.x * 16), sy0 = Math.round(v0.y * 16);
+      let sx1 = Math.round(v1.x * 16), sy1 = Math.round(v1.y * 16);
+      let sx2 = Math.round(v2.x * 16), sy2 = Math.round(v2.y * 16);
+
+      let areaFixed = (sy1 - sy0) * (sx2 - sx0) - (sx1 - sx0) * (sy2 - sy0);
+      if (areaFixed === 0) continue;
+
+      const isFrontCCW = areaFixed > 0;
+      if (state.backfaceCull) {
+        if ((state.frontWinding === 'ccw' && !isFrontCCW) || (state.frontWinding === 'cw' && isFrontCCW)) {
+          perf.culledTris++;
+          continue;
+        }
+      }
+      if (areaFixed < 0) {
+        const tmpV = v1; v1 = v2; v2 = tmpV;
+        const tx = sx1; sx1 = sx2; sx2 = tx;
+        const ty = sy1; sy1 = sy2; sy2 = ty;
+        areaFixed = -areaFixed;
+      }
+
+      drawnTris++;
+      const dx0 = sx2 - sx1, dy0 = sy2 - sy1;
+      const dx1 = sx0 - sx2, dy1 = sy0 - sy2;
+      const dx2 = sx1 - sx0, dy2 = sy1 - sy0;
+
+      const tl0 = (dy0 > 0) || (dy0 === 0 && dx0 < 0);
+      const tl1 = (dy1 > 0) || (dy1 === 0 && dx1 < 0);
+      const tl2 = (dy2 > 0) || (dy2 === 0 && dx2 < 0);
+
+      drawnEdges.push(
+        { x0: v1.x, y0: v1.y, x1: v2.x, y1: v2.y, tl: tl0 },
+        { x0: v2.x, y0: v2.y, x1: v0.x, y1: v0.y, tl: tl1 },
+        { x0: v0.x, y0: v0.y, x1: v1.x, y1: v1.y, tl: tl2 }
+      );
+
+      const bias0 = tl0 ? 0 : -1;
+      const bias1 = tl1 ? 0 : -1;
+      const bias2 = tl2 ? 0 : -1;
+
+      const invArea = 1.0 / areaFixed;
+      const iw0 = 1 / v0.w, iw1 = 1 / v1.w, iw2 = 1 / v2.w;
+
+      // Analytical UV partials for 16x16 logical pixel space
+      const areaFloat = areaFixed / 256;
+      const da_dx = (v2.y - v1.y) / areaFloat, da_dy = -(v2.x - v1.x) / areaFloat;
+      const db_dx = (v0.y - v2.y) / areaFloat, db_dy = -(v0.x - v2.x) / areaFloat;
+      const dg_dx = (v1.y - v0.y) / areaFloat, dg_dy = -(v1.x - v0.x) / areaFloat;
+      const dUnum_dx = da_dx * v0.u * iw0 + db_dx * v1.u * iw1 + dg_dx * v2.u * iw2;
+      const dUnum_dy = da_dy * v0.u * iw0 + db_dy * v1.u * iw1 + dg_dy * v2.u * iw2;
+      const dVnum_dx = da_dx * v0.v * iw0 + db_dx * v1.v * iw1 + dg_dx * v2.v * iw2;
+      const dVnum_dy = da_dy * v0.v * iw0 + db_dy * v1.v * iw1 + dg_dy * v2.v * iw2;
+      const dWden_dx = da_dx * iw0 + db_dx * iw1 + dg_dx * iw2;
+      const dWden_dy = da_dy * iw0 + db_dy * iw1 + dg_dy * iw2;
+
+      for (let gy = 0; gy < MACRO_N; gy++) {
+        const py = (gy << 4) + 8;
+        for (let gx = 0; gx < MACRO_N; gx++) {
+          const px = (gx << 4) + 8;
+          const e0 = dy0 * (px - sx1) - dx0 * (py - sy1);
+          const e1 = dy1 * (px - sx2) - dx1 * (py - sy2);
+          const e2 = dy2 * (px - sx0) - dx2 * (py - sy0);
+
+          if ((e0 + bias0) >= 0 && (e1 + bias1) >= 0 && (e2 + bias2) >= 0) {
+            const idx = gy * MACRO_N + gx;
+            const a = e0 * invArea, b = e1 * invArea, g = e2 * invArea;
+            const z = a * v0.z + b * v1.z + g * v2.z;
+            macroOver[idx]++;
+            perf.frags++;
+
+            const isOverdrawShader = state.shader === 'overdraw';
+            let zPass = true;
+            if (state.zBuffer && !isOverdrawShader) {
+              if (z >= macroZ[idx]) zPass = false;
+              else macroZ[idx] = z;
+            }
+            if (!zPass && !isOverdrawShader) continue;
+
+            const tFS0 = performance.now();
+            const invW = a * iw0 + b * iw1 + g * iw2;
+            const w = 1 / invW;
+            const p0 = state.perspectiveCorrect ? a * iw0 * w : a;
+            const p1 = state.perspectiveCorrect ? b * iw1 * w : b;
+            const p2 = state.perspectiveCorrect ? g * iw2 * w : g;
+
+            const u = p0 * v0.u + p1 * v1.u + p2 * v2.u;
+            const v = p0 * v0.v + p1 * v1.v + p2 * v2.v;
+            const nx = p0 * v0.nx + p1 * v1.nx + p2 * v2.nx;
+            const ny = p0 * v0.ny + p1 * v1.ny + p2 * v2.ny;
+            const nz = p0 * v0.nz + p1 * v1.nz + p2 * v2.nz;
+
+            let lod = 0;
+            if (state.mipmap || state.mipDebug) {
+              const dudx = (dUnum_dx - u * dWden_dx) * w * texSize;
+              const dvdx = (dVnum_dx - v * dWden_dx) * w * texSize;
+              const dudy = (dUnum_dy - u * dWden_dy) * w * texSize;
+              const dvdy = (dVnum_dy - v * dWden_dy) * w * texSize;
+              const rho2 = Math.max(dudx * dudx + dvdx * dvdx, dudy * dudy + dvdy * dvdy);
+              if (rho2 > 1.0) lod = 0.5 * Math.log2(rho2);
+            }
+
+            fragmentShaderCallback(
+              (gx - 8) * 0.15, (8 - gy) * 0.15, 0,
+              nx, ny, nz, 1, 0, 0,
+              u, v, lod, 1, 1, 1, 1,
+              a, b, g, z, macroOver[idx], 0, uniforms, fsOut
+            );
+
+            const o = idx << 2;
+            macroRGB[o] = fsOut.r; macroRGB[o + 1] = fsOut.g; macroRGB[o + 2] = fsOut.b; macroRGB[o + 3] = 255;
+
+            const tie = (e0 === 0 || e1 === 0 || e2 === 0) ? 2 : 0;
+            if (tie) tieCount++;
+            macroTriId[idx] = ti;
+            macroFlags[idx] = 1 | tie;
+            macroA[idx] = a; macroB[idx] = b; macroG[idx] = g;
+            macroInvW[idx] = invW;
+            macroU[idx] = u; macroV[idx] = v;
+            macroNx[idx] = fsOut.nx; macroNy[idx] = fsOut.ny; macroNz[idx] = fsOut.nz;
+            macroNL[idx] = fsOut.ndl; macroSpec[idx] = fsOut.spec; macroLod[idx] = lod;
+            macroTexR[idx] = fsOut.tr; macroTexG[idx] = fsOut.tg; macroTexB[idx] = fsOut.tb;
+            perf.fsMs += performance.now() - tFS0;
+          }
+        }
+      }
+    }
+    perf.drawnTris = drawnTris;
+    perf.rasterMs = Math.max(0.01, performance.now() - tRast0 - perf.fsMs);
+
+    // Upscale 16x16 grid crisply into centered square inside main Uint8ClampedArray
+    const pad = Math.max(6, Math.floor(Math.min(fbW, fbH) * 0.045));
+    const cell = Math.max(6, Math.floor((Math.min(fbW, fbH) - pad * 2) / MACRO_N));
+    const gridSize = cell * MACRO_N;
+    const x0 = Math.floor((fbW - gridSize) * 0.5);
+    const y0 = Math.floor((fbH - gridSize) * 0.5);
+    state.macroGridRect = { x0, y0, cell, size: gridSize };
+
+    // Paint each 16x16 pixel cell + pixel-center dot directly into Uint8ClampedArray
+    for (let gy = 0; gy < MACRO_N; gy++) {
+      for (let gx = 0; gx < MACRO_N; gx++) {
+        const idx = gy * MACRO_N + gx;
+        const o = idx << 2;
+        const cx = x0 + gx * cell;
+        const cy = y0 + gy * cell;
+        fillRectSoft(cx + 1, cy + 1, cell - 1, cell - 1, macroRGB[o], macroRGB[o + 1], macroRGB[o + 2]);
+
+        // Grid border lines (dark slate)
+        for (let k = 0; k <= cell; k++) {
+          const pxTop = (cy * fbW + cx + k) << 2;
+          if (cx + k < fbW && cy < fbH) {
+            colorBuf[pxTop] = 36; colorBuf[pxTop + 1] = 48; colorBuf[pxTop + 2] = 68;
+          }
+          const pxLeft = ((cy + k) * fbW + cx) << 2;
+          if (cx < fbW && cy + k < fbH) {
+            colorBuf[pxLeft] = 36; colorBuf[pxLeft + 1] = 48; colorBuf[pxLeft + 2] = 68;
+          }
+        }
+
+        // Exact pixel-center (x + 0.5, y + 0.5) sample dot
+        const midX = cx + (cell >> 1);
+        const midY = cy + (cell >> 1);
+        const cov = (macroFlags[idx] & 1) !== 0;
+        const isTie = (macroFlags[idx] & 2) !== 0;
+        if (isTie) {
+          // Gold diamond for exact E === 0 Top-Left tie-break hit
+          fillRectSoft(midX - 2, midY - 2, 5, 5, 251, 191, 36);
+          fillRectSoft(midX - 1, midY - 1, 3, 3, 255, 250, 220);
+        } else if (cov) {
+          fillRectSoft(midX - 2, midY - 2, 5, 5, 10, 14, 22);
+          fillRectSoft(midX - 1, midY - 1, 3, 3, 240, 250, 255);
+        } else {
+          fillRectSoft(midX - 1, midY - 1, 3, 3, 66, 82, 108);
+        }
+      }
+    }
+    // Outer frame border of 16x16 grid
+    drawRectOutlineSoft(x0, y0, gridSize + 1, gridSize + 1, 78, 102, 138);
+
+    // Draw exact triangle edges with Bresenham (Cyan = Top-Left edge, Orange = Non-Top-Left edge)
+    for (const edge of drawnEdges) {
+      const ex0 = x0 + edge.x0 * cell;
+      const ey0 = y0 + edge.y0 * cell;
+      const ex1 = x0 + edge.x1 * cell;
+      const ey1 = y0 + edge.y1 * cell;
+      if (edge.tl) {
+        drawBresenhamLine(ex0, ey0, ex1, ey1, 56, 200, 255, 0.95, false, 0, 0);
+      } else {
+        drawBresenhamLine(ex0, ey0, ex1, ey1, 251, 146, 60, 0.95, false, 0, 0);
+      }
+    }
+
+    // Highlight hovered/pinned logical 16x16 cell
+    const hlGX = state.pinned ? state.pinX : state.hoverX;
+    const hlGY = state.pinned ? state.pinY : state.hoverY;
+    if (hlGX >= 0 && hlGX < MACRO_N && hlGY >= 0 && hlGY < MACRO_N) {
+      drawRectOutlineSoft(x0 + hlGX * cell, y0 + hlGY * cell, cell + 1, cell + 1, 255, 232, 90);
+    }
+
+    state.lastSteppedInfo =
+      `16×16 微距光栅 (${state.macroShape === 'shared' ? '双三角共享边验缝' : '单三角形'}) · ` +
+      `覆盖 ${perf.frags} 片元 · Top-Left 边裁决 ${tieCount} 像素 · 青边=Top-Left(E≥0) 橙边=非Top-Left(E>0)`;
+
+    updateMacroHandlePositions();
+    // SINGLE putImageData() CALL PER FRAME!
+    fbCtx.putImageData(imageData, 0, 0);
+    perf.totalMs = performance.now() - frameStart;
+  }
+
+  /* =========================================================================
+   * MODULE 12: HOVER PIXEL MAGNIFIER & FORMULA INSPECTOR
+   * ========================================================================= */
+  const loupeEl = document.getElementById('pixelLoupe');
+  const loupeGridEl = document.getElementById('loupeGrid');
+  const loupeCells = [];
+  for (let i = 0; i < 81; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'loupe-cell' + (i === 40 ? ' center' : '');
+    loupeGridEl.appendChild(cell);
+    loupeCells.push(cell);
+  }
+
+  function formatShaderFormula(shader, cov, a, b, g, z, invW, u, v, nx, ny, nz, ndl, spec, tr, tg, tb, r, gr, bl, overCount, lod, isTrans) {
+    if (!cov) return '未覆盖像素 center(x+0.5, y+0.5) → 保持背景底色';
+    const rI = Math.round(r), gI = Math.round(gr), bI = Math.round(bl);
+    if (state.mipDebug && (shader === 'blinn' || shader === 'lambert')) {
+      return `MipLOD=${lod.toFixed(2)} (L${Math.round(lod)}) · 色标(${Math.round(tr)},${Math.round(tg)},${Math.round(tb)})×(${(0.35 + 0.65 * ndl).toFixed(2)}) = RGB(${rI},${gI},${bI})`;
+    }
+    if (shader === 'blinn') {
+      const lit = (0.18 + 0.82 * ndl).toFixed(2);
+      return `RGB = Tex(${Math.round(tr)},${Math.round(tg)},${Math.round(tb)})×(0.18+0.82×${ndl.toFixed(2)}=${lit}) + Spec(${(255 * spec).toFixed(0)}) ${isTrans ? '[Alpha混合] ' : ''}= (${rI}, ${gI}, ${bI})`;
+    }
+    if (shader === 'lambert') {
+      const lit = (0.16 + 0.84 * ndl).toFixed(2);
+      return `RGB = Tex(${Math.round(tr)},${Math.round(tg)},${Math.round(tb)})×(0.16+0.84×${ndl.toFixed(2)}=${lit}) = (${rI}, ${gI}, ${bI})`;
+    }
+    if (shader === 'normal') {
+      return `RGB = (N(${nx.toFixed(2)},${ny.toFixed(2)},${nz.toFixed(2)})×0.5+0.5)×255 = (${rI}, ${gI}, ${bI})`;
+    }
+    if (shader === 'depth') {
+      return `Z_ndc01 = ${z.toFixed(5)} (1/w=${invW.toFixed(3)}) → 灰度 RGB(${rI}, ${gI}, ${bI})`;
+    }
+    if (shader === 'barycentric') {
+      return `RGB = (α=${a.toFixed(3)}, β=${b.toFixed(3)}, γ=${g.toFixed(3)})×255 = (${rI}, ${gI}, ${bI})`;
+    }
+    if (shader === 'overdraw') {
+      return `Overdraw = ${overCount} 次片元着色 → 热力色 RGB(${rI}, ${gI}, ${bI})`;
+    }
+    return `RGB(${rI}, ${gI}, ${bI})`;
+  }
+
+  function inspectPixel(px, py, clientX, clientY, showLoupe) {
+    const isMacro = state.mode === 'macro16';
+    const maxW = isMacro ? MACRO_N : fbW;
+    const maxH = isMacro ? MACRO_N : fbH;
+    if (px < 0 || px >= maxW || py < 0 || py >= maxH) {
+      if (!state.pinned) loupeEl.classList.remove('visible');
+      return;
+    }
+
+    const idx = py * maxW + px;
+    let cov, tie, clipped, trans, a, b, g, z, invW, u, v, nx, ny, nz, ndl, spec, lod, tr, tg, tb, r, gr, bl, overCount, triId;
+
+    if (isMacro) {
+      const f = macroFlags[idx];
+      cov = (f & 1) !== 0; tie = (f & 2) !== 0; clipped = false; trans = false;
+      triId = macroTriId[idx];
+      a = macroA[idx]; b = macroB[idx]; g = macroG[idx];
+      z = macroZ[idx]; invW = macroInvW[idx];
+      u = macroU[idx]; v = macroV[idx];
+      nx = macroNx[idx]; ny = macroNy[idx]; nz = macroNz[idx];
+      ndl = macroNL[idx]; spec = macroSpec[idx]; lod = macroLod[idx];
+      tr = macroTexR[idx]; tg = macroTexG[idx]; tb = macroTexB[idx];
+      const o = idx << 2;
+      r = macroRGB[o]; gr = macroRGB[o + 1]; bl = macroRGB[o + 2];
+      overCount = macroOver[idx];
+    } else {
+      const f = pixFlags[idx];
+      cov = (f & 1) !== 0; tie = (f & 2) !== 0; clipped = (f & 4) !== 0; trans = (f & 8) !== 0;
+      triId = pixTriId[idx];
+      a = pixA[idx]; b = pixB[idx]; g = pixG[idx];
+      z = zBuf[idx]; invW = pixInvW[idx];
+      u = pixU[idx]; v = pixV[idx];
+      nx = pixNx[idx]; ny = pixNy[idx]; nz = pixNz[idx];
+      ndl = pixNL[idx]; spec = pixSpec[idx]; lod = pixLod[idx];
+      tr = pixTexR[idx]; tg = pixTexG[idx]; tb = pixTexB[idx];
+      const o = idx << 2;
+      r = colorBuf[o]; gr = colorBuf[o + 1]; bl = colorBuf[o + 2];
+      overCount = overdrawBuf[idx];
+    }
+
+    // In 16x16 macro mode, compute live edge functions on uncovered pixels to show exact rejection reason!
+    let missFormula = '';
+    if (isMacro && !cov) {
+      const mv = state.macroVerts;
+      const sx0 = Math.round(mv[0].x * 16), sy0 = Math.round(mv[0].y * 16);
+      const sx1 = Math.round(mv[1].x * 16), sy1 = Math.round(mv[1].y * 16);
+      const sx2 = Math.round(mv[2].x * 16), sy2 = Math.round(mv[2].y * 16);
+      let area = (sy1 - sy0) * (sx2 - sx0) - (sx1 - sx0) * (sy2 - sy0);
+      const cpx = (px << 4) + 8, cpy = (py << 4) + 8;
+      let e0 = (sy2 - sy1) * (cpx - sx1) - (sx2 - sx1) * (cpy - sy1);
+      let e1 = (sy0 - sy2) * (cpx - sx2) - (sx0 - sx2) * (cpy - sy2);
+      let e2 = (sy1 - sy0) * (cpx - sx0) - (sx1 - sx0) * (cpy - sy0);
+      if (area < 0) { area = -area; e0 = -e0; e1 = -e1; e2 = -e2; }
+      if (area > 0) {
+        a = e0 / area; b = e1 / area; g = e2 / area;
+        const onZero = (e0 === 0 || e1 === 0 || e2 === 0);
+        missFormula = onZero
+          ? `center(${px + 0.5},${py + 0.5}) 落在非 Top-Left 边 (E=0) → 按规则剔除防止双绘 | α=${a.toFixed(2)} β=${b.toFixed(2)} γ=${g.toFixed(2)}`
+          : `覆盖失败 (至少一条边函数 E<0): α=${a.toFixed(2)}, β=${b.toFixed(2)}, γ=${g.toFixed(2)}`;
+      }
+    }
+
+    const coordStr = `(${px}, ${py}) · c(${(px + 0.5).toFixed(1)}, ${(py + 0.5).toFixed(1)})`;
+    const statusText = tie ? '✓ Top-Left 边命中' : (cov ? (clipped ? '✓ 覆盖(裁剪片)' : (trans ? '✓ 覆盖(混合)' : '✓ 覆盖')) : '✕ 未覆盖');
+    const statusClass = tie ? 'edge' : (cov ? 'hit' : 'miss');
+    const baryStr = (cov || (isMacro && missFormula)) ? `(${a.toFixed(2)}, ${b.toFixed(2)}, ${g.toFixed(2)})` : '-';
+    const depthStr = cov ? `${z.toFixed(4)} / ${invW.toFixed(2)}` : `Z=${z.toFixed(2)} (背景)`;
+    const uvStr = cov ? `(${u.toFixed(3)}, ${v.toFixed(3)}) L${lod.toFixed(1)}` : '-';
+    const normStr = cov ? `(${nx.toFixed(2)}, ${ny.toFixed(2)}, ${nz.toFixed(2)})` : '-';
+    const nlStr = cov ? `${ndl.toFixed(3)} · ov=${overCount}` : `ov=${overCount}`;
+    const formulaStr = missFormula || formatShaderFormula(
+      state.shader, cov, a, b, g, z, invW, u, v, nx, ny, nz, ndl, spec, tr, tg, tb, r, gr, bl, overCount, lod, trans
+    );
+
+    // Update docked pixel inspector
+    document.getElementById('dpCoord').textContent = `(${px},${py})${cov ? ' T#' + triId : ''}`;
+    document.getElementById('dpCov').textContent = statusText;
+    document.getElementById('dpBary').textContent = baryStr;
+    document.getElementById('dpZ').textContent = cov ? `${z.toFixed(4)} / ${invW.toFixed(2)}` : '-';
+    document.getElementById('dpUV').textContent = uvStr;
+    document.getElementById('dpNL').textContent = cov ? `${ndl.toFixed(3)} (sp ${spec.toFixed(2)})` : '-';
+    document.getElementById('dpFormula').textContent = formulaStr;
+
+    if (!showLoupe) return;
+
+    // Update floating magnifier loupe
+    document.getElementById('loupeCoord').textContent = `px ${coordStr}`;
+    const stEl = document.getElementById('loupeStatus');
+    stEl.textContent = statusText;
+    stEl.className = 'loupe-status ' + statusClass;
+    document.getElementById('loupeBary').textContent = baryStr;
+    document.getElementById('loupeDepth').textContent = depthStr;
+    document.getElementById('loupeUV').textContent = uvStr;
+    document.getElementById('loupeNormal').textContent = normStr;
+    document.getElementById('loupeNL').textContent = nlStr;
+    document.getElementById('loupeFormula').textContent = formulaStr;
+
+    // Populate 9x9 pixel neighborhood directly from CPU colorBuf / macroRGB
+    const srcBuf = isMacro ? macroRGB : colorBuf;
+    let ci = 0;
+    for (let dy = -4; dy <= 4; dy++) {
+      const sy = py + dy;
+      for (let dx = -4; dx <= 4; dx++, ci++) {
+        const sx = px + dx;
+        if (sx < 0 || sx >= maxW || sy < 0 || sy >= maxH) {
+          loupeCells[ci].style.backgroundColor = '#05070b';
+        } else {
+          const o = (sy * maxW + sx) << 2;
+          loupeCells[ci].style.backgroundColor = `rgb(${srcBuf[o]},${srcBuf[o + 1]},${srcBuf[o + 2]})`;
+        }
+      }
+    }
+
+    // Smartly position loupe inside stageArea without clipping edges
+    const stageRect = document.getElementById('stageArea').getBoundingClientRect();
+    let lxPos = clientX - stageRect.left + 18;
+    let lyPos = clientY - stageRect.top + 18;
+    const lw = 326, lh = 195;
+    if (lxPos + lw > stageRect.width - 8) lxPos = clientX - stageRect.left - lw - 18;
+    if (lyPos + lh > stageRect.height - 8) lyPos = clientY - stageRect.top - lh - 18;
+    lxPos = Math.max(8, lxPos);
+    lyPos = Math.max(8, lyPos);
+    loupeEl.style.left = lxPos + 'px';
+    loupeEl.style.top = lyPos + 'px';
+    loupeEl.classList.add('visible');
+  }
+
+  /* =========================================================================
+   * MODULE 13: UI SYNCHRONIZATION, PRESETS & INTERACTIONS
+   * ========================================================================= */
+  function setActiveInGroup(containerId, attr, val) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    el.querySelectorAll('button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset[attr] === val);
+    });
+  }
+
+  function syncUI() {
+    setActiveInGroup('modelBtns', 'model', state.modelKey);
+    setActiveInGroup('projBtns', 'proj', state.projection);
+    setActiveInGroup('resBtns', 'res', `${state.resW}x${state.resH}`);
+    setActiveInGroup('windingBtns', 'winding', state.frontWinding);
+    setActiveInGroup('wireModeBtns', 'wmode', state.wireMode);
+    setActiveInGroup('shaderBtns', 'shader', state.shader);
+    setActiveInGroup('texBtns', 'tex', state.textureKey);
+    setActiveInGroup('filterBtns', 'filter', state.filter);
+    setActiveInGroup('modeTabs', 'mode', state.mode);
+    setActiveInGroup('stepSpeedBtns', 'speed', String(state.stepSpeed));
+    setActiveInGroup('macroShapeBtns', 'mshape', state.macroShape);
+
+    document.getElementById('chkCull').checked = state.backfaceCull;
+    document.getElementById('chkClip').checked = state.nearClip;
+    document.getElementById('chkPersp').checked = state.perspectiveCorrect;
+    document.getElementById('chkZBuf').checked = state.zBuffer;
+    document.getElementById('chkWire').checked = state.wireframe;
+    document.getElementById('chkMipmap').checked = state.mipmap;
+    document.getElementById('chkMipDebug').checked = state.mipDebug;
+    document.getElementById('chkMacroSnap').checked = state.macroSnap;
+
+    const chipClip = document.getElementById('chipClip');
+    chipClip.textContent = state.nearClip ? 'ON' : 'OFF';
+    chipClip.className = 'state-chip ' + (state.nearClip ? 'on' : 'off');
+
+    const chipPersp = document.getElementById('chipPersp');
+    chipPersp.textContent = state.perspectiveCorrect ? '1/w' : '仿射!';
+    chipPersp.className = 'state-chip ' + (state.perspectiveCorrect ? 'on' : 'off');
+
+    const chipZ = document.getElementById('chipZBuf');
+    chipZ.textContent = state.zBuffer ? 'ON' : 'OFF';
+    chipZ.className = 'state-chip ' + (state.zBuffer ? 'on' : 'off');
+
+    document.getElementById('sldNear').value = state.nearPlane;
+    document.getElementById('valNear').textContent = state.nearPlane.toFixed(2);
+    document.getElementById('sldFov').value = state.fovDeg;
+    document.getElementById('valFov').textContent = `${state.fovDeg}°`;
+    document.getElementById('sldDist').value = state.camDist;
+    document.getElementById('valDist').textContent = state.camDist.toFixed(2);
+    document.getElementById('sldLight').value = state.lightAzimuthDeg;
+    document.getElementById('valLight').textContent = `${state.lightAzimuthDeg}°`;
+
+    const autoBtn = document.getElementById('btnAutoRotate');
+    autoBtn.textContent = `自动旋转: ${state.autoRotate ? '开' : '关'}`;
+    autoBtn.classList.toggle('active', state.autoRotate);
+
+    // Viewport HUD
+    document.getElementById('hudRes').textContent =
+      state.mode === 'macro16' ? `16×16 微距逻辑网格 (显示 ${fbW}×${fbH})` : `${fbW}×${fbH}`;
+    document.getElementById('hudProj').textContent =
+      state.mode === 'macro16'
+        ? `Top-Left 28.4 子像素规则`
+        : `${state.projection === 'perspective' ? '透视 FOV ' + state.fovDeg + '°' : '正交 Ortho'} · Near ${state.nearPlane.toFixed(2)} · Dist ${state.camDist.toFixed(2)}`;
+    const shaderNames = { blinn: 'Blinn-Phong', lambert: 'Lambert', normal: 'Normal 法线', depth: 'Depth 深度', barycentric: 'Bary 重心', overdraw: 'Overdraw 热图' };
+    document.getElementById('hudShader').textContent =
+      `${shaderNames[state.shader]} · ${state.filter === 'bilinear' ? 'Bilinear' : 'Nearest'}${state.mipmap ? '+Mip' : ''}`;
+
+    document.getElementById('hudWarnAffine').style.display = state.perspectiveCorrect ? 'none' : '';
+    document.getElementById('hudWarnZ').style.display = state.zBuffer ? 'none' : '';
+    document.getElementById('hudWarnClip').style.display = (state.nearClip || state.mode === 'macro16') ? 'none' : '';
+    document.getElementById('mipLegend').classList.toggle('visible', state.mipDebug);
+
+    // Mode panels
+    document.getElementById('panelRealtime').style.display = state.mode === 'realtime' ? 'flex' : 'none';
+    document.getElementById('panelStepper').style.display = state.mode === 'stepper' ? 'flex' : 'none';
+    document.getElementById('panelMacro').style.display = state.mode === 'macro16' ? 'flex' : 'none';
+    document.getElementById('macroHandles').classList.toggle('visible', state.mode === 'macro16');
+    document.querySelector('.macro-vertex.v3').style.display = state.macroShape === 'shared' ? 'flex' : 'none';
+
+    document.getElementById('pnClip').classList.toggle('off', !state.nearClip);
+    document.getElementById('pnCull').classList.toggle('off', !state.backfaceCull);
+    document.getElementById('pnCull').textContent = state.backfaceCull ? `Cull(${state.frontWinding.toUpperCase()})` : 'Cull(关)';
+    document.getElementById('pnZ').classList.toggle('off', !state.zBuffer);
+    document.getElementById('pnRaster').textContent = state.perspectiveCorrect ? 'Edge+TopLeft(1/w)' : 'Edge(仿射!)';
+
+    const playBtn = document.getElementById('btnStepPlay');
+    playBtn.textContent = state.stepAutoPlay ? '⏸ 暂停' : '▶ 慢放';
+    playBtn.classList.toggle('active', state.stepAutoPlay);
+
+    document.getElementById('hudHint').textContent = state.mode === 'macro16'
+      ? '拖动彩色 V0/V1/V2 顶点跨越像素中心 · 悬停查看每个格子的 Edge 覆盖判定与 Top-Left 归属'
+      : '左键拖拽轨道 · 右键/Shift 平移 · 滚轮缩放(可贴近穿模) · 悬停微距放大镜 · 单击锁定像素';
+
+    document.getElementById('btnUnpinPixel').style.display = state.pinned ? '' : 'none';
+    document.getElementById('dockPixelTag').style.display = state.pinned ? 'none' : '';
+  }
+
+  function updateMacroHandlePositions() {
+    if (state.mode !== 'macro16') return;
+    const gr = state.macroGridRect;
+    const handles = document.querySelectorAll('#macroHandles .macro-vertex');
+    handles.forEach((h) => {
+      const idx = Number(h.dataset.vidx);
+      const v = state.macroVerts[idx];
+      const fx = gr.x0 + v.x * gr.cell;
+      const fy = gr.y0 + v.y * gr.cell;
+      h.style.left = (fx / fbW * 100) + '%';
+      h.style.top  = (fy / fbH * 100) + '%';
+    });
+  }
+
+  function applyPreset(name) {
+    document.querySelectorAll('.preset-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.preset === name);
+    });
+    state.pinned = false;
+    state.camTarget = [0, 0, 0];
+
+    if (name === 'standard') {
+      state.mode = 'realtime';
+      state.modelKey = 'cube';
+      state.textureKey = 'checker';
+      state.shader = 'blinn';
+      state.projection = 'perspective';
+      state.fovDeg = 55;
+      state.nearPlane = 0.25;
+      state.camYaw = 0.62;
+      state.camPitch = 0.38;
+      state.camDist = 3.35;
+      state.autoRotate = true;
+      state.backfaceCull = true;
+      state.frontWinding = 'ccw';
+      state.nearClip = true;
+      state.perspectiveCorrect = true;
+      state.zBuffer = true;
+      state.wireframe = false;
+      state.filter = 'bilinear';
+      state.mipmap = true;
+      state.mipDebug = false;
+    } else if (name === 'ps1-affine') {
+      // Dramatic oblique close-up on Checker Cube with Perspective Correction OFF!
+      state.mode = 'realtime';
+      state.modelKey = 'cube';
+      state.textureKey = 'checker';
+      state.shader = 'blinn';
+      state.projection = 'perspective';
+      state.fovDeg = 68;
+      state.nearPlane = 0.20;
+      state.camYaw = 0.56;
+      state.camPitch = 0.52;
+      state.camDist = 2.45;
+      state.autoRotate = false;
+      state.backfaceCull = true;
+      state.nearClip = true;
+      state.perspectiveCorrect = false; // Show PS1 diagonal warping!
+      state.zBuffer = true;
+      state.wireframe = true;
+      state.wireMode = 'overlay';
+      state.filter = 'nearest';
+      state.mipmap = false;
+      state.mipDebug = false;
+    } else if (name === 'near-clip') {
+      // Camera dives RIGHT into the Checker Cube corner so Near Plane slices front faces cleanly!
+      state.mode = 'realtime';
+      state.modelKey = 'cube';
+      state.textureKey = 'checker';
+      state.shader = 'blinn';
+      state.projection = 'perspective';
+      state.fovDeg = 62;
+      state.nearPlane = 0.92;
+      state.camYaw = 0.58;
+      state.camPitch = 0.36;
+      state.camDist = 1.65;
+      state.autoRotate = false;
+      state.backfaceCull = false; // Show both sliced front faces & interior walls!
+      state.nearClip = true;
+      state.perspectiveCorrect = true;
+      state.zBuffer = true;
+      state.wireframe = true;
+      state.wireMode = 'overlay';
+      state.filter = 'bilinear';
+      state.mipmap = true;
+      state.mipDebug = false;
+    } else if (name === 'z-cross') {
+      // Intersecting Twin Crosses (Hard Z-Buffer test)
+      state.mode = 'realtime';
+      state.modelKey = 'cross';
+      state.textureKey = 'checker';
+      state.shader = 'blinn';
+      state.projection = 'perspective';
+      state.fovDeg = 52;
+      state.nearPlane = 0.25;
+      state.camYaw = 0.44;
+      state.camPitch = 0.34;
+      state.camDist = 3.55;
+      state.autoRotate = true;
+      state.backfaceCull = true;
+      state.nearClip = true;
+      state.perspectiveCorrect = true;
+      state.zBuffer = true;
+      state.wireframe = false;
+      state.mipDebug = false;
+    } else if (name === 'macro-16') {
+      state.mode = 'macro16';
+      state.shader = 'barycentric';
+      state.perspectiveCorrect = true;
+      state.backfaceCull = false;
+      state.zBuffer = true;
+      state.mipDebug = false;
+    } else if (name === 'glass-alpha') {
+      state.mode = 'realtime';
+      state.modelKey = 'glass';
+      state.textureKey = 'checker';
+      state.shader = 'blinn';
+      state.projection = 'perspective';
+      state.fovDeg = 54;
+      state.nearPlane = 0.25;
+      state.camYaw = 0.52;
+      state.camPitch = 0.26;
+      state.camDist = 3.35;
+      state.autoRotate = true;
+      state.backfaceCull = true;
+      state.nearClip = true;
+      state.perspectiveCorrect = true;
+      state.zBuffer = true;
+      state.wireframe = false;
+      state.mipDebug = false;
+    }
+    syncUI();
+  }
+
+  // Event bindings
+  document.querySelectorAll('.preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+  });
+
+  function clearPresetHighlight() {
+    document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+  }
+
+  document.getElementById('modelBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-model]');
+    if (!btn) return;
+    clearPresetHighlight();
+    state.modelKey = btn.dataset.model;
+    state.textureKey = MODELS[state.modelKey].defaultTex;
+    if (state.mode === 'macro16') state.mode = 'realtime';
+    state.stepLimit = 1;
+    state.stepAccum = 0;
+    syncUI();
+  });
+
+  document.getElementById('projBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-proj]');
+    if (!btn) return;
+    state.projection = btn.dataset.proj;
+    syncUI();
+  });
+
+  document.getElementById('resBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-res]');
+    if (!btn) return;
+    const [w, h] = btn.dataset.res.split('x').map(Number);
+    state.resW = w; state.resH = h;
+    state.pinned = false;
+    allocateFramebuffer(w, h);
+    syncUI();
+  });
+
+  document.getElementById('sldNear').addEventListener('input', (e) => {
+    state.nearPlane = parseFloat(e.target.value);
+    syncUI();
+  });
+  document.getElementById('sldFov').addEventListener('input', (e) => {
+    state.fovDeg = parseInt(e.target.value, 10);
+    syncUI();
+  });
+  document.getElementById('sldDist').addEventListener('input', (e) => {
+    state.camDist = parseFloat(e.target.value);
+    syncUI();
+  });
+  document.getElementById('sldLight').addEventListener('input', (e) => {
+    state.lightAzimuthDeg = parseInt(e.target.value, 10);
+    syncUI();
+  });
+
+  document.getElementById('chkCull').addEventListener('change', (e) => { state.backfaceCull = e.target.checked; syncUI(); });
+  document.getElementById('windingBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-winding]');
+    if (!btn) return;
+    state.frontWinding = btn.dataset.winding;
+    syncUI();
+  });
+  document.getElementById('chkClip').addEventListener('change', (e) => { state.nearClip = e.target.checked; syncUI(); });
+  document.getElementById('chkPersp').addEventListener('change', (e) => { state.perspectiveCorrect = e.target.checked; syncUI(); });
+  document.getElementById('chkZBuf').addEventListener('change', (e) => { state.zBuffer = e.target.checked; syncUI(); });
+  document.getElementById('chkWire').addEventListener('change', (e) => { state.wireframe = e.target.checked; syncUI(); });
+  document.getElementById('wireModeBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-wmode]');
+    if (!btn) return;
+    state.wireMode = btn.dataset.wmode;
+    state.wireframe = true;
+    syncUI();
+  });
+
+  document.getElementById('shaderBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-shader]');
+    if (!btn) return;
+    state.shader = btn.dataset.shader;
+    syncUI();
+  });
+  document.getElementById('texBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-tex]');
+    if (!btn) return;
+    state.textureKey = btn.dataset.tex;
+    syncUI();
+  });
+  document.getElementById('filterBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-filter]');
+    if (!btn) return;
+    state.filter = btn.dataset.filter;
+    syncUI();
+  });
+  document.getElementById('chkMipmap').addEventListener('change', (e) => { state.mipmap = e.target.checked; syncUI(); });
+  document.getElementById('chkMipDebug').addEventListener('change', (e) => { state.mipDebug = e.target.checked; syncUI(); });
+
+  document.getElementById('btnAutoRotate').addEventListener('click', () => {
+    state.autoRotate = !state.autoRotate;
+    syncUI();
+  });
+  document.getElementById('btnResetCam').addEventListener('click', () => {
+    state.camYaw = 0.62;
+    state.camPitch = 0.38;
+    state.camDist = 3.35;
+    state.camTarget = [0, 0, 0];
+    state.nearPlane = 0.25;
+    state.fovDeg = 55;
+    syncUI();
+  });
+
+  // Mode Tabs
+  document.getElementById('modeTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-mode]');
+    if (!btn) return;
+    clearPresetHighlight();
+    state.mode = btn.dataset.mode;
+    state.pinned = false;
+    if (state.mode === 'stepper') {
+      state.stepLimit = 1;
+      state.stepAccum = 1;
+      state.stepAutoPlay = true;
+    }
+    syncUI();
+  });
+
+  // Stepper Controls
+  document.getElementById('btnStepPlay').addEventListener('click', () => {
+    state.stepAutoPlay = !state.stepAutoPlay;
+    if (state.stepAutoPlay && state.stepLimit >= state.stepTotalTris) {
+      state.stepLimit = 0; state.stepAccum = 0;
+    }
+    syncUI();
+  });
+  document.getElementById('btnStepPrev').addEventListener('click', () => {
+    state.stepAutoPlay = false;
+    state.stepLimit = Math.max(0, state.stepLimit - 1);
+    state.stepAccum = state.stepLimit;
+    syncUI();
+  });
+  document.getElementById('btnStepNext').addEventListener('click', () => {
+    state.stepAutoPlay = false;
+    state.stepLimit = Math.min(state.stepTotalTris, state.stepLimit + 1);
+    state.stepAccum = state.stepLimit;
+    syncUI();
+  });
+  document.getElementById('btnStepNext10').addEventListener('click', () => {
+    state.stepAutoPlay = false;
+    state.stepLimit = Math.min(state.stepTotalTris, state.stepLimit + 10);
+    state.stepAccum = state.stepLimit;
+    syncUI();
+  });
+  document.getElementById('btnStepAll').addEventListener('click', () => {
+    state.stepAutoPlay = false;
+    state.stepLimit = state.stepTotalTris;
+    state.stepAccum = state.stepLimit;
+    syncUI();
+  });
+  document.getElementById('sldStepTri').addEventListener('input', (e) => {
+    state.stepAutoPlay = false;
+    state.stepLimit = parseInt(e.target.value, 10);
+    state.stepAccum = state.stepLimit;
+    syncUI();
+  });
+  document.getElementById('stepSpeedBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-speed]');
+    if (!btn) return;
+    state.stepSpeed = parseInt(btn.dataset.speed, 10);
+    syncUI();
+  });
+
+  // 16x16 Macro Controls
+  document.getElementById('macroShapeBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-mshape]');
+    if (!btn) return;
+    state.macroShape = btn.dataset.mshape;
+    syncUI();
+  });
+  document.getElementById('chkMacroSnap').addEventListener('change', (e) => {
+    state.macroSnap = e.target.checked;
+  });
+  document.getElementById('btnMacroReset').addEventListener('click', () => {
+    state.macroVerts[0].x = 3.5;  state.macroVerts[0].y = 13.5;
+    state.macroVerts[1].x = 13.5; state.macroVerts[1].y = 13.5;
+    state.macroVerts[2].x = 8.5;  state.macroVerts[2].y = 3.5;
+    state.macroVerts[3].x = 14.5; state.macroVerts[3].y = 3.5;
+  });
+
+  document.getElementById('btnUnpinPixel').addEventListener('click', () => {
+    state.pinned = false;
+    loupeEl.classList.remove('visible');
+    syncUI();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.pinned) {
+      state.pinned = false;
+      loupeEl.classList.remove('visible');
+      syncUI();
+    }
+  });
+
+  // Canvas Pointer Interactions (Orbit / Pan / Zoom / Hover Loupe / Click Pin)
+  let dragMode = null; // 'orbit' | 'pan' | null
+  let dragStartX = 0, dragStartY = 0, dragMoved = false;
+  let lastPointerX = 0, lastPointerY = 0;
+
+  function clientToPixelCoords(clientX, clientY) {
+    const rect = fbCanvas.getBoundingClientRect();
+    const fx = (clientX - rect.left) / rect.width * fbW;
+    const fy = (clientY - rect.top) / rect.height * fbH;
+    if (state.mode === 'macro16') {
+      const gr = state.macroGridRect;
+      const gx = Math.floor((fx - gr.x0) / gr.cell);
+      const gy = Math.floor((fy - gr.y0) / gr.cell);
+      return { px: gx, py: gy, fx, fy };
+    }
+    return { px: Math.floor(fx), py: Math.floor(fy), fx, fy };
+  }
+
+  fbCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  fbCanvas.addEventListener('pointerdown', (e) => {
+    if (state.mode === 'macro16') {
+      const { px, py } = clientToPixelCoords(e.clientX, e.clientY);
+      if (px >= 0 && px < MACRO_N && py >= 0 && py < MACRO_N) {
+        if (state.pinned && state.pinX === px && state.pinY === py) {
+          state.pinned = false;
+        } else {
+          state.pinned = true; state.pinX = px; state.pinY = py;
+          inspectPixel(px, py, e.clientX, e.clientY, true);
+        }
+        syncUI();
+      }
+      return;
+    }
+    dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
+    dragStartX = lastPointerX = e.clientX;
+    dragStartY = lastPointerY = e.clientY;
+    dragMoved = false;
+    fbCanvas.setPointerCapture(e.pointerId);
+  });
+
+  fbCanvas.addEventListener('pointermove', (e) => {
+    if (dragMode) {
+      const dx = e.clientX - lastPointerX;
+      const dy = e.clientY - lastPointerY;
+      if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) > 4) dragMoved = true;
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+      if (dragMode === 'orbit') {
+        state.autoRotate = false;
+        state.camYaw -= dx * 0.008;
+        state.camPitch = Math.max(-1.48, Math.min(1.48, state.camPitch + dy * 0.008));
+        syncUI();
+      } else if (dragMode === 'pan') {
+        const panScale = state.camDist * 0.0022;
+        const cy = Math.cos(state.camYaw), sy = Math.sin(state.camYaw);
+        state.camTarget[0] -= (cy * dx) * panScale;
+        state.camTarget[2] += (sy * dx) * panScale;
+        state.camTarget[1] += dy * panScale;
+      }
+      loupeEl.classList.remove('visible');
+      return;
+    }
+
+    const { px, py } = clientToPixelCoords(e.clientX, e.clientY);
+    state.hoverX = px;
+    state.hoverY = py;
+    if (!state.pinned) {
+      inspectPixel(px, py, e.clientX, e.clientY, true);
+    }
+  });
+
+  fbCanvas.addEventListener('pointerup', (e) => {
+    if (dragMode) {
+      fbCanvas.releasePointerCapture(e.pointerId);
+      const wasClick = !dragMoved;
+      dragMode = null;
+      if (wasClick) {
+        const { px, py } = clientToPixelCoords(e.clientX, e.clientY);
+        if (state.pinned && state.pinX === px && state.pinY === py) {
+          state.pinned = false;
+          loupeEl.classList.remove('visible');
+        } else {
+          state.pinned = true; state.pinX = px; state.pinY = py;
+          inspectPixel(px, py, e.clientX, e.clientY, true);
+        }
+        syncUI();
+      }
+    }
+  });
+
+  fbCanvas.addEventListener('pointerleave', () => {
+    state.hoverX = -1;
+    state.hoverY = -1;
+    if (!state.pinned) loupeEl.classList.remove('visible');
+  });
+
+  fbCanvas.addEventListener('wheel', (e) => {
+    if (state.mode === 'macro16') return;
+    e.preventDefault();
+    const factor = e.deltaY > 0 ? 1.08 : 0.925;
+    state.camDist = Math.max(0.45, Math.min(6.20, state.camDist * factor));
+    syncUI();
+  }, { passive: false });
+
+  // Draggable 16x16 Macro Vertices
+  let dragMacroIdx = -1;
+  document.getElementById('macroHandles').addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('.macro-vertex');
+    if (!h) return;
+    e.stopPropagation();
+    dragMacroIdx = Number(h.dataset.vidx);
+    h.setPointerCapture(e.pointerId);
+  });
+  document.getElementById('macroHandles').addEventListener('pointermove', (e) => {
+    if (dragMacroIdx < 0) return;
+    const rect = fbCanvas.getBoundingClientRect();
+    const fx = (e.clientX - rect.left) / rect.width * fbW;
+    const fy = (e.clientY - rect.top) / rect.height * fbH;
+    const gr = state.macroGridRect;
+    let vx = (fx - gr.x0) / gr.cell;
+    let vy = (fy - gr.y0) / gr.cell;
+    if (state.macroSnap) {
+      vx = Math.round(vx * 2) * 0.5;
+      vy = Math.round(vy * 2) * 0.5;
+    }
+    state.macroVerts[dragMacroIdx].x = Math.max(0.5, Math.min(15.5, vx));
+    state.macroVerts[dragMacroIdx].y = Math.max(0.5, Math.min(15.5, vy));
+  });
+  document.getElementById('macroHandles').addEventListener('pointerup', () => {
+    dragMacroIdx = -1;
+  });
+
+  /* =========================================================================
+   * MODULE 14: REAL-TIME TELEMETRY UPDATE & MAIN RAF LOOP
+   * ========================================================================= */
+  let lastFrameTime = performance.now();
+  let lastUiUpdateTime = 0;
+
+  function updateTelemetryUI(now) {
+    if (now - lastUiUpdateTime < 100) return;
+    lastUiUpdateTime = now;
+
+    const fpsEl = document.getElementById('statFps');
+    fpsEl.textContent = Math.round(perf.fpsSmooth);
+    fpsEl.style.color = perf.fpsSmooth >= 45 ? 'var(--ok)' : (perf.fpsSmooth >= 24 ? 'var(--warn)' : 'var(--danger)');
+    document.getElementById('statFrameMs').textContent = `${perf.totalMs.toFixed(2)} ms/帧`;
+
+    document.getElementById('statVerts').textContent = perf.verts;
+    document.getElementById('statInTris').textContent = perf.inTris;
+    document.getElementById('statCulled').textContent = perf.culledTris;
+    document.getElementById('statClipAdd').textContent = `+${perf.clipAddedTris}`;
+    document.getElementById('statDrawn').textContent = perf.drawnTris;
+    document.getElementById('statFrags').textContent = perf.frags.toLocaleString();
+
+    const vs = perf.vsMs, cl = perf.clipMs, ra = perf.rasterMs, fs = perf.fsMs;
+    const sum = Math.max(0.001, vs + cl + ra + fs);
+    document.getElementById('barVS').style.width     = `${(vs / sum * 100).toFixed(1)}%`;
+    document.getElementById('barClip').style.width   = `${(cl / sum * 100).toFixed(1)}%`;
+    document.getElementById('barRaster').style.width = `${(ra / sum * 100).toFixed(1)}%`;
+    document.getElementById('barFS').style.width     = `${(fs / sum * 100).toFixed(1)}%`;
+
+    document.getElementById('msVS').textContent     = vs.toFixed(2);
+    document.getElementById('msClip').textContent   = cl.toFixed(2);
+    document.getElementById('msRaster').textContent = ra.toFixed(2);
+    document.getElementById('msFS').textContent     = fs.toFixed(2);
+
+    const stepSlider = document.getElementById('sldStepTri');
+    if (state.mode === 'stepper') {
+      stepSlider.max = String(Math.max(1, state.stepTotalTris));
+      stepSlider.value = String(Math.min(state.stepTotalTris, Math.floor(state.stepLimit)));
+      document.getElementById('stepMeta').textContent = state.lastSteppedInfo;
+    } else if (state.mode === 'macro16') {
+      document.getElementById('stepMeta').textContent = state.lastSteppedInfo;
+    } else {
+      const mName = MODELS[state.modelKey].name;
+      document.getElementById('stepMeta').textContent =
+        `实时渲染 [${mName}] · ${perf.drawnTris} 三角形 (${perf.culledTris} 背面剔除, +${perf.clipAddedTris} 裁剪新增) · 纯 CPU 1×putImageData`;
+    }
+  }
+
+  function tick(now) {
+    const dt = Math.min(0.1, Math.max(0.001, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+    const instFps = 1.0 / dt;
+    perf.fpsSmooth = perf.fpsSmooth * 0.88 + instFps * 0.12;
+
+    if (state.mode !== 'macro16' && state.autoRotate && !dragMode) {
+      state.camYaw += dt * 0.42;
+    }
+    if (state.mode === 'stepper' && state.stepAutoPlay && state.stepTotalTris > 0) {
+      state.stepAccum += dt * state.stepSpeed;
+      if (state.stepAccum > state.stepTotalTris + 1.5) {
+        state.stepAccum = 0;
+      }
+      state.stepLimit = Math.min(state.stepTotalTris, Math.floor(state.stepAccum));
+    }
+
+    if (state.mode === 'macro16') {
+      renderMacro16Frame();
+    } else {
+      render3DFrame();
+    }
+
+    // Keep pinned pixel inspector live as scene rotates
+    if (state.pinned && state.pinX >= 0 && state.pinY >= 0) {
+      inspectPixel(state.pinX, state.pinY, 0, 0, false);
+    }
+
+    updateTelemetryUI(now);
+    requestAnimationFrame(tick);
+  }
+
+  // Expose lightweight read-only debug handle on window for automated verification (no side effects)
+  window.__SOFTRAST__ = {
+    getState: () => ({ ...state }),
+    getPerf: () => ({ ...perf }),
+    applyPreset,
+    inspectPixelAt: (x, y) => inspectPixel(x, y, 200, 200, true)
+  };
+
+  syncUI();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
