@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>复古 3D 射线投射迷宫 - RAYCAST FPS</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a0a0d;
+      color: #e8e0d0;
+      font-family: "Courier New", monospace;
+      user-select: none;
+    }
+    #game-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #070709;
+    }
+    canvas#view {
+      width: 100%;
+      height: 100%;
+      max-width: 1280px;
+      max-height: 720px;
+      aspect-ratio: 16 / 9;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      border: 2px solid #3a2d24;
+      box-shadow: 0 0 40px rgba(0,0,0,0.9);
+      background: #000;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(8, 6, 6, 0.82);
+      text-align: center;
+      gap: 16px;
+      padding: 24px;
+      z-index: 20;
+    }
+    .overlay.hidden { display: none; }
+    .overlay h1 {
+      font-size: 2.2rem;
+      letter-spacing: 4px;
+      color: #ff9c3a;
+      text-shadow: 0 3px 0 #5a1808;
+    }
+    .overlay p {
+      max-width: 560px;
+      line-height: 1.7;
+      color: #d7ccb8;
+      font-size: 0.95rem;
+    }
+    .btn {
+      padding: 12px 28px;
+      background: #9e2a1b;
+      color: #fff3d6;
+      border: 2px solid #ff9c3a;
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: bold;
+      letter-spacing: 2px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #c43824; }
+    #hud {
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 20px;
+      padding: 8px 18px;
+      background: rgba(18, 14, 14, 0.78);
+      border: 1px solid #6b4e37;
+      font-size: 0.9rem;
+      z-index: 5;
+      pointer-events: none;
+    }
+    #hud span b { color: #ffcc55; }
+    #message-banner {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      background: rgba(0, 0, 0, 0.65);
+      border: 1px solid #8a6d4b;
+      color: #ffd98a;
+      font-size: 0.85rem;
+      z-index: 6;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.25s;
+    }
+    #message-banner.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div id="game-wrap">
+    <canvas id="view" width="640" height="360"></canvas>
+    <div id="message-banner"></div>
+    <div id="hud">
+      <span>HP: <b id="hud-hp">100</b></span>
+      <span>AMMO: <b id="hud-ammo">24</b></span>
+      <span>SCORE: <b id="hud-score">0</b></span>
+      <span>ENEMIES: <b id="hud-enemies">0</b></span>
+    </div>
+    <div id="start-screen" class="overlay">
+      <h1>DOOM-LIKE MAZE</h1>
+      <p>
+        纯手写 DDA 射线投射 3D 迷宫射击游戏<br />
+        WASD 移动 | 方向键 ← → 或鼠标锁定转向 | 鼠标左键 / 空格 射击<br />
+        消灭敌人、收集血包与弹药，找到绿色出口传送门通关！
+      </p>
+      <button id="btn-start" class="btn">开始游戏</button>
+    </div>
+    <div id="end-screen" class="overlay hidden">
+      <h1 id="end-title">MISSION COMPLETE</h1>
+      <p id="end-desc"></p>
+      <button id="btn-restart" class="btn">重新开始</button>
+    </div>
+  </div>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // =============================
+    // 1. 常量与地图定义
+    // =============================
+    const SCREEN_W = 640;
+    const SCREEN_H = 360;
+    const TEX_SIZE = 64;
+    const FOG_DIST = 11.5;
+
+    // 1 = 红砖墙, 2 = 灰石墙, 3 = 金属装甲墙, 4 = 出口门(绿色发光)
+    const BASE_MAP = [
+      [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+      [2,0,0,0,0,0,1,0,0,0,0,0,0,0,0,2],
+      [2,0,0,0,0,0,1,0,0,3,3,0,0,0,0,2],
+      [2,0,1,1,0,0,0,0,0,3,0,0,1,1,0,2],
+      [2,0,1,0,0,0,0,0,0,0,0,0,0,1,0,2],
+      [2,0,0,0,0,2,2,0,0,2,2,0,0,0,0,2],
+      [2,0,0,0,0,2,0,0,0,0,2,0,0,0,0,2],
+      [2,0,3,0,0,0,0,0,0,0,0,0,0,3,0,2],
+      [2,0,3,0,0,0,0,0,0,0,0,0,0,3,0,2],
+      [2,0,0,0,0,1,0,0,0,0,1,0,0,0,0,2],
+      [2,0,1,0,0,1,1,0,0,1,1,0,0,1,0,2],
+      [2,0,1,0,0,0,0,0,0,0,0,0,0,1,0,2],
+      [2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2],
+      [2,0,0,3,3,0,0,0,0,0,0,2,2,0,4,2],
+      [2,0,0,0,0,0,0,0,0,0,0,0,0,0,4,2],
+      [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+    ];
+    const MAP_H = BASE_MAP.length;
+    const MAP_W = BASE_MAP[0].length;
+
+    const canvas = document.getElementById("view");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.imageSmoothingEnabled = false;
+
+    const frameBuffer = ctx.createImageData(SCREEN_W, SCREEN_H);
+    const pixels = frameBuffer.data;
+    const zBuffer = new Float32Array(SCREEN_W);
+
+    // =============================
+    // 2. 程序化像素纹理生成
+    // =============================
+    function makeTex(fn) {
+      const data = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
+      for (let y = 0; y < TEX_SIZE; y++) {
+        for (let x = 0; x < TEX_SIZE; x++) {
+          const [r, g, b] = fn(x, y);
+          const i = (y * TEX_SIZE + x) * 4;
+          data[i] = r;
+          data[i + 1] = g;
+          data[i + 2] = b;
+          data[i + 3] = 255;
+        }
+      }
+      return data;
+    }
+
+    function hash2(x, y) {
+      let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
+      n = (n ^ (n >> 13)) * 1274126177;
+      return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+    }
+
+    const textures = {
+      // 1: 红砖墙
+      1: makeTex((x, y) => {
+        const brickH = 16;
+        const brickW = 32;
+        const row = Math.floor(y / brickH);
+        const offsetX = (row % 2) * (brickW / 2);
+        const bx = (x + offsetX) % brickW;
+        const by = y % brickH;
+        const mortar = bx < 2 || by < 2;
+        const n = (hash2(x, y) - 0.5) * 28;
+        if (mortar) return [92 + n * 0.4, 82 + n * 0.4, 74 + n * 0.4];
+        const shade = 0.85 + 0.15 * Math.sin(row * 1.7 + Math.floor((x + offsetX) / brickW) * 2.3);
+        return [
+          Math.max(0, Math.min(255, 162 * shade + n)),
+          Math.max(0, Math.min(255, 62 * shade + n * 0.5)),
+          Math.max(0, Math.min(255, 48 * shade + n * 0.4)),
+        ];
+      }),
+      // 2: 灰石墙
+      2: makeTex((x, y) => {
+        const edge = (x % 32 === 0) || (y % 32 === 0) || (x % 32 === 31) || (y % 32 === 31);
+        const n = (hash2(x, y) - 0.5) * 32;
+        const coarse = (hash2(x >> 2, y >> 2) - 0.5) * 26;
+        let base = 112 + n * 0.6 + coarse * 0.7;
+        if (edge) base -= 32;
+        return [base, base - 4, base + 4];
+      }),
+      // 3: 金属装甲墙
+      3: makeTex((x, y) => {
+        const border = x < 3 || x > 60 || y < 3 || y > 60;
+        const cross = Math.abs(x - 32) < 2 || Math.abs(y - 32) < 2;
+        const rivet = (x === 7 || x === 56) && (y === 7 || y === 56 || y === 32);
+        const n = (hash2(x, y) - 0.5) * 14;
+        if (rivet) return [210, 215, 220];
+        if (border || cross) return [52 + n, 60 + n, 68 + n];
+        const stripe = ((x + y) % 16) < 2 ? -10 : 0;
+        return [84 + stripe + n, 94 + stripe + n, 108 + stripe + n];
+      }),
+      // 4: 出口门
+      4: makeTex((x, y) => {
+        const frame = x < 6 || x > 57 || y < 6 || y > 57;
+        if (frame) return [60, 74, 62];
+        const pulse = Math.sin((x / 64) * Math.PI) * Math.sin((y / 64) * Math.PI);
+        const grid = (x % 8 === 0 || y % 8 === 0) ? -25 : 0;
+        return [
+          20 + pulse * 40,
+          120 + pulse * 125 + grid,
+          45 + pulse * 55,
+        ];
+      }),
+    };
+
+    // =============================
+    // 3. 游戏状态与输入控制
+    // =============================
+    const keys = {};
+    const state = {
+      running: false,
+      ended: false,
+      lastTime: 0,
+      time: 0,
+      player: {
+        x: 1.5,
+        y: 1.5,
+        dirX: 1,
+        dirY: 0,
+        planeX: 0,
+        planeY: 0.66,
+        hp: 100,
+        ammo: 24,
+        score: 0,
+        radius: 0.22,
+        bobPhase: 0,
+        bobAmount: 0,
+      },
+    };
+
+    function isWall(x, y) {
+      const mx = Math.floor(x);
+      const my = Math.floor(y);
+      if (mx < 0 || mx >= MAP_W || my < 0 || my >= MAP_H) return true;
+      return BASE_MAP[my][mx] > 0 && BASE_MAP[my][mx] !== 4;
+    }
+
+    function canStand(x, y, r = state.player.radius) {
+      return (
+        !isWall(x - r, y - r) &&
+        !isWall(x + r, y - r) &&
+        !isWall(x - r, y + r) &&
+        !isWall(x + r, y + r)
+      );
+    }
+
+    function rotatePlayer(angle) {
+      const p = state.player;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const oldDirX = p.dirX;
+      p.dirX = p.dirX * cos - p.dirY * sin;
+      p.dirY = oldDirX * sin + p.dirY * cos;
+      const oldPlaneX = p.planeX;
+      p.planeX = p.planeX * cos - p.planeY * sin;
+      p.planeY = oldPlaneX * sin + p.planeY * cos;
+    }
+
+    function updateMovement(dt) {
+      const p = state.player;
+      const moveSpeed = 3.2 * dt;
+      const rotSpeed = 2.4 * dt;
+
+      let moveX = 0;
+      let moveY = 0;
+
+      if (keys["KeyW"]) { moveX += p.dirX * moveSpeed; moveY += p.dirY * moveSpeed; }
+      if (keys["KeyS"]) { moveX -= p.dirX * moveSpeed; moveY -= p.dirY * moveSpeed; }
+      // 侧移（垂直于朝向）
+      if (keys["KeyD"]) { moveX += p.planeX * moveSpeed * 1.1; moveY += p.planeY * moveSpeed * 1.1; }
+      if (keys["KeyA"]) { moveX -= p.planeX * moveSpeed * 1.1; moveY -= p.planeY * moveSpeed * 1.1; }
+
+      // 墙壁滑动碰撞检测：分别检测 X 与 Y 轴
+      if (canStand(p.x + moveX, p.y)) p.x += moveX;
+      if (canStand(p.x, p.y + moveY)) p.y += moveY;
+
+      if (keys["ArrowRight"]) rotatePlayer(rotSpeed);
+      if (keys["ArrowLeft"]) rotatePlayer(-rotSpeed);
+
+      const moving = Math.hypot(moveX, moveY) > 0.0005;
+      p.bobAmount += ((moving ? 1 : 0) - p.bobAmount) * Math.min(1, dt * 10);
+      if (moving) p.bobPhase += dt * 10;
+    }
+
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(e.code)) {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+    });
+
+    canvas.addEventListener("click", () => {
+      if (state.running && !state.ended && document.pointerLockElement !== canvas) {
+        if (canvas.requestPointerLock) canvas.requestPointerLock();
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!state.running || state.ended) return;
+      if (document.pointerLockElement === canvas) {
+        rotatePlayer(e.movementX * 0.0026);
+      }
+    });
+
+    // =============================
+    // 4. DDA 射线投射渲染器
+    // =============================
+    function renderScene() {
+      const p = state.player;
+
+      // 4.1 天花板与地板渐变底色（带距离暗角）
+      for (let y = 0; y < SCREEN_H; y++) {
+        const isCeil = y < SCREEN_H / 2;
+        const t = isCeil
+          ? 1 - y / (SCREEN_H / 2)
+          : (y - SCREEN_H / 2) / (SCREEN_H / 2);
+        const fog = Math.max(0.15, t);
+        let r, g, b;
+        if (isCeil) {
+          r = 26 * fog + 12;
+          g = 24 * fog + 12;
+          b = 34 * fog + 16;
+        } else {
+          r = 56 * fog + 14;
+          g = 46 * fog + 12;
+          b = 38 * fog + 10;
+        }
+        const rowOff = y * SCREEN_W * 4;
+        for (let x = 0; x < SCREEN_W; x++) {
+          const i = rowOff + x * 4;
+          pixels[i] = r;
+          pixels[i + 1] = g;
+          pixels[i + 2] = b;
+          pixels[i + 3] = 255;
+        }
+      }
+
+      // 4.2 逐列 DDA 射线投射
+      for (let x = 0; x < SCREEN_W; x++) {
+        const cameraX = (2 * x) / SCREEN_W - 1;
+        const rayDirX = p.dirX + p.planeX * cameraX;
+        const rayDirY = p.dirY + p.planeY * cameraX;
+
+        let mapX = Math.floor(p.x);
+        let mapY = Math.floor(p.y);
+
+        const deltaDistX = rayDirX === 0 ? 1e30 : Math.abs(1 / rayDirX);
+        const deltaDistY = rayDirY === 0 ? 1e30 : Math.abs(1 / rayDirY);
+
+        let stepX, stepY;
+        let sideDistX, sideDistY;
+
+        if (rayDirX < 0) {
+          stepX = -1;
+          sideDistX = (p.x - mapX) * deltaDistX;
+        } else {
+          stepX = 1;
+          sideDistX = (mapX + 1.0 - p.x) * deltaDistX;
+        }
+        if (rayDirY < 0) {
+          stepY = -1;
+          sideDistY = (p.y - mapY) * deltaDistY;
+        } else {
+          stepY = 1;
+          sideDistY = (mapY + 1.0 - p.y) * deltaDistY;
+        }
+
+        let hit = 0;
+        let side = 0;
+        let wallType = 1;
+        let safety = 0;
+
+        while (hit === 0 && safety++ < 64) {
+          if (sideDistX < sideDistY) {
+            sideDistX += deltaDistX;
+            mapX += stepX;
+            side = 0;
+          } else {
+            sideDistY += deltaDistY;
+            mapY += stepY;
+            side = 1;
+          }
+          if (mapX < 0 || mapX >= MAP_W || mapY < 0 || mapY >= MAP_H) {
+            hit = 1;
+            wallType = 2;
+            break;
+          }
+          if (BASE_MAP[mapY][mapX] > 0) {
+            hit = 1;
+            wallType = BASE_MAP[mapY][mapX];
+          }
+        }
+
+        // 垂直距离，彻底避免鱼眼畸变
+        const perpWallDist = Math.max(
+          0.05,
+          side === 0 ? sideDistX - deltaDistX : sideDistY - deltaDistY
+        );
+        zBuffer[x] = perpWallDist;
+
+        const lineHeight = Math.floor(SCREEN_H / perpWallDist);
+        let drawStart = Math.floor(-lineHeight / 2 + SCREEN_H / 2);
+        let drawEnd = Math.floor(lineHeight / 2 + SCREEN_H / 2);
+        if (drawStart < 0) drawStart = 0;
+        if (drawEnd >= SCREEN_H) drawEnd = SCREEN_H - 1;
+
+        let wallX = side === 0 ? p.y + perpWallDist * rayDirY : p.x + perpWallDist * rayDirX;
+        wallX -= Math.floor(wallX);
+
+        let texX = Math.floor(wallX * TEX_SIZE);
+        if ((side === 0 && rayDirX > 0) || (side === 1 && rayDirY < 0)) {
+          texX = TEX_SIZE - texX - 1;
+        }
+        texX = Math.max(0, Math.min(TEX_SIZE - 1, texX));
+
+        const tex = textures[wallType] || textures[1];
+        const step = TEX_SIZE / Math.max(1, lineHeight);
+        let texPos = (drawStart - SCREEN_H / 2 + lineHeight / 2) * step;
+
+        // 朝向明暗对比 + 距离雾效
+        const sideShade = side === 1 ? 0.68 : 1.0;
+        const fogFactor = Math.max(0, Math.min(1, perpWallDist / FOG_DIST));
+        const light = (1 - fogFactor) * sideShade;
+
+        for (let y = drawStart; y <= drawEnd; y++) {
+          const texY = Math.floor(texPos) & (TEX_SIZE - 1);
+          texPos += step;
+          const ti = (texY * TEX_SIZE + texX) * 4;
+          const pi = (y * SCREEN_W + x) * 4;
+          pixels[pi] = tex[ti] * light + 12 * fogFactor;
+          pixels[pi + 1] = tex[ti + 1] * light + 10 * fogFactor;
+          pixels[pi + 2] = tex[ti + 2] * light + 14 * fogFactor;
+          pixels[pi + 3] = 255;
+        }
+      }
+
+      ctx.putImageData(frameBuffer, 0, 0);
+    }
+
+    function renderMinimap() {
+      const scale = 6;
+      const pad = 10;
+      const mapPxW = MAP_W * scale;
+      const mapPxH = MAP_H * scale;
+      const ox = SCREEN_W - mapPxW - pad;
+      const oy = pad;
+
+      ctx.save();
+      ctx.globalAlpha = 0.78;
+      ctx.fillStyle = "#100c0c";
+      ctx.fillRect(ox - 2, oy - 2, mapPxW + 4, mapPxH + 4);
+
+      for (let y = 0; y < MAP_H; y++) {
+        for (let x = 0; x < MAP_W; x++) {
+          const v = BASE_MAP[y][x];
+          if (v === 0) continue;
+          ctx.fillStyle =
+            v === 1 ? "#a84434" :
+            v === 2 ? "#7a7c82" :
+            v === 3 ? "#5a6b80" : "#34d968";
+          ctx.fillRect(ox + x * scale, oy + y * scale, scale, scale);
+        }
+      }
+
+      const px = ox + state.player.x * scale;
+      const py = oy + state.player.y * scale;
+      const dir = state.player;
+      const leftX = dir.dirX - dir.planeX;
+      const leftY = dir.dirY - dir.planeY;
+      const rightX = dir.dirX + dir.planeX;
+      const rightY = dir.dirY + dir.planeY;
+
+      // 视野扇形
+      ctx.fillStyle = "rgba(255, 220, 120, 0.28)";
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + leftX * scale * 2.8, py + leftY * scale * 2.8);
+      ctx.lineTo(px + rightX * scale * 2.8, py + rightY * scale * 2.8);
+      ctx.closePath();
+      ctx.fill();
+
+      // 玩家点
+      ctx.fillStyle = "#ffdd55";
+      ctx.beginPath();
+      ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#8a6d4b";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ox - 2, oy - 2, mapPxW + 4, mapPxH + 4);
+      ctx.restore();
+    }
+
+    // =============================
+    // 5. Web Audio 合成音效
+    // =============================
+    let audioCtx = null;
+    function ensureAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+    }
+
+    function playGunshot() {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime;
+      const bufferSize = Math.floor(audioCtx.sampleRate * 0.14);
+      const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.25));
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buffer;
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(1400, now);
+      filter.frequency.exponentialRampToValueAtTime(220, now + 0.13);
+
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      noise.start(now);
+
+      const osc = audioCtx.createOscillator();
+      const og = audioCtx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.09);
+      og.gain.setValueAtTime(0.22, now);
+      og.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+      osc.connect(og);
+      og.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    }
+
+    function playTone(freq, endFreq, dur, type = "square", vol = 0.12) {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + dur);
+    }
+
+    // =============================
+    // 6. 实体（敌人与道具）与 Sprite 渲染（含 Z-Buffer 遮挡）
+    // =============================
+    const entities = [];
+    const weapon = {
+      fireTimer: 0,
+      muzzleTimer: 0,
+      recoil: 0,
+      damageFlash: 0,
+    };
+
+    const hudHp = document.getElementById("hud-hp");
+    const hudAmmo = document.getElementById("hud-ammo");
+    const hudScore = document.getElementById("hud-score");
+    const hudEnemies = document.getElementById("hud-enemies");
+    const msgBanner = document.getElementById("message-banner");
+    let msgTimer = 0;
+
+    function showMessage(text) {
+      msgBanner.textContent = text;
+      msgBanner.classList.add("show");
+      msgTimer = 1.6;
+    }
+
+    function resetGame() {
+      state.player.x = 1.5;
+      state.player.y = 1.5;
+      state.player.dirX = 1;
+      state.player.dirY = 0;
+      state.player.planeX = 0;
+      state.player.planeY = 0.66;
+      state.player.hp = 100;
+      state.player.ammo = 24;
+      state.player.score = 0;
+      state.player.bobPhase = 0;
+      state.player.bobAmount = 0;
+      state.ended = false;
+      weapon.fireTimer = 0;
+      weapon.muzzleTimer = 0;
+      weapon.recoil = 0;
+      weapon.damageFlash = 0;
+
+      entities.length = 0;
+      // 敌人
+      entities.push(
+        { type: "enemy", x: 5.5, y: 2.5, hp: 3, maxHp: 3, hitFlash: 0, atkCd: 0, alive: true, speed: 1.05 },
+        { type: "enemy", x: 8.5, y: 4.5, hp: 3, maxHp: 3, hitFlash: 0, atkCd: 0, alive: true, speed: 1.15 },
+        { type: "enemy", x: 4.5, y: 8.5, hp: 4, maxHp: 4, hitFlash: 0, atkCd: 0, alive: true, speed: 1.0 },
+        { type: "enemy", x: 11.5, y: 6.5, hp: 3, maxHp: 3, hitFlash: 0, atkCd: 0, alive: true, speed: 1.2 },
+        { type: "enemy", x: 12.5, y: 12.5, hp: 4, maxHp: 4, hitFlash: 0, atkCd: 0, alive: true, speed: 1.1 },
+        // 道具：血包与弹药
+        { type: "medkit", x: 3.5, y: 4.5, alive: true },
+        { type: "ammo", x: 7.5, y: 1.5, alive: true },
+        { type: "medkit", x: 7.5, y: 7.5, alive: true },
+        { type: "ammo", x: 13.5, y: 9.5, alive: true },
+        { type: "ammo", x: 2.5, y: 13.5, alive: true }
+      );
+      updateHUD();
+    }
+
+    function updateHUD() {
+      hudHp.textContent = Math.max(0, Math.round(state.player.hp));
+      hudAmmo.textContent = state.player.ammo;
+      hudScore.textContent = state.player.score;
+      const aliveEnemies = entities.filter((e) => e.type === "enemy" && e.alive).length;
+      hudEnemies.textContent = aliveEnemies;
+    }
+
+    function endGame(victory) {
+      state.ended = true;
+      state.running = false;
+      if (document.exitPointerLock) {
+        try { document.exitPointerLock(); } catch (_) {}
+      }
+      const endScreen = document.getElementById("end-screen");
+      const endTitle = document.getElementById("end-title");
+      const endDesc = document.getElementById("end-desc");
+      const remaining = entities.filter((e) => e.type === "enemy" && e.alive).length;
+      endTitle.textContent = victory ? "VICTORY!" : "GAME OVER";
+      endTitle.style.color = victory ? "#4cf084" : "#ff4f4f";
+      endDesc.textContent = victory
+        ? `你成功抵达出口！得分: ${state.player.score} | 剩余敌人: ${remaining}`
+        : `你在迷宫中倒下了… 得分: ${state.player.score}`;
+      endScreen.classList.remove("hidden");
+    }
+
+    function fireWeapon() {
+      if (!state.running || state.ended || weapon.fireTimer > 0) return;
+      ensureAudio();
+      if (state.player.ammo <= 0) {
+        playTone(150, 90, 0.08, "sawtooth", 0.1);
+        showMessage("弹药耗尽！快寻找黄色弹药箱");
+        weapon.fireTimer = 0.25;
+        return;
+      }
+      state.player.ammo--;
+      weapon.fireTimer = 0.22;
+      weapon.muzzleTimer = 0.07;
+      weapon.recoil = 1;
+      playGunshot();
+
+      // 准星 Hitscan：寻找射线正前方最近的存活敌人（并确认没被墙挡住）
+      const p = state.player;
+      let best = null;
+      let bestDist = Infinity;
+
+      for (const e of entities) {
+        if (e.type !== "enemy" || !e.alive) continue;
+        const dx = e.x - p.x;
+        const dy = e.y - p.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 12 || dist <= 0.1) continue;
+        const dot = (dx * p.dirX + dy * p.dirY) / dist;
+        // 允许屏幕中央一定角度内命中
+        if (dot < 0.965) continue;
+        // 检查视线与 zBuffer 中央列
+        if (dist >= zBuffer[Math.floor(SCREEN_W / 2)] + 0.25) continue;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = e;
+        }
+      }
+
+      if (best) {
+        best.hp -= 1;
+        best.hitFlash = 0.16;
+        if (best.hp <= 0) {
+          best.alive = false;
+          p.score += 100;
+          playTone(260, 70, 0.22, "sawtooth", 0.16);
+          showMessage("击杀敌人 +100");
+        } else {
+          playTone(420, 180, 0.08, "triangle", 0.14);
+        }
+      }
+      updateHUD();
+    }
+
+    function updateEntities(dt) {
+      const p = state.player;
+      if (msgTimer > 0) {
+        msgTimer -= dt;
+        if (msgTimer <= 0) msgBanner.classList.remove("show");
+      }
+
+      // 检查是否抵达绿色出口传送门
+      const cell = BASE_MAP[Math.floor(p.y)] && BASE_MAP[Math.floor(p.y)][Math.floor(p.x)];
+      if (cell === 4) {
+        endGame(true);
+        return;
+      }
+
+      for (const e of entities) {
+        if (!e.alive) continue;
+        const dx = p.x - e.x;
+        const dy = p.y - e.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (e.type === "medkit" && dist < 0.65) {
+          if (p.hp < 100) {
+            e.alive = false;
+            p.hp = Math.min(100, p.hp + 30);
+            p.score += 25;
+            playTone(520, 780, 0.14, "sine", 0.14);
+            showMessage("拾取血包 +30 HP");
+            updateHUD();
+          }
+          continue;
+        }
+
+        if (e.type === "ammo" && dist < 0.65) {
+          e.alive = false;
+          p.ammo += 12;
+          p.score += 25;
+          playTone(400, 620, 0.12, "square", 0.1);
+          showMessage("拾取弹药 +12");
+          updateHUD();
+          continue;
+        }
+
+        if (e.type === "enemy") {
+          if (e.hitFlash > 0) e.hitFlash -= dt;
+          if (e.atkCd > 0) e.atkCd -= dt;
+          if (dist < 7.5 && dist > 0.72) {
+            const step = e.speed * dt;
+            const nx = (dx / dist) * step;
+            const ny = (dy / dist) * step;
+            if (canStand(e.x + nx, e.y, 0.18)) e.x += nx;
+            if (canStand(e.x, e.y + ny, 0.18)) e.y += ny;
+          } else if (dist <= 0.78 && e.atkCd <= 0) {
+            p.hp -= 12;
+            e.atkCd = 0.85;
+            weapon.damageFlash = 0.28;
+            playTone(120, 55, 0.16, "sawtooth", 0.18);
+            updateHUD();
+            if (p.hp <= 0) {
+              endGame(false);
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    function renderSprites() {
+      const p = state.player;
+      const list = entities
+        .filter((e) => e.alive)
+        .map((e) => {
+          const dx = e.x - p.x;
+          const dy = e.y - p.y;
+          return { e, distSq: dx * dx + dy * dy };
+        })
+        .sort((a, b) => b.distSq - a.distSq);
+
+      const invDet = 1.0 / (p.planeX * p.dirY - p.dirX * p.planeY);
+
+      for (const item of list) {
+        const e = item.e;
+        const sx = e.x - p.x;
+        const sy = e.y - p.y;
+        const transformX = invDet * (p.dirY * sx - p.dirX * sy);
+        const transformY = invDet * (-p.planeY * sx + p.planeX * sy);
+        if (transformY <= 0.12) continue;
+
+        const screenX = Math.floor((SCREEN_W / 2) * (1 + transformX / transformY));
+        const sizeScale = e.type === "enemy" ? 0.92 : 0.42;
+        const spriteH = Math.abs(Math.floor((SCREEN_H / transformY) * sizeScale));
+        const spriteW = spriteH;
+
+        const vOffset = e.type === "enemy" ? 0 : Math.floor((SCREEN_H / transformY) * 0.25);
+        const drawStartY = Math.floor(-spriteH / 2 + SCREEN_H / 2 + vOffset);
+        const drawEndY = Math.floor(spriteH / 2 + SCREEN_H / 2 + vOffset);
+        const drawStartX = Math.floor(-spriteW / 2 + screenX);
+        const drawEndX = Math.floor(spriteW / 2 + screenX);
+
+        const fog = Math.max(0.18, 1 - transformY / FOG_DIST);
+
+        for (let stripe = Math.max(0, drawStartX); stripe < Math.min(SCREEN_W, drawEndX); stripe++) {
+          // 关键：Z-Buffer 深度遮挡检查，防止敌人穿墙透视
+          if (transformY >= zBuffer[stripe]) continue;
+
+          const u = (stripe - drawStartX) / Math.max(1, spriteW);
+          if (e.type === "enemy") {
+            const dx = Math.abs(u - 0.5);
+            if (dx > 0.36) continue;
+            const y0 = Math.max(0, drawStartY);
+            const y1 = Math.min(SCREEN_H, drawEndY);
+            const h = y1 - y0;
+            if (h <= 0) continue;
+
+            // 身体
+            ctx.fillStyle = e.hitFlash > 0
+              ? "#ffffff"
+              : `rgb(${Math.round(190 * fog)}, ${Math.round(48 * fog)}, ${Math.round(42 * fog)})`;
+            ctx.fillRect(stripe, y0 + h * 0.18, 1, h * 0.68);
+            // 头部
+            if (dx < 0.22) {
+              ctx.fillStyle = e.hitFlash > 0
+                ? "#ffffff"
+                : `rgb(${Math.round(225 * fog)}, ${Math.round(170 * fog)}, ${Math.round(130 * fog)})`;
+              ctx.fillRect(stripe, y0 + h * 0.04, 1, h * 0.22);
+            }
+            // 眼睛
+            if (dx > 0.06 && dx < 0.14) {
+              ctx.fillStyle = "#ffe066";
+              ctx.fillRect(stripe, y0 + h * 0.12, 1, Math.max(2, h * 0.06));
+            }
+          } else if (e.type === "medkit") {
+            const y0 = Math.max(0, drawStartY);
+            const y1 = Math.min(SCREEN_H, drawEndY);
+            const h = y1 - y0;
+            if (h <= 0) continue;
+            const dx = Math.abs(u - 0.5);
+            if (dx > 0.38) continue;
+            ctx.fillStyle = `rgb(${Math.round(235 * fog)}, ${Math.round(235 * fog)}, ${Math.round(235 * fog)})`;
+            ctx.fillRect(stripe, y0 + h * 0.25, 1, h * 0.65);
+            if (dx < 0.12) {
+              ctx.fillStyle = `rgb(${Math.round(220 * fog)}, ${Math.round(40 * fog)}, ${Math.round(40 * fog)})`;
+              ctx.fillRect(stripe, y0 + h * 0.35, 1, h * 0.45);
+            }
+          } else if (e.type === "ammo") {
+            const y0 = Math.max(0, drawStartY);
+            const y1 = Math.min(SCREEN_H, drawEndY);
+            const h = y1 - y0;
+            if (h <= 0) continue;
+            const dx = Math.abs(u - 0.5);
+            if (dx > 0.38) continue;
+            ctx.fillStyle = `rgb(${Math.round(225 * fog)}, ${Math.round(175 * fog)}, ${Math.round(45 * fog)})`;
+            ctx.fillRect(stripe, y0 + h * 0.32, 1, h * 0.58);
+            ctx.fillStyle = `rgb(${Math.round(120 * fog)}, ${Math.round(80 * fog)}, ${Math.round(25 * fog)})`;
+            ctx.fillRect(stripe, y0 + h * 0.45, 1, Math.max(2, h * 0.1));
+          }
+        }
+      }
+    }
+
+    function renderWeaponAndCrosshair() {
+      const p = state.player;
+      const bobX = Math.sin(p.bobPhase) * 6 * p.bobAmount;
+      const bobY = Math.abs(Math.cos(p.bobPhase)) * 5 * p.bobAmount;
+      const recoilY = weapon.recoil * 18;
+
+      const cx = SCREEN_W / 2;
+      const baseY = SCREEN_H - 12 + bobY + recoilY;
+
+      // 准星
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 235, 150, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - 7, SCREEN_H / 2);
+      ctx.lineTo(cx - 2, SCREEN_H / 2);
+      ctx.moveTo(cx + 2, SCREEN_H / 2);
+      ctx.lineTo(cx + 7, SCREEN_H / 2);
+      ctx.moveTo(cx, SCREEN_H / 2 - 7);
+      ctx.lineTo(cx, SCREEN_H / 2 - 2);
+      ctx.moveTo(cx, SCREEN_H / 2 + 2);
+      ctx.lineTo(cx, SCREEN_H / 2 + 7);
+      ctx.stroke();
+
+      // 射击火光
+      if (weapon.muzzleTimer > 0) {
+        ctx.fillStyle = "#ffdd55";
+        ctx.beginPath();
+        ctx.arc(cx + bobX, baseY - 108, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff6d6";
+        ctx.beginPath();
+        ctx.arc(cx + bobX, baseY - 108, 10, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 复古像素风霰弹枪/步枪
+      ctx.fillStyle = "#2b2b30";
+      ctx.fillRect(cx - 18 + bobX, baseY - 96, 36, 62);
+      ctx.fillStyle = "#484a52";
+      ctx.fillRect(cx - 14 + bobX, baseY - 96, 28, 16);
+      ctx.fillStyle = "#6e4b30";
+      ctx.fillRect(cx - 22 + bobX, baseY - 40, 44, 48);
+      ctx.fillStyle = "#19191c";
+      ctx.fillRect(cx - 6 + bobX, baseY - 102, 12, 10);
+
+      // 受伤红屏闪烁
+      if (weapon.damageFlash > 0) {
+        ctx.fillStyle = `rgba(220, 20, 20, ${Math.min(0.45, weapon.damageFlash)})`;
+        ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+      }
+      ctx.restore();
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space") fireWeapon();
+    });
+    canvas.addEventListener("mousedown", (e) => {
+      if (e.button === 0 && state.running && !state.ended) fireWeapon();
+    });
+
+    function loop(now) {
+      const dt = Math.min(0.05, state.lastTime ? (now - state.lastTime) * 0.001 : 0.016);
+      state.lastTime = now;
+      state.time = now * 0.001;
+      if (weapon.fireTimer > 0) weapon.fireTimer -= dt;
+      if (weapon.muzzleTimer > 0) weapon.muzzleTimer -= dt;
+      if (weapon.recoil > 0) weapon.recoil = Math.max(0, weapon.recoil - dt * 6);
+      if (weapon.damageFlash > 0) weapon.damageFlash = Math.max(0, weapon.damageFlash - dt * 1.4);
+
+      if (state.running && !state.ended) {
+        updateMovement(dt);
+        updateEntities(dt);
+      }
+      renderScene();
+      renderSprites();
+      renderWeaponAndCrosshair();
+      renderMinimap();
+      requestAnimationFrame(loop);
+    }
+
+    // 导出用于自动化测试的只读钩子（不影响浏览器游玩）
+    window.__RAYCAST_DEBUG__ = {
+      SCREEN_W,
+      SCREEN_H,
+      MAP_W,
+      MAP_H,
+      state,
+      zBuffer,
+      textures,
+      renderScene,
+    };
+
+    document.getElementById("btn-start").addEventListener("click", () => {
+      ensureAudio();
+      resetGame();
+      document.getElementById("start-screen").classList.add("hidden");
+      state.running = true;
+    });
+    document.getElementById("btn-restart").addEventListener("click", () => {
+      ensureAudio();
+      resetGame();
+      document.getElementById("end-screen").classList.add("hidden");
+      state.running = true;
+    });
+    resetGame();
+
+    requestAnimationFrame(loop);
+  })();
+  </script>
+</body>
+</html>

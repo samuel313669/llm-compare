@@ -1,0 +1,87 @@
+"""汉语新解 SVG 卡片生成器 (docs/plan.md v0.3)."""
+
+from .geometry import (
+    GeometryLayer,
+    derive_seed,
+    generate_mondrian_geometry,
+    render_accents_svg,
+    render_background_svg,
+    render_geometry_svg,
+)
+from .interpreter import (
+    BUILTIN_LEXICON,
+    LLMConfig,
+    MissingAPIKeyError,
+    explain,
+    generate_card,
+    list_builtin_words,
+)
+from .layout import CardLayout, FittedText, compute_card_layout
+from .line_art import KNOWN_MOTIFS, render_line_art_svg, select_motif
+from .models import (
+    CARD_TITLE,
+    CardConfig,
+    CardData,
+    DEFAULT_HEIGHT,
+    DEFAULT_MIN_FONT_SIZE,
+    DEFAULT_PADDING,
+    DEFAULT_WIDTH,
+    FEW_SHOT_EXPLANATION,
+    FEW_SHOT_WORD,
+    MondrianPalette,
+    Rect,
+    START_GREETING,
+    get_palette,
+)
+from .prompt import (
+    PERSONA_STYLES,
+    PERSONA_TRAITS,
+    build_system_prompt,
+    build_user_prompt,
+    load_plan_spec,
+    parse_card_response,
+    start,
+)
+from .svg_card import render_svg_card
+
+__all__ = [
+    "BUILTIN_LEXICON",
+    "CARD_TITLE",
+    "CardConfig",
+    "CardData",
+    "CardLayout",
+    "DEFAULT_HEIGHT",
+    "DEFAULT_MIN_FONT_SIZE",
+    "DEFAULT_PADDING",
+    "DEFAULT_WIDTH",
+    "FEW_SHOT_EXPLANATION",
+    "FEW_SHOT_WORD",
+    "FittedText",
+    "GeometryLayer",
+    "KNOWN_MOTIFS",
+    "LLMConfig",
+    "MissingAPIKeyError",
+    "MondrianPalette",
+    "PERSONA_STYLES",
+    "PERSONA_TRAITS",
+    "Rect",
+    "START_GREETING",
+    "build_system_prompt",
+    "build_user_prompt",
+    "compute_card_layout",
+    "derive_seed",
+    "explain",
+    "generate_card",
+    "generate_mondrian_geometry",
+    "get_palette",
+    "list_builtin_words",
+    "load_plan_spec",
+    "parse_card_response",
+    "render_accents_svg",
+    "render_background_svg",
+    "render_geometry_svg",
+    "render_line_art_svg",
+    "render_svg_card",
+    "select_motif",
+    "start",
+]

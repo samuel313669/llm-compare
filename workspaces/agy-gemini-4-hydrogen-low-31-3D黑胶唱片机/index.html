@@ -1,0 +1,1128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D 互动黑胶唱片机 · Vintage Vinyl Turntable</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #2a1f18 0%, #140f0c 65%, #0a0807 100%);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #f3e9dc;
+      user-select: none;
+    }
+    #canvas-container {
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+    .hud-header {
+      position: fixed;
+      top: 20px;
+      left: 24px;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .hud-header h1 {
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: #f5deb3;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.6);
+    }
+    .hud-header p {
+      font-size: 0.78rem;
+      color: rgba(243, 233, 220, 0.65);
+      margin-top: 4px;
+    }
+    .control-bar {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 18px;
+      background: rgba(22, 16, 12, 0.78);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(245, 222, 179, 0.16);
+      border-radius: 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      z-index: 20;
+      max-width: 95vw;
+    }
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-right: 10px;
+      border-right: 1px solid rgba(245, 222, 179, 0.12);
+    }
+    .ctrl-group:last-child { border-right: none; padding-right: 0; }
+    .btn {
+      background: rgba(245, 222, 179, 0.1);
+      color: #f5deb3;
+      border: 1px solid rgba(245, 222, 179, 0.22);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    }
+    .btn:hover { background: rgba(245, 222, 179, 0.22); }
+    .btn.active {
+      background: #d4a359;
+      color: #1a120b;
+      border-color: #d4a359;
+      font-weight: 600;
+    }
+    select.btn {
+      background: rgba(28, 20, 15, 0.95);
+      outline: none;
+    }
+    label.ctrl-label {
+      font-size: 0.75rem;
+      color: rgba(243, 233, 220, 0.75);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    input[type="range"] {
+      width: 72px;
+      accent-color: #d4a359;
+      cursor: pointer;
+    }
+    #file-input { display: none; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+  <div class="hud-header">
+    <h1>VINTAGE TURNTABLE · 3D 黑胶唱片机</h1>
+    <p>拖拽 360° 欣赏 · 滚轮缩放 · 点击机身拨杆/旋钮或下方控制台交互</p>
+  </div>
+
+  <div class="control-bar">
+    <div class="ctrl-group">
+      <button id="btn-play" class="btn">▶ 播放</button>
+      <button id="btn-rpm" class="btn">33⅓ RPM</button>
+    </div>
+    <div class="ctrl-group">
+      <select id="track-select" class="btn">
+        <option value="0">内置: Midnight Lo-Fi</option>
+        <option value="1">内置: Rainy Cafe</option>
+      </select>
+      <button id="btn-import" class="btn">💿 放入本地唱片</button>
+      <input type="file" id="file-input" accept=".mp3,.wav,audio/mpeg,audio/wav" />
+    </div>
+    <div class="ctrl-group">
+      <button id="btn-crackle" class="btn active">底噪: 开</button>
+      <label class="ctrl-label">沙沙声
+        <input type="range" id="crackle-slider" min="0" max="1" step="0.02" value="0.28" />
+      </label>
+    </div>
+    <div class="ctrl-group">
+      <label class="ctrl-label">音量
+        <input type="range" id="volume-slider" min="0" max="1" step="0.02" value="0.72" />
+      </label>
+    </div>
+    <div class="ctrl-group">
+      <button class="btn vinyl-var active" data-variant="0">经典黑胶</button>
+      <button class="btn vinyl-var" data-variant="1">琥珀彩胶</button>
+      <button class="btn vinyl-var" data-variant="2">奶油白胶</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // =========================================================================
+    // 1. Procedural Canvas Textures (Walnut Wood, Brushed Metal, Vinyl Grooves)
+    // =========================================================================
+    function createWalnutTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1024;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#4a2c18';
+      ctx.fillRect(0, 0, 1024, 1024);
+
+      for (let i = 0; i < 420; i++) {
+        const y = Math.random() * 1024;
+        const h = 1 + Math.random() * 4;
+        const alpha = 0.04 + Math.random() * 0.14;
+        ctx.fillStyle = Math.random() > 0.45
+          ? `rgba(28, 14, 6, ${alpha})`
+          : `rgba(110, 68, 36, ${alpha * 0.8})`;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        const wave = (Math.random() - 0.5) * 18;
+        ctx.bezierCurveTo(340, y + wave, 680, y - wave, 1024, y + (Math.random() - 0.5) * 10);
+        ctx.lineTo(1024, y + h);
+        ctx.lineTo(0, y + h);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createBrushedMetalTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#b8bcc2';
+      ctx.fillRect(0, 0, 512, 512);
+
+      const cx = 256, cy = 256;
+      for (let r = 4; r < 256; r += 1.5) {
+        ctx.strokeStyle = `rgba(255,255,255,${0.03 + Math.random() * 0.08})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // Procedural concentric groove normal map + butterfly anisotropic specular map
+    function createVinylGrooveMaps() {
+      const size = 1024;
+      const cx = size / 2;
+      const cy = size / 2;
+
+      // Normal map for fine concentric grooves
+      const nCanvas = document.createElement('canvas');
+      nCanvas.width = size;
+      nCanvas.height = size;
+      const nCtx = nCanvas.getContext('2d');
+      const nImg = nCtx.createImageData(size, size);
+      const nData = nImg.data;
+
+      // Roughness / butterfly specular map
+      const rCanvas = document.createElement('canvas');
+      rCanvas.width = size;
+      rCanvas.height = size;
+      const rCtx = rCanvas.getContext('2d');
+      const rImg = rCtx.createImageData(size, size);
+      const rData = rImg.data;
+
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const dx = x - cx;
+          const dy = y - cy;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const idx = (y * size + x) * 4;
+
+          if (dist < 140 || dist > 495) {
+            nData[idx] = 128;
+            nData[idx + 1] = 128;
+            nData[idx + 2] = 255;
+            nData[idx + 3] = 255;
+            rData[idx] = rData[idx + 1] = rData[idx + 2] = 90;
+            rData[idx + 3] = 255;
+            continue;
+          }
+
+          // Fine concentric groove wave
+          const groove = Math.sin(dist * 1.85) * 0.65 + Math.sin(dist * 0.45) * 0.2;
+          const nx = (dx / dist) * groove;
+          const ny = (dy / dist) * groove;
+
+          nData[idx] = Math.round(128 + nx * 42);
+          nData[idx + 1] = Math.round(128 + ny * 42);
+          nData[idx + 2] = 245;
+          nData[idx + 3] = 255;
+
+          // Butterfly-shaped anisotropic highlight
+          const angle = Math.atan2(dy, dx);
+          const butterfly = Math.pow(Math.abs(Math.sin(angle * 2)), 1.6);
+          const rough = Math.round(35 + (1 - butterfly) * 95);
+          rData[idx] = rData[idx + 1] = rData[idx + 2] = rough;
+          rData[idx + 3] = 255;
+        }
+      }
+
+      nCtx.putImageData(nImg, 0, 0);
+      rCtx.putImageData(rImg, 0, 0);
+
+      const normalMap = new THREE.CanvasTexture(nCanvas);
+      const roughnessMap = new THREE.CanvasTexture(rCanvas);
+      return { normalMap, roughnessMap };
+    }
+
+    function createVinylLabelTexture(title, subtitle, accentColor, bgColor) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      const cx = 256, cy = 256;
+
+      ctx.fillStyle = bgColor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 250, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 224, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 210, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = accentColor;
+      ctx.font = 'bold 28px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(title, cx, 138);
+
+      ctx.font = '16px sans-serif';
+      ctx.fillStyle = '#e8dcc8';
+      ctx.fillText(subtitle, cx, 172);
+
+      ctx.font = 'bold 14px monospace';
+      ctx.fillStyle = accentColor;
+      ctx.fillText('STEREO · 33⅓ / 45 RPM', cx, 365);
+      ctx.fillText('SIDE A · HI-FI', cx, 392);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // =========================================================================
+    // 2. Scene, Camera, Renderer, Warm Desk Lamp Lighting
+    // =========================================================================
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x120d0a, 0.032);
+
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 6.2, 7.6);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.minDistance = 4.2;
+    controls.maxDistance = 14;
+    controls.maxPolarAngle = Math.PI * 0.47;
+    controls.target.set(0, 0.4, 0);
+
+    // Warm ambient & desk lamp lighting
+    const ambientLight = new THREE.AmbientLight(0xffe4c4, 0.42);
+    scene.add(ambientLight);
+
+    const deskLamp = new THREE.SpotLight(0xffb86c, 48, 22, Math.PI * 0.34, 0.55, 1.4);
+    deskLamp.position.set(-4.5, 6.8, 3.8);
+    deskLamp.castShadow = true;
+    deskLamp.shadow.mapSize.set(2048, 2048);
+    deskLamp.shadow.bias = -0.0004;
+    scene.add(deskLamp);
+
+    const rimLight = new THREE.PointLight(0x7aa2f7, 8, 18);
+    rimLight.position.set(5.5, 3.5, -4.5);
+    scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight(0xffd2a1, 0.65);
+    fillLight.position.set(3, 5, 4);
+    scene.add(fillLight);
+
+    // Desk surface
+    const deskGeo = new THREE.PlaneGeometry(40, 40);
+    const deskMat = new THREE.MeshStandardMaterial({ color: 0x1a1411, roughness: 0.85, metalness: 0.05 });
+    const desk = new THREE.Mesh(deskGeo, deskMat);
+    desk.rotation.x = -Math.PI / 2;
+    desk.position.y = -0.45;
+    desk.receiveShadow = true;
+    scene.add(desk);
+
+    // =========================================================================
+    // 3. Turntable Hardware Group
+    // =========================================================================
+    const turntable = new THREE.Group();
+    scene.add(turntable);
+
+    // 3.1 Walnut Wood Plinth
+    const walnutTex = createWalnutTexture();
+    const plinthMat = new THREE.MeshStandardMaterial({
+      map: walnutTex,
+      roughness: 0.42,
+      metalness: 0.08
+    });
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.62, 4.4), plinthMat);
+    plinth.position.y = 0;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    turntable.add(plinth);
+
+    // Brushed metal top trim plate
+    const brushedTex = createBrushedMetalTexture();
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0x262628,
+      roughness: 0.35,
+      metalness: 0.78
+    });
+    const topPlate = new THREE.Mesh(new THREE.BoxGeometry(5.32, 0.04, 4.12), trimMat);
+    topPlate.position.y = 0.32;
+    topPlate.receiveShadow = true;
+    turntable.add(topPlate);
+
+    // 3.2 Metal Isolation Feet (4x)
+    const footMat = new THREE.MeshStandardMaterial({ color: 0xc0c4cc, roughness: 0.25, metalness: 0.9 });
+    const footPositions = [
+      [-2.35, -0.38, -1.75],
+      [2.35, -0.38, -1.75],
+      [-2.35, -0.38, 1.75],
+      [2.35, -0.38, 1.75]
+    ];
+    footPositions.forEach(([x, y, z]) => {
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.16, 24), footMat);
+      foot.position.set(x, y, z);
+      foot.castShadow = true;
+      turntable.add(foot);
+    });
+
+    // 3.3 Brushed Aluminum Platter + Stroboscopic Dots
+    const platterGroup = new THREE.Group();
+    platterGroup.position.set(-0.45, 0.42, 0);
+    turntable.add(platterGroup);
+
+    const platterMat = new THREE.MeshStandardMaterial({
+      map: brushedTex,
+      color: 0xd8dce2,
+      roughness: 0.24,
+      metalness: 0.88
+    });
+    const platter = new THREE.Mesh(new THREE.CylinderGeometry(1.78, 1.82, 0.14, 64), platterMat);
+    platter.castShadow = true;
+    platter.receiveShadow = true;
+    platterGroup.add(platter);
+
+    // Stroboscopic dots around platter rim
+    const strobeGeo = new THREE.BoxGeometry(0.035, 0.025, 0.015);
+    const strobeMat = new THREE.MeshStandardMaterial({ color: 0xffb347, emissive: 0x331a00, roughness: 0.3, metalness: 0.8 });
+    const strobeCount = 72;
+    for (let i = 0; i < strobeCount; i++) {
+      const angle = (i / strobeCount) * Math.PI * 2;
+      const dot = new THREE.Mesh(strobeGeo, strobeMat);
+      dot.position.set(Math.cos(angle) * 1.805, 0, Math.sin(angle) * 1.805);
+      dot.rotation.y = -angle;
+      platterGroup.add(dot);
+    }
+
+    // Rubber mat
+    const matMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.68, 1.68, 0.02, 64),
+      new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.9, metalness: 0.05 })
+    );
+    matMesh.position.y = 0.08;
+    matMesh.receiveShadow = true;
+    platterGroup.add(matMesh);
+
+    // Center spindle
+    const spindle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.032, 0.22, 16),
+      footMat
+    );
+    spindle.position.y = 0.16;
+    platterGroup.add(spindle);
+
+    // 3.4 Vinyl Record (Grooves + Label)
+    const vinylGroup = new THREE.Group();
+    vinylGroup.position.y = 0.105;
+    platterGroup.add(vinylGroup);
+
+    const { normalMap: grooveNormalMap, roughnessMap: grooveRoughnessMap } = createVinylGrooveMaps();
+    const vinylMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0d0d0f,
+      roughness: 0.22,
+      roughnessMap: grooveRoughnessMap,
+      normalMap: grooveNormalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      metalness: 0.12,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14
+    });
+
+    const vinylDisc = new THREE.Mesh(new THREE.CylinderGeometry(1.64, 1.64, 0.018, 64), vinylMat);
+    vinylDisc.castShadow = true;
+    vinylDisc.receiveShadow = true;
+    vinylGroup.add(vinylDisc);
+
+    const labelMat = new THREE.MeshStandardMaterial({
+      map: createVinylLabelTexture('MIDNIGHT LO-FI', 'JAZZ SESSIONS VOL. I', '#d4a359', '#1e2b38'),
+      roughness: 0.72,
+      metalness: 0.05
+    });
+    const labelMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.54, 0.02, 48), labelMat);
+    labelMesh.position.y = 0.001;
+    vinylGroup.add(labelMesh);
+
+    // 3.5 S-Shaped Tonearm Assembly
+    const tonearmBase = new THREE.Group();
+    tonearmBase.position.set(1.95, 0.36, -1.25);
+    turntable.add(tonearmBase);
+
+    const baseCylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.14, 32), trimMat);
+    baseCylinder.castShadow = true;
+    tonearmBase.add(baseCylinder);
+
+    // Gimbal pivot (Y-axis yaw)
+    const tonearmYaw = new THREE.Group();
+    tonearmYaw.position.y = 0.16;
+    tonearmBase.add(tonearmYaw);
+
+    const gimbalRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.03, 12, 24), footMat);
+    gimbalRing.rotation.y = Math.PI / 2;
+    tonearmYaw.add(gimbalRing);
+
+    // Pitch pivot (X-axis lift/lower)
+    const tonearmPitch = new THREE.Group();
+    tonearmYaw.add(tonearmPitch);
+
+    // Counterweight
+    const counterweight = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.22, 24), footMat);
+    counterweight.rotation.x = Math.PI / 2;
+    counterweight.position.set(0, 0.02, -0.32);
+    counterweight.castShadow = true;
+    tonearmPitch.add(counterweight);
+
+    // S-shaped arm tube
+    const sCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.02, -0.22),
+      new THREE.Vector3(0, 0.02, 0.45),
+      new THREE.Vector3(-0.14, 0.02, 1.05),
+      new THREE.Vector3(-0.34, 0.01, 1.68),
+      new THREE.Vector3(-0.46, 0.0, 2.05)
+    ]);
+    const armTube = new THREE.Mesh(new THREE.TubeGeometry(sCurve, 32, 0.024, 12, false), footMat);
+    armTube.castShadow = true;
+    tonearmPitch.add(armTube);
+
+    // Headshell + Cartridge + Stylus
+    const headshell = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.045, 0.28), trimMat);
+    headshell.position.set(-0.50, -0.01, 2.16);
+    headshell.rotation.y = 0.34;
+    headshell.castShadow = true;
+    tonearmPitch.add(headshell);
+
+    const cartridge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.09, 0.06, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0xb8860b, roughness: 0.3, metalness: 0.8 })
+    );
+    cartridge.position.set(-0.51, -0.05, 2.19);
+    cartridge.rotation.y = 0.34;
+    tonearmPitch.add(cartridge);
+
+    // Tonearm rest post
+    const restPost = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.26, 12), trimMat);
+    restPost.position.set(1.95, 0.46, -0.15);
+    turntable.add(restPost);
+
+    // =========================================================================
+    // 4. Web Audio API Engine (Lo-Fi Jazz Chords + Vinyl Crackle + Local Audio)
+    // =========================================================================
+    class TurntableAudioEngine {
+      constructor() {
+        this.ctx = null;
+        this.masterGain = null;
+        this.musicGain = null;
+        this.crackleGain = null;
+        this.crackleSource = null;
+        this.crackleEnabled = true;
+        this.crackleLevel = 0.28;
+        this.volume = 0.72;
+        this.rpm = 33.33; // 33.33 or 45
+        this.isPlaying = false;
+        this.currentTrackIndex = 0; // 0: Midnight Lo-Fi, 1: Rainy Cafe, 2: Local File
+        this.localBuffer = null;
+        this.localSource = null;
+        this.localFileName = '';
+        this.localStartTime = 0;
+        this.localPauseOffset = 0;
+        this.lofiTimer = null;
+        this.lofiStep = 0;
+        this.lofiElapsed = 0;
+        this.lofiDuration = 64; // 64s loop for tonearm progress
+
+        // Two distinct warm Lo-Fi jazz chord progressions (in Hz)
+        this.tracks = [
+          {
+            name: 'Midnight Lo-Fi (Dm9 - G13 - Cmaj9 - A7alt)',
+            tempoMs: 1800,
+            chords: [
+              [146.83, 174.61, 220.00, 261.63, 329.63], // Dm9
+              [196.00, 246.94, 293.66, 329.63, 440.00], // G13
+              [130.81, 164.81, 196.00, 246.94, 293.66], // Cmaj9
+              [110.00, 138.59, 174.61, 196.00, 261.63]  // A7alt
+            ]
+          },
+          {
+            name: 'Rainy Cafe (Fmaj9 - Em7 - Dm9 - Cmaj7)',
+            tempoMs: 2000,
+            chords: [
+              [174.61, 220.00, 261.63, 329.63, 392.00], // Fmaj9
+              [164.81, 196.00, 246.94, 293.66, 392.00], // Em7
+              [146.83, 174.61, 220.00, 261.63, 329.63], // Dm9
+              [130.81, 164.81, 196.00, 246.94, 329.63]  // Cmaj7
+            ]
+          }
+        ];
+      }
+
+      init() {
+        if (this.ctx) return;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AudioCtx();
+
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.volume;
+        this.masterGain.connect(this.ctx.destination);
+
+        // Warm low-pass filter for vintage speaker feel
+        this.warmFilter = this.ctx.createBiquadFilter();
+        this.warmFilter.type = 'lowpass';
+        this.warmFilter.frequency.value = 3400;
+        this.warmFilter.Q.value = 0.7;
+        this.warmFilter.connect(this.masterGain);
+
+        this.musicGain = this.ctx.createGain();
+        this.musicGain.gain.value = 0.85;
+        this.musicGain.connect(this.warmFilter);
+
+        this.crackleGain = this.ctx.createGain();
+        this.crackleGain.gain.value = this.crackleEnabled ? this.crackleLevel : 0;
+        this.crackleGain.connect(this.masterGain);
+      }
+
+      getSpeedRatio() {
+        return this.rpm === 45 ? 45 / 33.33 : 1.0;
+      }
+
+      setVolume(val) {
+        this.volume = Math.max(0, Math.min(1, val));
+        if (this.masterGain && this.ctx) {
+          this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.03);
+        }
+      }
+
+      setCrackleEnabled(enabled) {
+        this.crackleEnabled = enabled;
+        if (this.crackleGain && this.ctx) {
+          this.crackleGain.gain.setTargetAtTime(enabled ? this.crackleLevel : 0, this.ctx.currentTime, 0.05);
+        }
+      }
+
+      setCrackleLevel(val) {
+        this.crackleLevel = Math.max(0, Math.min(1, val));
+        if (this.crackleGain && this.ctx && this.crackleEnabled) {
+          this.crackleGain.gain.setTargetAtTime(this.crackleLevel, this.ctx.currentTime, 0.04);
+        }
+      }
+
+      setRPM(rpm) {
+        this.rpm = rpm;
+        if (this.localSource && this.isPlaying) {
+          this.localSource.playbackRate.setTargetAtTime(this.getSpeedRatio(), this.ctx.currentTime, 0.05);
+        }
+        if (this.isPlaying && this.currentTrackIndex < 2) {
+          this.restartLofiLoop();
+        }
+      }
+
+      startCrackle() {
+        if (!this.ctx || this.crackleSource) return;
+        const bufferSize = this.ctx.sampleRate * 3;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+
+        let lastOut = 0;
+        for (let i = 0; i < bufferSize; i++) {
+          const white = Math.random() * 2 - 1;
+          // Warm pink-ish/brown-ish hiss
+          lastOut = (lastOut + 0.04 * white) / 1.04;
+          let sample = lastOut * 1.4;
+          // Occasional vinyl dust pops/crackles
+          if (Math.random() < 0.0018) {
+            sample += (Math.random() * 2 - 1) * 0.65;
+          }
+          data[i] = sample;
+        }
+
+        const src = this.ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+
+        const bandpass = this.ctx.createBiquadFilter();
+        bandpass.type = 'bandpass';
+        bandpass.frequency.value = 1800;
+        bandpass.Q.value = 0.6;
+
+        src.connect(bandpass);
+        bandpass.connect(this.crackleGain);
+        src.start();
+        this.crackleSource = src;
+      }
+
+      stopCrackle() {
+        if (this.crackleSource) {
+          try { this.crackleSource.stop(); } catch (e) {}
+          this.crackleSource.disconnect();
+          this.crackleSource = null;
+        }
+      }
+
+      playLofiChord(freqs) {
+        if (!this.ctx || !this.isPlaying) return;
+        const now = this.ctx.currentTime;
+        const ratio = this.getSpeedRatio();
+        const dur = (this.tracks[this.currentTrackIndex].tempoMs / 1000) / ratio;
+
+        freqs.forEach((f, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = idx === 0 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(f * ratio, now);
+          // Subtle tape wow/flutter
+          osc.detune.setValueAtTime((Math.random() - 0.5) * 8, now);
+
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(0.085 / freqs.length, now + 0.08);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.95);
+
+          osc.connect(gain);
+          gain.connect(this.musicGain);
+          osc.start(now);
+          osc.stop(now + dur);
+        });
+      }
+
+      restartLofiLoop() {
+        if (this.lofiTimer) clearInterval(this.lofiTimer);
+        const track = this.tracks[this.currentTrackIndex];
+        const interval = track.tempoMs / this.getSpeedRatio();
+        this.playLofiChord(track.chords[this.lofiStep % track.chords.length]);
+        this.lofiStep++;
+        this.lofiTimer = setInterval(() => {
+          if (!this.isPlaying) return;
+          this.playLofiChord(track.chords[this.lofiStep % track.chords.length]);
+          this.lofiStep++;
+          this.lofiElapsed = (this.lofiElapsed + interval / 1000) % this.lofiDuration;
+        }, interval);
+      }
+
+      async loadLocalFile(file) {
+        this.init();
+        const arrayBuffer = await file.arrayBuffer();
+        this.localBuffer = await this.ctx.decodeAudioData(arrayBuffer);
+        this.localFileName = file.name;
+        this.localPauseOffset = 0;
+        this.currentTrackIndex = 2;
+        if (this.isPlaying) {
+          this.stopMusicOnly();
+          this.startMusicOnly();
+        }
+      }
+
+      startMusicOnly() {
+        if (!this.ctx) this.init();
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        this.startCrackle();
+
+        if (this.currentTrackIndex === 2 && this.localBuffer) {
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.localBuffer;
+          src.playbackRate.value = this.getSpeedRatio();
+          src.connect(this.musicGain);
+          src.onended = () => {
+            if (this.isPlaying && this.currentTrackIndex === 2) {
+              this.localPauseOffset = 0;
+              if (this.onTrackEnded) this.onTrackEnded();
+            }
+          };
+          this.localStartTime = this.ctx.currentTime;
+          src.start(0, this.localPauseOffset % this.localBuffer.duration);
+          this.localSource = src;
+        } else {
+          this.restartLofiLoop();
+        }
+      }
+
+      stopMusicOnly() {
+        if (this.lofiTimer) {
+          clearInterval(this.lofiTimer);
+          this.lofiTimer = null;
+        }
+        if (this.localSource) {
+          try {
+            this.localSource.onended = null;
+            this.localSource.stop();
+          } catch (e) {}
+          const elapsed = (this.ctx.currentTime - this.localStartTime) * this.getSpeedRatio();
+          this.localPauseOffset += elapsed;
+          this.localSource.disconnect();
+          this.localSource = null;
+        }
+        this.stopCrackle();
+      }
+
+      play() {
+        if (this.isPlaying) return;
+        this.isPlaying = true;
+        this.startMusicOnly();
+      }
+
+      pause() {
+        if (!this.isPlaying) return;
+        this.isPlaying = false;
+        this.stopMusicOnly();
+      }
+
+      selectTrack(index) {
+        const wasPlaying = this.isPlaying;
+        if (wasPlaying) this.stopMusicOnly();
+        this.currentTrackIndex = index;
+        this.lofiStep = 0;
+        this.lofiElapsed = 0;
+        this.localPauseOffset = 0;
+        if (wasPlaying) this.startMusicOnly();
+      }
+
+      getProgress() {
+        if (this.currentTrackIndex === 2 && this.localBuffer) {
+          let pos = this.localPauseOffset;
+          if (this.isPlaying && this.localSource) {
+            pos += (this.ctx.currentTime - this.localStartTime) * this.getSpeedRatio();
+          }
+          return Math.min(1, pos / this.localBuffer.duration);
+        }
+        return (this.lofiElapsed % this.lofiDuration) / this.lofiDuration;
+      }
+    }
+
+    const audioEngine = new TurntableAudioEngine();
+
+    // =========================================================================
+    // 5. Physical 3D Interactive Controls (Power/Play Lever, RPM Switch, Volume Knob)
+    // =========================================================================
+    const interactiveMeshes = [];
+
+    // Power / Play Toggle Lever (front-left)
+    const leverBase = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.06, 20), trimMat);
+    leverBase.position.set(-2.15, 0.35, 1.55);
+    turntable.add(leverBase);
+
+    const playLeverPivot = new THREE.Group();
+    playLeverPivot.position.set(-2.15, 0.38, 1.55);
+    turntable.add(playLeverPivot);
+
+    const playLeverStem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.22, 12), footMat);
+    playLeverStem.position.y = 0.11;
+    playLeverStem.userData = { action: 'togglePlay' };
+    playLeverPivot.add(playLeverStem);
+    interactiveMeshes.push(playLeverStem);
+
+    const playLeverTip = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 16), footMat);
+    playLeverTip.position.y = 0.22;
+    playLeverTip.userData = { action: 'togglePlay' };
+    playLeverPivot.add(playLeverTip);
+    interactiveMeshes.push(playLeverTip);
+
+    // Power LED
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: 0xff9933,
+      emissive: 0x220800,
+      emissiveIntensity: 0.3
+    });
+    const powerLed = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 12), ledMat);
+    powerLed.position.set(-1.85, 0.35, 1.55);
+    turntable.add(powerLed);
+
+    // 33⅓ / 45 RPM Speed Switch (front-right-inner)
+    const rpmSwitchBase = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.26), trimMat);
+    rpmSwitchBase.position.set(1.55, 0.35, 1.55);
+    turntable.add(rpmSwitchBase);
+
+    const rpmLeverPivot = new THREE.Group();
+    rpmLeverPivot.position.set(1.55, 0.38, 1.55);
+    turntable.add(rpmLeverPivot);
+
+    const rpmLever = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.06), footMat);
+    rpmLever.position.y = 0.08;
+    rpmLever.userData = { action: 'toggleRPM' };
+    rpmLeverPivot.add(rpmLever);
+    interactiveMeshes.push(rpmLever);
+
+    // Rotary Volume Potentiometer Knob (front-right)
+    const volumeKnobGroup = new THREE.Group();
+    volumeKnobGroup.position.set(2.15, 0.38, 1.55);
+    turntable.add(volumeKnobGroup);
+
+    const volumeKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.16, 28), footMat);
+    volumeKnob.castShadow = true;
+    volumeKnob.userData = { action: 'volumeKnob' };
+    volumeKnobGroup.add(volumeKnob);
+    interactiveMeshes.push(volumeKnob);
+
+    const knobMarker = new THREE.Mesh(
+      new THREE.BoxGeometry(0.025, 0.02, 0.12),
+      new THREE.MeshStandardMaterial({ color: 0x111111 })
+    );
+    knobMarker.position.set(0, 0.085, 0.08);
+    volumeKnobGroup.add(knobMarker);
+
+    // =========================================================================
+    // 6. Vinyl Variants (Classic Black / Amber Translucent / Cream White)
+    // =========================================================================
+    const vinylVariants = [
+      {
+        name: 'Classic Black',
+        color: 0x0d0d0f,
+        transparent: false,
+        opacity: 1.0,
+        transmission: 0.0,
+        title: 'MIDNIGHT LO-FI',
+        subtitle: 'JAZZ SESSIONS VOL. I',
+        accent: '#d4a359',
+        bg: '#1e2b38'
+      },
+      {
+        name: 'Amber Translucent',
+        color: 0xc85a17,
+        transparent: true,
+        opacity: 0.86,
+        transmission: 0.35,
+        title: 'AMBER SUNSET',
+        subtitle: 'WARM ANALOG TAPE',
+        accent: '#ffe4b5',
+        bg: '#4a1c0a'
+      },
+      {
+        name: 'Cream White',
+        color: 0xf2ead3,
+        transparent: false,
+        opacity: 1.0,
+        transmission: 0.0,
+        title: 'SUNDAY MORNING',
+        subtitle: 'ACOUSTIC & COFFEE',
+        accent: '#5c4033',
+        bg: '#d9c7a3'
+      }
+    ];
+
+    function applyVinylVariant(idx) {
+      const v = vinylVariants[idx];
+      vinylMat.color.setHex(v.color);
+      vinylMat.transparent = v.transparent;
+      vinylMat.opacity = v.opacity;
+      vinylMat.transmission = v.transmission;
+      vinylMat.needsUpdate = true;
+
+      if (labelMat.map) labelMat.map.dispose();
+      labelMat.map = createVinylLabelTexture(v.title, v.subtitle, v.accent, v.bg);
+      labelMat.needsUpdate = true;
+
+      document.querySelectorAll('.vinyl-var').forEach((btn, i) => {
+        btn.classList.toggle('active', i === idx);
+      });
+    }
+
+    // =========================================================================
+    // 7. UI & Raycaster Interaction Wiring
+    // =========================================================================
+    const btnPlay = document.getElementById('btn-play');
+    const btnRpm = document.getElementById('btn-rpm');
+    const trackSelect = document.getElementById('track-select');
+    const btnImport = document.getElementById('btn-import');
+    const fileInput = document.getElementById('file-input');
+    const btnCrackle = document.getElementById('btn-crackle');
+    const crackleSlider = document.getElementById('crackle-slider');
+    const volumeSlider = document.getElementById('volume-slider');
+
+    function syncUI() {
+      btnPlay.textContent = audioEngine.isPlaying ? '⏸ 暂停' : '▶ 播放';
+      btnPlay.classList.toggle('active', audioEngine.isPlaying);
+      btnRpm.textContent = audioEngine.rpm === 45 ? '45 RPM' : '33⅓ RPM';
+      btnRpm.classList.toggle('active', audioEngine.rpm === 45);
+      ledMat.emissiveIntensity = audioEngine.isPlaying ? 2.2 : 0.25;
+      ledMat.emissive.setHex(audioEngine.isPlaying ? 0xff8c00 : 0x220800);
+    }
+
+    function togglePlay() {
+      if (audioEngine.isPlaying) audioEngine.pause();
+      else audioEngine.play();
+      syncUI();
+    }
+
+    function toggleRPM() {
+      audioEngine.setRPM(audioEngine.rpm === 33.33 ? 45 : 33.33);
+      syncUI();
+    }
+
+    audioEngine.onTrackEnded = () => {
+      audioEngine.pause();
+      syncUI();
+    };
+
+    btnPlay.addEventListener('click', togglePlay);
+    btnRpm.addEventListener('click', toggleRPM);
+
+    trackSelect.addEventListener('change', (e) => {
+      audioEngine.selectTrack(parseInt(e.target.value, 10));
+    });
+
+    btnImport.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      await audioEngine.loadLocalFile(file);
+      let opt = trackSelect.querySelector('option[value="2"]');
+      if (!opt) {
+        opt = document.createElement('option');
+        opt.value = '2';
+        trackSelect.appendChild(opt);
+      }
+      opt.textContent = `本地: ${file.name.slice(0, 22)}`;
+      trackSelect.value = '2';
+      if (!audioEngine.isPlaying) togglePlay();
+    });
+
+    btnCrackle.addEventListener('click', () => {
+      const next = !audioEngine.crackleEnabled;
+      audioEngine.setCrackleEnabled(next);
+      btnCrackle.textContent = next ? '底噪: 开' : '底噪: 关';
+      btnCrackle.classList.toggle('active', next);
+    });
+
+    crackleSlider.addEventListener('input', (e) => {
+      audioEngine.setCrackleLevel(parseFloat(e.target.value));
+    });
+
+    volumeSlider.addEventListener('input', (e) => {
+      audioEngine.setVolume(parseFloat(e.target.value));
+    });
+
+    document.querySelectorAll('.vinyl-var').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyVinylVariant(parseInt(btn.dataset.variant, 10));
+      });
+    });
+
+    // Raycaster for 3D physical controls
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let pointerDownPos = { x: 0, y: 0 };
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    });
+
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      const dx = e.clientX - pointerDownPos.x;
+      const dy = e.clientY - pointerDownPos.y;
+      if (Math.hypot(dx, dy) > 6) return; // Ignore orbit drags
+
+      pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interactiveMeshes, false);
+      if (hits.length === 0) return;
+
+      const action = hits[0].object.userData.action;
+      if (action === 'togglePlay') togglePlay();
+      else if (action === 'toggleRPM') toggleRPM();
+      else if (action === 'volumeKnob') {
+        const nextVol = audioEngine.volume >= 0.95 ? 0.25 : Math.min(1, audioEngine.volume + 0.25);
+        audioEngine.setVolume(nextVol);
+        volumeSlider.value = nextVol.toFixed(2);
+      }
+    });
+
+    // =========================================================================
+    // 8. Render Loop, Platter Spin & Tonearm Kinematics
+    // =========================================================================
+    const clock = new THREE.Clock();
+    let currentYaw = 0;
+    let currentPitch = 0.08;
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      // Platter & vinyl rotation
+      if (audioEngine.isPlaying) {
+        const radPerSec = (audioEngine.rpm * Math.PI * 2) / 60;
+        platterGroup.rotation.y -= radPerSec * dt;
+      }
+
+      // Tonearm kinematics: lift -> swing -> drop -> track inward
+      const progress = audioEngine.getProgress();
+      const targetYaw = audioEngine.isPlaying ? (0.42 + progress * 0.24) : 0;
+      const yawReady = Math.abs(currentYaw - 0.42) < 0.28;
+      const targetPitch = audioEngine.isPlaying ? (yawReady ? -0.025 : 0.08) : 0.08;
+
+      currentYaw += (targetYaw - currentYaw) * Math.min(1, dt * 4.5);
+      currentPitch += (targetPitch - currentPitch) * Math.min(1, dt * 6.0);
+      tonearmYaw.rotation.y = currentYaw;
+      tonearmPitch.rotation.x = currentPitch;
+
+      // Physical lever & knob animations
+      const targetPlayLever = audioEngine.isPlaying ? -0.35 : 0.35;
+      playLeverPivot.rotation.x += (targetPlayLever - playLeverPivot.rotation.x) * Math.min(1, dt * 10);
+
+      const targetRpmLever = audioEngine.rpm === 45 ? -0.35 : 0.35;
+      rpmLeverPivot.rotation.x += (targetRpmLever - rpmLeverPivot.rotation.x) * Math.min(1, dt * 10);
+
+      const targetKnobRot = -2.2 + audioEngine.volume * 4.4;
+      volumeKnobGroup.rotation.y += (targetKnobRot - volumeKnobGroup.rotation.y) * Math.min(1, dt * 10);
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    syncUI();
+    animate();
+  </script>
+</body>
+</html>

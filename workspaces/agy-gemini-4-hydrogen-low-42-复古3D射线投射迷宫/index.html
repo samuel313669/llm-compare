@@ -1,0 +1,1008 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RETRO MAZE 3D - DDA Raycaster</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #070709;
+      color: #e5e7eb;
+      font-family: "Courier New", Courier, monospace;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: crosshair;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="screen" width="640" height="360"></canvas>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.getElementById("screen");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const W = canvas.width;
+      const H = canvas.height;
+      const HALF_H = H >> 1;
+      const TEX_SIZE = 64;
+
+      // 1 = Brick, 2 = Stone, 3 = Tech/Metal, 4 = Exit Door
+      const MAP = [
+        [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+        [2,0,0,0,0,0,1,0,0,0,0,0,0,0,0,2],
+        [2,0,1,1,0,0,1,0,3,3,0,1,1,1,0,2],
+        [2,0,1,0,0,0,0,0,3,0,0,0,0,1,0,2],
+        [2,0,1,0,1,1,0,0,0,0,1,1,0,1,0,2],
+        [2,0,0,0,1,0,0,3,3,0,1,0,0,0,0,2],
+        [2,2,2,0,1,0,0,0,0,0,1,0,2,2,0,2],
+        [2,0,0,0,0,0,1,0,0,1,1,0,2,0,0,2],
+        [2,0,3,3,0,0,1,0,0,0,0,0,0,0,0,2],
+        [2,0,3,0,0,0,0,0,2,2,0,3,3,3,0,2],
+        [2,0,0,0,1,1,0,0,2,0,0,0,0,3,0,2],
+        [2,1,1,0,1,0,0,0,2,0,1,1,0,3,0,2],
+        [2,0,0,0,0,0,2,0,0,0,1,0,0,0,0,2],
+        [2,0,2,2,2,0,2,0,3,0,0,0,1,1,0,2],
+        [2,0,0,0,0,0,0,0,3,0,0,0,0,0,4,2],
+        [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]
+      ];
+      const MAP_W = MAP[0].length;
+      const MAP_H = MAP.length;
+
+      // Procedural pixel textures (64x64 RGBA Uint8ClampedArray)
+      function createTextures() {
+        const textures = {};
+
+        // 1: Red Brick
+        const brick = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
+        // 2: Grey Stone
+        const stone = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
+        // 3: Tech Metal
+        const tech = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
+        // 4: Exit Door
+        const exit = new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4);
+
+        for (let y = 0; y < TEX_SIZE; y++) {
+          for (let x = 0; x < TEX_SIZE; x++) {
+            const idx = (y * TEX_SIZE + x) * 4;
+            const noise = ((x * 37 + y * 17) ^ (x * y)) & 15;
+
+            // Brick
+            const brickRow = (y >> 4);
+            const brickOffset = (brickRow & 1) ? 16 : 0;
+            const bx = (x + brickOffset) & 31;
+            const by = y & 15;
+            if (by === 0 || bx === 0) {
+              brick[idx] = 150; brick[idx + 1] = 140; brick[idx + 2] = 130;
+            } else {
+              brick[idx] = 145 + noise * 2;
+              brick[idx + 1] = 45 + noise;
+              brick[idx + 2] = 35 + noise;
+            }
+            brick[idx + 3] = 255;
+
+            // Stone
+            const blockX = x & 31;
+            const blockY = y & 31;
+            if (blockX === 0 || blockY === 0) {
+              stone[idx] = 55; stone[idx + 1] = 60; stone[idx + 2] = 68;
+            } else {
+              const s = 92 + noise * 2;
+              stone[idx] = s; stone[idx + 1] = s + 4; stone[idx + 2] = s + 10;
+            }
+            stone[idx + 3] = 255;
+
+            // Tech Metal
+            const border = (x < 4 || x > 59 || y < 4 || y > 59);
+            const stripe = ((x + y) & 15) < 3;
+            if (border) {
+              tech[idx] = 45; tech[idx + 1] = 55; tech[idx + 2] = 70;
+            } else if (x > 20 && x < 44 && y > 20 && y < 44) {
+              tech[idx] = 30; tech[idx + 1] = 160 + noise * 3; tech[idx + 2] = 190;
+            } else {
+              const t = stripe ? 70 : 90;
+              tech[idx] = t; tech[idx + 1] = t + 10; tech[idx + 2] = t + 20;
+            }
+            tech[idx + 3] = 255;
+
+            // Exit Door
+            const frame = (x < 6 || x > 57 || y < 6);
+            if (frame) {
+              exit[idx] = 180; exit[idx + 1] = 140; exit[idx + 2] = 30;
+            } else if (x > 22 && x < 42 && y > 18 && y < 46) {
+              exit[idx] = 40; exit[idx + 1] = 220 + noise * 2; exit[idx + 2] = 90;
+            } else {
+              exit[idx] = 60; exit[idx + 1] = 75; exit[idx + 2] = 65;
+            }
+            exit[idx + 3] = 255;
+          }
+        }
+
+        textures[1] = brick;
+        textures[2] = stone;
+        textures[3] = tech;
+        textures[4] = exit;
+        return textures;
+      }
+
+      const TEXTURES = createTextures();
+      const frameBuffer = ctx.createImageData(W, H);
+      const buf = frameBuffer.data;
+      const zBuffer = new Float32Array(W);
+
+      const player = {
+        x: 1.5,
+        y: 1.5,
+        dirX: 1,
+        dirY: 0,
+        planeX: 0,
+        planeY: 0.66,
+        moveSpeed: 3.4,
+        rotSpeed: 2.4,
+        radius: 0.22,
+        hp: 100,
+        maxHp: 100,
+        ammo: 24,
+        score: 0,
+        kills: 0,
+        bobPhase: 0,
+        hurtTimer: 0
+      };
+
+      const gameState = {
+        mode: "start", // "start" | "playing" | "gameover" | "victory"
+        muzzleTimer: 0,
+        fireCooldown: 0,
+        recoil: 0
+      };
+
+      // Web Audio API Retro Synthesizer
+      let audioCtx = null;
+      function ensureAudio() {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+      }
+
+      function playSound(type) {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+
+        if (type === "shoot") {
+          // Noise burst + low punch
+          const bufferSize = audioCtx.sampleRate * 0.12;
+          const noiseBuf = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+          const data = noiseBuf.getChannelData(0);
+          for (let i = 0; i < bufferSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.3));
+          }
+          const noise = audioCtx.createBufferSource();
+          noise.buffer = noiseBuf;
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = "bandpass";
+          filter.frequency.setValueAtTime(900, now);
+          const gain = audioCtx.createGain();
+          gain.gain.setValueAtTime(0.35, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+          noise.connect(filter).connect(gain).connect(audioCtx.destination);
+          noise.start(now);
+
+          const osc = audioCtx.createOscillator();
+          const oscGain = audioCtx.createGain();
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(160, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.1);
+          oscGain.gain.setValueAtTime(0.25, now);
+          oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+          osc.connect(oscGain).connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.1);
+        } else if (type === "hit" || type === "kill") {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "square";
+          osc.frequency.setValueAtTime(type === "kill" ? 280 : 420, now);
+          osc.frequency.exponentialRampToValueAtTime(type === "kill" ? 70 : 180, now + 0.14);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+          osc.connect(gain).connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.14);
+        } else if (type === "pickup") {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.setValueAtTime(780, now + 0.06);
+          gain.gain.setValueAtTime(0.16, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.16);
+          osc.connect(gain).connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.16);
+        } else if (type === "hurt") {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(140, now);
+          osc.frequency.exponentialRampToValueAtTime(55, now + 0.18);
+          gain.gain.setValueAtTime(0.24, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.18);
+          osc.connect(gain).connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        } else if (type === "victory") {
+          const notes = [440, 554, 659, 880];
+          notes.forEach((freq, i) => {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = "square";
+            osc.frequency.setValueAtTime(freq, now + i * 0.09);
+            gain.gain.setValueAtTime(0.14, now + i * 0.09);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + i * 0.09 + 0.18);
+            osc.connect(gain).connect(audioCtx.destination);
+            osc.start(now + i * 0.09);
+            osc.stop(now + i * 0.09 + 0.18);
+          });
+        }
+      }
+
+      // Procedural 32x32 Sprite Textures
+      const SPRITE_SIZE = 32;
+      function createSpriteTextures() {
+        const makeTex = (drawFn) => {
+          const c = document.createElement("canvas");
+          c.width = SPRITE_SIZE;
+          c.height = SPRITE_SIZE;
+          const g = c.getContext("2d");
+          drawFn(g);
+          return g.getImageData(0, 0, SPRITE_SIZE, SPRITE_SIZE).data;
+        };
+
+        const enemy = makeTex((g) => {
+          // Retro Cyber-Trooper
+          g.fillStyle = "#991b1b";
+          g.fillRect(9, 4, 14, 10); // Helmet
+          g.fillStyle = "#facc15";
+          g.fillRect(11, 8, 4, 2); // Visor L
+          g.fillRect(17, 8, 4, 2); // Visor R
+          g.fillStyle = "#dc2626";
+          g.fillRect(7, 14, 18, 10); // Torso
+          g.fillStyle = "#334155";
+          g.fillRect(10, 16, 12, 6); // Armor plate
+          g.fillStyle = "#7f1d1d";
+          g.fillRect(8, 24, 6, 7); // Leg L
+          g.fillRect(18, 24, 6, 7); // Leg R
+        });
+
+        const enemyHit = makeTex((g) => {
+          g.fillStyle = "#ffffff";
+          g.fillRect(9, 4, 14, 10);
+          g.fillRect(7, 14, 18, 10);
+          g.fillRect(8, 24, 6, 7);
+          g.fillRect(18, 24, 6, 7);
+        });
+
+        const medkit = makeTex((g) => {
+          g.fillStyle = "#e2e8f0";
+          g.fillRect(7, 12, 18, 14);
+          g.fillStyle = "#94a3b8";
+          g.fillRect(7, 12, 18, 2);
+          g.fillStyle = "#ef4444";
+          g.fillRect(14, 15, 4, 8);
+          g.fillRect(12, 17, 8, 4);
+        });
+
+        const ammo = makeTex((g) => {
+          g.fillStyle = "#3f6212";
+          g.fillRect(8, 14, 16, 12);
+          g.fillStyle = "#eab308";
+          g.fillRect(11, 16, 3, 7);
+          g.fillRect(15, 16, 3, 7);
+          g.fillRect(19, 16, 3, 7);
+        });
+
+        return { enemy, enemyHit, medkit, ammo };
+      }
+
+      const SPRITE_TEX = createSpriteTextures();
+
+      let entities = [];
+      function resetGame() {
+        player.x = 1.5;
+        player.y = 1.5;
+        player.dirX = 1;
+        player.dirY = 0;
+        player.planeX = 0;
+        player.planeY = 0.66;
+        player.hp = 100;
+        player.ammo = 24;
+        player.score = 0;
+        player.kills = 0;
+        player.bobPhase = 0;
+        player.hurtTimer = 0;
+        gameState.mode = "playing";
+        gameState.muzzleTimer = 0;
+        gameState.fireCooldown = 0;
+        gameState.recoil = 0;
+
+        entities = [
+          { type: "enemy", x: 5.5, y: 1.5, hp: 3, speed: 1.15, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "enemy", x: 7.5, y: 3.5, hp: 3, speed: 1.25, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "enemy", x: 3.5, y: 7.5, hp: 3, speed: 1.2, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "enemy", x: 9.5, y: 7.5, hp: 4, speed: 1.3, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "enemy", x: 5.5, y: 12.5, hp: 4, speed: 1.35, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "enemy", x: 11.5, y: 12.5, hp: 4, speed: 1.4, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "enemy", x: 13.5, y: 8.5, hp: 4, speed: 1.35, hitTimer: 0, atkCooldown: 0, alive: true },
+          { type: "medkit", x: 3.5, y: 3.5, alive: true },
+          { type: "medkit", x: 9.5, y: 10.5, alive: true },
+          { type: "ammo", x: 5.5, y: 5.5, alive: true },
+          { type: "ammo", x: 11.5, y: 3.5, alive: true },
+          { type: "ammo", x: 7.5, y: 14.5, alive: true }
+        ];
+      }
+      resetGame();
+      gameState.mode = "start";
+
+      const keys = {};
+      window.addEventListener("keydown", (e) => {
+        keys[e.code] = true;
+        if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
+          e.preventDefault();
+        }
+        if (e.code === "Space") {
+          ensureAudio();
+          if (gameState.mode === "start") {
+            resetGame();
+          } else if (gameState.mode === "playing") {
+            fireWeapon();
+          }
+        }
+        if (e.code === "KeyR" && (gameState.mode === "gameover" || gameState.mode === "victory")) {
+          ensureAudio();
+          resetGame();
+        }
+      });
+      window.addEventListener("keyup", (e) => {
+        keys[e.code] = false;
+      });
+
+      canvas.addEventListener("click", () => {
+        ensureAudio();
+        if (gameState.mode === "start" || gameState.mode === "gameover" || gameState.mode === "victory") {
+          resetGame();
+          canvas.requestPointerLock?.();
+          return;
+        }
+        if (document.pointerLockElement !== canvas) {
+          canvas.requestPointerLock?.();
+        }
+        fireWeapon();
+      });
+
+      document.addEventListener("mousemove", (e) => {
+        if (document.pointerLockElement === canvas) {
+          rotatePlayer(e.movementX * 0.0026);
+        }
+      });
+
+      function rotatePlayer(angle) {
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const oldDirX = player.dirX;
+        player.dirX = player.dirX * cos - player.dirY * sin;
+        player.dirY = oldDirX * sin + player.dirY * cos;
+        const oldPlaneX = player.planeX;
+        player.planeX = player.planeX * cos - player.planeY * sin;
+        player.planeY = oldPlaneX * sin + player.planeY * cos;
+      }
+
+      function isBlocked(x, y) {
+        const r = player.radius;
+        const checks = [
+          [x - r, y - r],
+          [x + r, y - r],
+          [x - r, y + r],
+          [x + r, y + r]
+        ];
+        for (let i = 0; i < 4; i++) {
+          const mx = checks[i][0] | 0;
+          const my = checks[i][1] | 0;
+          if (mx < 0 || mx >= MAP_W || my < 0 || my >= MAP_H) return true;
+          if (MAP[my][mx] > 0) return true;
+        }
+        return false;
+      }
+
+      function updatePlayer(dt) {
+        let moveForward = 0;
+        let moveStrafe = 0;
+        let turn = 0;
+
+        if (keys["KeyW"] || keys["ArrowUp"]) moveForward += 1;
+        if (keys["KeyS"] || keys["ArrowDown"]) moveForward -= 1;
+        if (keys["KeyD"]) moveStrafe += 1;
+        if (keys["KeyA"]) moveStrafe -= 1;
+        if (keys["ArrowLeft"] || keys["KeyQ"]) turn -= 1;
+        if (keys["ArrowRight"] || keys["KeyE"]) turn += 1;
+
+        if (turn !== 0) {
+          rotatePlayer(turn * player.rotSpeed * dt);
+        }
+
+        if (moveForward !== 0 || moveStrafe !== 0) {
+          // Strafe vector is perpendicular to dir (90 deg clockwise: -dirY, dirX)
+          let vx = player.dirX * moveForward - player.dirY * moveStrafe;
+          let vy = player.dirY * moveForward + player.dirX * moveStrafe;
+          const len = Math.hypot(vx, vy);
+          if (len > 0) {
+            vx = (vx / len) * player.moveSpeed * dt;
+            vy = (vy / len) * player.moveSpeed * dt;
+          }
+
+          // Wall-sliding collision: test X and Y independently
+          if (!isBlocked(player.x + vx, player.y)) {
+            player.x += vx;
+          }
+          if (!isBlocked(player.x, player.y + vy)) {
+            player.y += vy;
+          }
+          player.bobPhase += dt * 10;
+        }
+
+        // Check exit door proximity (cell 4 is at [14][14])
+        if (Math.hypot(player.x - 14.5, player.y - 14.5) < 1.15) {
+          gameState.mode = "victory";
+          playSound("victory");
+          if (document.pointerLockElement === canvas) {
+            document.exitPointerLock?.();
+          }
+        }
+      }
+
+      function fireWeapon() {
+        if (gameState.mode !== "playing" || gameState.fireCooldown > 0 || player.ammo <= 0) {
+          return;
+        }
+        player.ammo -= 1;
+        gameState.fireCooldown = 0.22;
+        gameState.muzzleTimer = 0.08;
+        gameState.recoil = 1.0;
+        playSound("shoot");
+
+        // Hitscan against enemies near center of screen & unoccluded by walls
+        const centerWallDist = zBuffer[W >> 1];
+        let bestTarget = null;
+        let bestDist = Infinity;
+
+        for (let i = 0; i < entities.length; i++) {
+          const ent = entities[i];
+          if (!ent.alive || ent.type !== "enemy") continue;
+
+          const dx = ent.x - player.x;
+          const dy = ent.y - player.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist >= centerWallDist || dist > 12) continue;
+
+          // Project onto camera plane to check if crosshair hits enemy
+          const invDet = 1.0 / (player.planeX * player.dirY - player.dirX * player.planeY);
+          const transformX = invDet * (player.dirY * dx - player.dirX * dy);
+          const transformY = invDet * (-player.planeY * dx + player.planeX * dy);
+
+          if (transformY > 0.1) {
+            const spriteScreenX = ((W >> 1) * (1 + transformX / transformY)) | 0;
+            const spriteWidth = Math.abs((H / transformY) | 0) * 0.45;
+            if (Math.abs(spriteScreenX - (W >> 1)) <= spriteWidth && dist < bestDist) {
+              bestDist = dist;
+              bestTarget = ent;
+            }
+          }
+        }
+
+        if (bestTarget) {
+          bestTarget.hp -= 1;
+          bestTarget.hitTimer = 0.12;
+          if (bestTarget.hp <= 0) {
+            bestTarget.alive = false;
+            player.kills += 1;
+            player.score += 100;
+            playSound("kill");
+          } else {
+            player.score += 25;
+            playSound("hit");
+          }
+        }
+      }
+
+      function updateEntities(dt) {
+        if (gameState.fireCooldown > 0) gameState.fireCooldown = Math.max(0, gameState.fireCooldown - dt);
+        if (gameState.muzzleTimer > 0) gameState.muzzleTimer = Math.max(0, gameState.muzzleTimer - dt);
+        if (gameState.recoil > 0) gameState.recoil = Math.max(0, gameState.recoil - dt * 5);
+        if (player.hurtTimer > 0) player.hurtTimer = Math.max(0, player.hurtTimer - dt);
+
+        for (let i = 0; i < entities.length; i++) {
+          const ent = entities[i];
+          if (!ent.alive) continue;
+
+          const dx = player.x - ent.x;
+          const dy = player.y - ent.y;
+          const dist = Math.hypot(dx, dy);
+
+          if (ent.type === "medkit") {
+            if (dist < 0.55 && player.hp < player.maxHp) {
+              player.hp = Math.min(player.maxHp, player.hp + 30);
+              ent.alive = false;
+              playSound("pickup");
+            }
+            continue;
+          }
+
+          if (ent.type === "ammo") {
+            if (dist < 0.55) {
+              player.ammo += 12;
+              ent.alive = false;
+              playSound("pickup");
+            }
+            continue;
+          }
+
+          if (ent.type === "enemy") {
+            if (ent.hitTimer > 0) ent.hitTimer = Math.max(0, ent.hitTimer - dt);
+            if (ent.atkCooldown > 0) ent.atkCooldown = Math.max(0, ent.atkCooldown - dt);
+
+            if (dist < 7.5 && dist > 0.65) {
+              const step = ent.speed * dt;
+              const nx = (dx / dist) * step;
+              const ny = (dy / dist) * step;
+              if (!isBlocked(ent.x + nx, ent.y)) ent.x += nx;
+              if (!isBlocked(ent.x, ent.y + ny)) ent.y += ny;
+            }
+
+            if (dist < 0.78 && ent.atkCooldown <= 0) {
+              ent.atkCooldown = 0.9;
+              player.hp = Math.max(0, player.hp - 12);
+              player.hurtTimer = 0.25;
+              playSound("hurt");
+              if (player.hp <= 0) {
+                gameState.mode = "gameover";
+                if (document.pointerLockElement === canvas) {
+                  document.exitPointerLock?.();
+                }
+              }
+            }
+          }
+        }
+      }
+
+      function renderSprites() {
+        const visible = [];
+        for (let i = 0; i < entities.length; i++) {
+          const ent = entities[i];
+          if (!ent.alive) continue;
+          const dx = ent.x - player.x;
+          const dy = ent.y - player.y;
+          visible.push({ ent, distSq: dx * dx + dy * dy });
+        }
+        visible.sort((a, b) => b.distSq - a.distSq);
+
+        const invDet = 1.0 / (player.planeX * player.dirY - player.dirX * player.planeY);
+
+        for (let i = 0; i < visible.length; i++) {
+          const ent = visible[i].ent;
+          const spriteX = ent.x - player.x;
+          const spriteY = ent.y - player.y;
+
+          const transformX = invDet * (player.dirY * spriteX - player.dirX * spriteY);
+          const transformY = invDet * (-player.planeY * spriteX + player.planeX * spriteY);
+
+          if (transformY <= 0.15) continue;
+
+          const spriteScreenX = ((W >> 1) * (1 + transformX / transformY)) | 0;
+          const spriteHeight = Math.abs((H / transformY) | 0);
+          const spriteWidth = spriteHeight;
+
+          let drawStartY = (-spriteHeight >> 1) + HALF_H;
+          if (drawStartY < 0) drawStartY = 0;
+          let drawEndY = (spriteHeight >> 1) + HALF_H;
+          if (drawEndY >= H) drawEndY = H - 1;
+
+          let drawStartX = (-spriteWidth >> 1) + spriteScreenX;
+          if (drawStartX < 0) drawStartX = 0;
+          let drawEndX = (spriteWidth >> 1) + spriteScreenX;
+          if (drawEndX >= W) drawEndX = W - 1;
+
+          const tex = ent.type === "enemy"
+            ? (ent.hitTimer > 0 ? SPRITE_TEX.enemyHit : SPRITE_TEX.enemy)
+            : ent.type === "medkit"
+            ? SPRITE_TEX.medkit
+            : SPRITE_TEX.ammo;
+
+          const fog = Math.max(0.18, Math.min(1.0, 1.0 - transformY / 13.0));
+
+          for (let stripe = drawStartX; stripe <= drawEndX; stripe++) {
+            // 1D Z-Buffer occlusion check
+            if (transformY >= zBuffer[stripe]) continue;
+
+            const texX = (((stripe - ((-spriteWidth >> 1) + spriteScreenX)) * SPRITE_SIZE / spriteWidth) | 0);
+            if (texX < 0 || texX >= SPRITE_SIZE) continue;
+
+            for (let y = drawStartY; y <= drawEndY; y++) {
+              const d = (y << 8) - (H << 7) + (spriteHeight << 7);
+              const texY = (((d * SPRITE_SIZE) / spriteHeight) >> 8);
+              if (texY < 0 || texY >= SPRITE_SIZE) continue;
+
+              const tIdx = (texY * SPRITE_SIZE + texX) * 4;
+              if (tex[tIdx + 3] < 128) continue;
+
+              const pIdx = (y * W + stripe) * 4;
+              buf[pIdx] = (tex[tIdx] * fog) | 0;
+              buf[pIdx + 1] = (tex[tIdx + 1] * fog) | 0;
+              buf[pIdx + 2] = (tex[tIdx + 2] * fog) | 0;
+              buf[pIdx + 3] = 255;
+            }
+          }
+        }
+      }
+
+      function drawMinimap() {
+        const scale = 6;
+        const pad = 10;
+        const mapPxW = MAP_W * scale;
+        const mapPxH = MAP_H * scale;
+        const ox = W - mapPxW - pad;
+        const oy = pad;
+
+        ctx.save();
+        ctx.fillStyle = "rgba(8, 12, 18, 0.72)";
+        ctx.fillRect(ox - 3, oy - 3, mapPxW + 6, mapPxH + 6);
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.4)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(ox - 3, oy - 3, mapPxW + 6, mapPxH + 6);
+
+        for (let y = 0; y < MAP_H; y++) {
+          for (let x = 0; x < MAP_W; x++) {
+            const cell = MAP[y][x];
+            if (cell > 0) {
+              ctx.fillStyle = cell === 4
+                ? "rgba(52, 211, 153, 0.9)"
+                : cell === 1
+                ? "rgba(180, 75, 65, 0.85)"
+                : cell === 3
+                ? "rgba(56, 189, 248, 0.8)"
+                : "rgba(148, 163, 184, 0.8)";
+              ctx.fillRect(ox + x * scale, oy + y * scale, scale, scale);
+            }
+          }
+        }
+
+        const px = ox + player.x * scale;
+        const py = oy + player.y * scale;
+
+        // FOV cone
+        const leftRayX = player.dirX - player.planeX;
+        const leftRayY = player.dirY - player.planeY;
+        const rightRayX = player.dirX + player.planeX;
+        const rightRayY = player.dirY + player.planeY;
+
+        ctx.fillStyle = "rgba(250, 204, 21, 0.22)";
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + leftRayX * 22, py + leftRayY * 22);
+        ctx.lineTo(px + rightRayX * 22, py + rightRayY * 22);
+        ctx.closePath();
+        ctx.fill();
+
+        // Player dot
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function render3D() {
+        // Draw ceiling & floor with simple vertical gradient fog
+        for (let y = 0; y < H; y++) {
+          const isFloor = y >= HALF_H;
+          const distFactor = isFloor
+            ? (y - HALF_H) / HALF_H
+            : (HALF_H - y) / HALF_H;
+          const fog = Math.min(1, distFactor * 1.15);
+
+          const r = isFloor ? (38 * fog) | 0 : (18 * fog) | 0;
+          const g = isFloor ? (34 * fog) | 0 : (22 * fog) | 0;
+          const b = isFloor ? (30 * fog) | 0 : (34 * fog) | 0;
+
+          let rowStart = y * W * 4;
+          for (let x = 0; x < W; x++) {
+            buf[rowStart] = r;
+            buf[rowStart + 1] = g;
+            buf[rowStart + 2] = b;
+            buf[rowStart + 3] = 255;
+            rowStart += 4;
+          }
+        }
+
+        // DDA Raycasting per column
+        for (let x = 0; x < W; x++) {
+          const cameraX = (2 * x) / W - 1;
+          const rayDirX = player.dirX + player.planeX * cameraX;
+          const rayDirY = player.dirY + player.planeY * cameraX;
+
+          let mapX = player.x | 0;
+          let mapY = player.y | 0;
+
+          const deltaDistX = rayDirX === 0 ? 1e30 : Math.abs(1 / rayDirX);
+          const deltaDistY = rayDirY === 0 ? 1e30 : Math.abs(1 / rayDirY);
+
+          let stepX, stepY;
+          let sideDistX, sideDistY;
+
+          if (rayDirX < 0) {
+            stepX = -1;
+            sideDistX = (player.x - mapX) * deltaDistX;
+          } else {
+            stepX = 1;
+            sideDistX = (mapX + 1.0 - player.x) * deltaDistX;
+          }
+
+          if (rayDirY < 0) {
+            stepY = -1;
+            sideDistY = (player.y - mapY) * deltaDistY;
+          } else {
+            stepY = 1;
+            sideDistY = (mapY + 1.0 - player.y) * deltaDistY;
+          }
+
+          let hit = 0;
+          let side = 0;
+          let wallType = 1;
+
+          while (hit === 0) {
+            if (sideDistX < sideDistY) {
+              sideDistX += deltaDistX;
+              mapX += stepX;
+              side = 0;
+            } else {
+              sideDistY += deltaDistY;
+              mapY += stepY;
+              side = 1;
+            }
+            if (mapX < 0 || mapX >= MAP_W || mapY < 0 || mapY >= MAP_H) {
+              hit = 1;
+              wallType = 2;
+              break;
+            }
+            if (MAP[mapY][mapX] > 0) {
+              hit = 1;
+              wallType = MAP[mapY][mapX];
+            }
+          }
+
+          // Perpendicular wall distance prevents fisheye distortion
+          const perpWallDist = side === 0
+            ? sideDistX - deltaDistX
+            : sideDistY - deltaDistY;
+          const safeDist = Math.max(0.05, perpWallDist);
+          zBuffer[x] = safeDist;
+
+          const lineHeight = (H / safeDist) | 0;
+          let drawStart = (-lineHeight >> 1) + HALF_H;
+          if (drawStart < 0) drawStart = 0;
+          let drawEnd = (lineHeight >> 1) + HALF_H;
+          if (drawEnd >= H) drawEnd = H - 1;
+
+          let wallX = side === 0
+            ? player.y + safeDist * rayDirY
+            : player.x + safeDist * rayDirX;
+          wallX -= Math.floor(wallX);
+
+          let texX = (wallX * TEX_SIZE) | 0;
+          if (side === 0 && rayDirX > 0) texX = TEX_SIZE - texX - 1;
+          if (side === 1 && rayDirY < 0) texX = TEX_SIZE - texX - 1;
+          texX = Math.max(0, Math.min(TEX_SIZE - 1, texX));
+
+          const tex = TEXTURES[wallType] || TEXTURES[1];
+          const step = TEX_SIZE / lineHeight;
+          let texPos = (drawStart - HALF_H + (lineHeight >> 1)) * step;
+
+          // Directional shading + distance fog
+          const sideShade = side === 1 ? 0.72 : 1.0;
+          const fogFactor = Math.max(0.12, Math.min(1.0, 1.0 - safeDist / 14.0));
+          const light = sideShade * fogFactor;
+
+          for (let y = drawStart; y <= drawEnd; y++) {
+            const texY = ((texPos | 0) & (TEX_SIZE - 1));
+            texPos += step;
+
+            const tIdx = (texY * TEX_SIZE + texX) * 4;
+            const pIdx = (y * W + x) * 4;
+            buf[pIdx] = (tex[tIdx] * light) | 0;
+            buf[pIdx + 1] = (tex[tIdx + 1] * light) | 0;
+            buf[pIdx + 2] = (tex[tIdx + 2] * light) | 0;
+            buf[pIdx + 3] = 255;
+          }
+        }
+
+        renderSprites();
+        ctx.putImageData(frameBuffer, 0, 0);
+      }
+
+      function drawWeapon() {
+        const bobX = Math.cos(player.bobPhase * 0.5) * 4;
+        const bobY = Math.abs(Math.sin(player.bobPhase)) * 5;
+        const recoilY = gameState.recoil * 14;
+        const wx = (W >> 1) - 34 + bobX;
+        const wy = H - 86 + bobY + recoilY;
+
+        ctx.save();
+        // Muzzle flash
+        if (gameState.muzzleTimer > 0) {
+          ctx.fillStyle = "rgba(253, 224, 71, 0.9)";
+          ctx.beginPath();
+          ctx.moveTo(wx + 34, wy - 28);
+          ctx.lineTo(wx + 20, wy + 2);
+          ctx.lineTo(wx + 48, wy + 2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "rgba(249, 115, 22, 0.85)";
+          ctx.fillRect(wx + 27, wy - 14, 14, 14);
+        }
+
+        // Pixel-art retro pistol/rifle
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(wx + 24, wy, 20, 42);
+        ctx.fillStyle = "#475569";
+        ctx.fillRect(wx + 27, wy + 2, 14, 34);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillRect(wx + 30, wy + 4, 8, 12);
+        // Grip
+        ctx.fillStyle = "#78350f";
+        ctx.fillRect(wx + 22, wy + 42, 24, 44);
+        ctx.fillStyle = "#451a03";
+        ctx.fillRect(wx + 26, wy + 46, 16, 36);
+        ctx.restore();
+      }
+
+      function drawHUD() {
+        // Damage vignette
+        if (player.hurtTimer > 0) {
+          ctx.fillStyle = `rgba(220, 38, 38, ${player.hurtTimer * 1.4})`;
+          ctx.fillRect(0, 0, W, H);
+        }
+
+        // Crosshair
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+        ctx.lineWidth = 1;
+        const cx = W >> 1;
+        const cy = HALF_H;
+        ctx.beginPath();
+        ctx.moveTo(cx - 5, cy); ctx.lineTo(cx - 2, cy);
+        ctx.moveTo(cx + 2, cy); ctx.lineTo(cx + 5, cy);
+        ctx.moveTo(cx, cy - 5); ctx.lineTo(cx, cy - 2);
+        ctx.moveTo(cx, cy + 2); ctx.lineTo(cx, cy + 5);
+        ctx.stroke();
+
+        // Bottom HUD bar
+        ctx.fillStyle = "rgba(10, 14, 22, 0.78)";
+        ctx.fillRect(0, H - 30, W, 30);
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+        ctx.beginPath();
+        ctx.moveTo(0, H - 30); ctx.lineTo(W, H - 30);
+        ctx.stroke();
+
+        ctx.font = "bold 13px Courier New, monospace";
+        ctx.fillStyle = player.hp > 30 ? "#4ade80" : "#f87171";
+        ctx.fillText(`HP: ${player.hp}`, 14, H - 10);
+
+        ctx.fillStyle = player.ammo > 5 ? "#facc15" : "#f87171";
+        ctx.fillText(`AMMO: ${player.ammo}`, 105, H - 10);
+
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillText(`SCORE: ${player.score}`, 225, H - 10);
+
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(`KILLS: ${player.kills}`, 355, H - 10);
+      }
+
+      function drawOverlay() {
+        if (gameState.mode === "playing") return;
+
+        ctx.fillStyle = "rgba(4, 6, 12, 0.75)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        if (gameState.mode === "start") {
+          ctx.fillStyle = "#facc15";
+          ctx.font = "bold 28px Courier New, monospace";
+          ctx.fillText("RETRO MAZE 3D", W >> 1, 118);
+
+          ctx.fillStyle = "#e2e8f0";
+          ctx.font = "13px Courier New, monospace";
+          ctx.fillText("WASD: Move  |  Mouse / Arrows: Turn  |  Click / Space: Shoot", W >> 1, 162);
+          ctx.fillText("Find the Green Exit Door & Survive the Maze", W >> 1, 186);
+
+          ctx.fillStyle = "#4ade80";
+          ctx.font = "bold 16px Courier New, monospace";
+          ctx.fillText("[ CLICK OR PRESS SPACE TO START ]", W >> 1, 240);
+        } else if (gameState.mode === "gameover") {
+          ctx.fillStyle = "#ef4444";
+          ctx.font = "bold 32px Courier New, monospace";
+          ctx.fillText("YOU DIED", W >> 1, 130);
+
+          ctx.fillStyle = "#e2e8f0";
+          ctx.font = "15px Courier New, monospace";
+          ctx.fillText(`SCORE: ${player.score}   KILLS: ${player.kills}`, W >> 1, 175);
+
+          ctx.fillStyle = "#facc15";
+          ctx.font = "bold 15px Courier New, monospace";
+          ctx.fillText("[ CLICK OR PRESS R TO RESTART ]", W >> 1, 228);
+        } else if (gameState.mode === "victory") {
+          ctx.fillStyle = "#4ade80";
+          ctx.font = "bold 30px Courier New, monospace";
+          ctx.fillText("MAZE CLEARED!", W >> 1, 130);
+
+          ctx.fillStyle = "#e2e8f0";
+          ctx.font = "15px Courier New, monospace";
+          ctx.fillText(`FINAL SCORE: ${player.score}   KILLS: ${player.kills}`, W >> 1, 175);
+
+          ctx.fillStyle = "#facc15";
+          ctx.font = "bold 15px Courier New, monospace";
+          ctx.fillText("[ CLICK OR PRESS R TO PLAY AGAIN ]", W >> 1, 228);
+        }
+        ctx.textAlign = "left";
+      }
+
+      let lastTime = performance.now();
+      function loop(now) {
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+        if (gameState.mode === "playing") {
+          updatePlayer(dt);
+          updateEntities(dt);
+        }
+        render3D();
+        drawWeapon();
+        drawMinimap();
+        drawHUD();
+        drawOverlay();
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
